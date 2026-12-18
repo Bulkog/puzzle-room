@@ -63,6 +63,23 @@ npm install
 npm start
 ```
 
+## Сборка под macOS (для друга с маком)
+
+```bash
+git clone https://github.com/Bulkog/puzzle-room.git
+cd puzzle-room
+npm install
+npm run dist:mac
+```
+
+Готовый `.dmg` появится в папке `dist/`. Приложение не подписано, поэтому мак может написать, что оно «повреждено» или что разработчика не удаётся проверить. Тогда один раз выполни:
+
+```bash
+xattr -cr "/Applications/Puzzle Room.app"
+```
+
+После этого открой приложение через ПКМ → «Открыть». Обновиться потом можно командой `git pull`, затем снова `npm install` и `npm run dist:mac`, или просто `npm start` без сборки.
+
 ## Сборка
 
 ```bash
