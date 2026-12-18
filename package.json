@@ -71,5 +71,9 @@
       "artifactName": "PuzzleRoom-${version}-portable.exe"
     },
     "artifactName": "PuzzleRoom-${version}-${os}-${arch}.${ext}"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Bulkog/puzzle-room.git"
   }
 }

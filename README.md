@@ -57,7 +57,7 @@
 Нужен [Node.js](https://nodejs.org) 18 или новее.
 
 ```bash
-git clone <адрес репозитория>
+git clone https://github.com/Bulkog/puzzle-room.git
 cd puzzle-room
 npm install
 npm start
