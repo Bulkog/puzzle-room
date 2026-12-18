@@ -1,0 +1,119 @@
+import { app, BrowserWindow, ipcMain, Menu, shell, clipboard } from 'electron';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Storage } from './storage.js';
+import { RoomHost, DEFAULT_PORT } from './host.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+let win = null;
+let storage = null;
+let host = null;
+let saveTimer = null;
+let pendingState = null;
+
+function flushSave() {
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  if (pendingState) {
+    try { storage.saveState(pendingState); } catch (e) { console.error('save failed', e); }
+    pendingState = null;
+  }
+}
+
+function scheduleSave(state) {
+  pendingState = state;
+  if (!saveTimer) saveTimer = setTimeout(flushSave, 1500);
+}
+
+function closeHost() {
+  if (host) {
+    flushSave();
+    try { storage.saveState(host.room.s); } catch {}
+    host.close();
+    host = null;
+  }
+}
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1440,
+    height: 900,
+    minWidth: 900,
+    minHeight: 600,
+    backgroundColor: '#1c1a18',
+    title: 'Puzzle Room',
+    icon: path.join(__dirname, '../../build/icon.png'),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      spellcheck: false,
+    },
+  });
+  Menu.setApplicationMenu(null);
+  win.loadFile(path.join(__dirname, '../renderer/index.html'));
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:/.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  win.webContents.on('before-input-event', (e, input) => {
+    if (input.type === 'keyDown' && input.key === 'F12') win.webContents.toggleDevTools();
+  });
+  win.on('closed', () => { win = null; });
+}
+
+app.whenReady().then(() => {
+  storage = new Storage(app.getPath('userData'));
+
+  ipcMain.handle('rooms:list', () => storage.list());
+  ipcMain.handle('rooms:create', (_e, o) => storage.create(o));
+  ipcMain.handle('rooms:delete', (_e, id) => {
+    if (host && host.roomId === id) closeHost();
+    storage.remove(id);
+    return true;
+  });
+  ipcMain.handle('rooms:rename', (_e, id, name) => { storage.rename(id, name); return true; });
+  ipcMain.handle('rooms:reset', (_e, id) => {
+    if (host && host.roomId === id) closeHost();
+    storage.reset(id);
+    return true;
+  });
+
+  ipcMain.handle('room:open', async (_e, id) => {
+    closeHost();
+    const state = storage.loadState(id);
+    const image = storage.loadImage(state);
+    host = new RoomHost({ state, image, onChange: scheduleSave });
+    const port = await host.startLocal();
+    return { url: `ws://127.0.0.1:${port}` };
+  });
+  ipcMain.handle('room:close', () => { closeHost(); return true; });
+
+  ipcMain.handle('lan:start', async (_e, port) => {
+    if (!host) throw new Error('Комната не открыта');
+    try {
+      return await host.startLan(port || DEFAULT_PORT);
+    } catch (e) {
+      if (e.code === 'EADDRINUSE') throw new Error(`Порт ${port || DEFAULT_PORT} уже занят. Попробуй другой.`);
+      throw e;
+    }
+  });
+  ipcMain.handle('lan:stop', () => { host?.stopLan(); return true; });
+  ipcMain.handle('lan:status', () => (host ? host.lanStatus() : { open: false }));
+
+  ipcMain.handle('win:fullscreen', () => { if (win) win.setFullScreen(!win.isFullScreen()); return win?.isFullScreen(); });
+  ipcMain.handle('clipboard:write', (_e, text) => { clipboard.writeText(String(text)); return true; });
+  ipcMain.handle('app:info', () => ({ version: app.getVersion(), platform: process.platform, userData: app.getPath('userData') }));
+  ipcMain.handle('app:openDataDir', () => shell.openPath(app.getPath('userData')));
+
+  createWindow();
+  app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+});
+
+app.on('before-quit', () => closeHost());
+app.on('window-all-closed', () => {
+  closeHost();
+  if (process.platform !== 'darwin') app.quit();
+});

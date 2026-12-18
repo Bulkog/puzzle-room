@@ -1,0 +1,18 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('api', {
+  listRooms: () => ipcRenderer.invoke('rooms:list'),
+  createRoom: (o) => ipcRenderer.invoke('rooms:create', o),
+  deleteRoom: (id) => ipcRenderer.invoke('rooms:delete', id),
+  renameRoom: (id, name) => ipcRenderer.invoke('rooms:rename', id, name),
+  resetRoom: (id) => ipcRenderer.invoke('rooms:reset', id),
+  openRoom: (id) => ipcRenderer.invoke('room:open', id),
+  closeRoom: () => ipcRenderer.invoke('room:close'),
+  lanStart: (port) => ipcRenderer.invoke('lan:start', port),
+  lanStop: () => ipcRenderer.invoke('lan:stop'),
+  lanStatus: () => ipcRenderer.invoke('lan:status'),
+  toggleFullscreen: () => ipcRenderer.invoke('win:fullscreen'),
+  copy: (text) => ipcRenderer.invoke('clipboard:write', text),
+  info: () => ipcRenderer.invoke('app:info'),
+  openDataDir: () => ipcRenderer.invoke('app:openDataDir'),
+});

@@ -1,0 +1,284 @@
+// Сервер комнаты. Живёт в главном процессе у хозяина.
+// Свой клиент подключается через 127.0.0.1, друзья — через сеть (LAN / Radmin / ZeroTier / Tailscale).
+
+import http from 'node:http';
+import os from 'node:os';
+import { WebSocketServer } from 'ws';
+import { Room, PROTOCOL_VERSION, MAIN_TABLE } from '../shared/room-logic.js';
+
+export const DEFAULT_PORT = 47800;
+
+export function lanAddresses() {
+  const out = [];
+  const ifs = os.networkInterfaces();
+  for (const [name, list] of Object.entries(ifs)) {
+    for (const a of list || []) {
+      if (a.internal) continue;
+      if (a.family !== 'IPv4' && a.family !== 4) continue;
+      let hint = '';
+      if (/radmin/i.test(name) || a.address.startsWith('26.')) hint = 'Radmin VPN';
+      else if (/zerotier/i.test(name)) hint = 'ZeroTier';
+      else if (/tailscale/i.test(name) || a.address.startsWith('100.')) hint = 'Tailscale';
+      else if (/hamachi/i.test(name) || a.address.startsWith('25.')) hint = 'Hamachi';
+      else if (/^(192\.168|10\.|172\.(1[6-9]|2\d|3[01]))/.test(a.address)) hint = 'Локальная сеть';
+      out.push({ name, address: a.address, hint });
+    }
+  }
+  return out;
+}
+
+export class RoomHost {
+  constructor({ state, image, onChange }) {
+    this.room = new Room(state);
+    this.image = image; // { mime, data: Buffer }
+    this.imageB64 = image.data.toString('base64');
+    this.onChange = onChange || (() => {});
+    this.clients = new Map();
+    this.nextClient = 1;
+    this.servers = { local: null, lan: null };
+    this.statsTimer = setInterval(() => this.pushStats(), 10000);
+    this.pingTimer = setInterval(() => {
+      for (const c of this.clients.values()) {
+        if (c.alive === false) { try { c.ws.terminate(); } catch {} continue; }
+        c.alive = false;
+        try { c.ws.ping(); } catch {}
+      }
+    }, 15000);
+  }
+
+  get roomId() { return this.room.s.id; }
+
+  listen(host, port) {
+    return new Promise((resolve, reject) => {
+      const srv = http.createServer((req, res) => {
+        res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+        res.end('PuzzleRoom host: ' + this.room.s.name);
+      });
+      const wss = new WebSocketServer({ server: srv, maxPayload: 64 * 1024 * 1024 });
+      wss.on('connection', (ws, req) => this.accept(ws, req, host === '127.0.0.1'));
+      srv.once('error', reject);
+      srv.listen(port, host, () => {
+        srv.off('error', reject);
+        resolve({ srv, wss, port: srv.address().port });
+      });
+    });
+  }
+
+  async startLocal() {
+    if (this.servers.local) return this.servers.local.port;
+    this.servers.local = await this.listen('127.0.0.1', 0);
+    return this.servers.local.port;
+  }
+
+  async startLan(port = DEFAULT_PORT) {
+    if (this.servers.lan) return { port: this.servers.lan.port, addresses: lanAddresses() };
+    this.servers.lan = await this.listen('0.0.0.0', port);
+    return { port: this.servers.lan.port, addresses: lanAddresses() };
+  }
+
+  stopLan() {
+    const s = this.servers.lan;
+    if (!s) return;
+    this.servers.lan = null;
+    for (const c of [...this.clients.values()]) if (!c.local) {
+      this.send(c, { t: 'kicked', reason: 'Хозяин закрыл комнату для сети' });
+      try { c.ws.close(); } catch {}
+    }
+    s.wss.close();
+    s.srv.close();
+  }
+
+  lanStatus() {
+    return this.servers.lan ? { open: true, port: this.servers.lan.port, addresses: lanAddresses() } : { open: false };
+  }
+
+  close() {
+    clearInterval(this.statsTimer);
+    clearInterval(this.pingTimer);
+    for (const c of this.clients.values()) {
+      if (!c.local) this.send(c, { t: 'kicked', reason: 'Хозяин закрыл комнату' });
+      try { c.ws.close(); } catch {}
+    }
+    for (const k of ['local', 'lan']) {
+      const s = this.servers[k];
+      if (s) { s.wss.close(); s.srv.close(); this.servers[k] = null; }
+    }
+  }
+
+  // ---------- клиенты ----------
+  accept(ws, req, local) {
+    const c = { id: 'c' + this.nextClient++, ws, local, name: null, color: '#888888', alive: true, ready: false };
+    ws.on('pong', () => { c.alive = true; });
+    ws.on('message', (data) => {
+      let msg;
+      try { msg = JSON.parse(data.toString()); } catch { return; }
+      try { this.handle(c, msg); } catch (e) { console.error('host handle error', e); }
+    });
+    ws.on('close', () => this.drop(c));
+    ws.on('error', () => {});
+  }
+
+  drop(c) {
+    if (!this.clients.has(c.id)) return;
+    this.clients.delete(c.id);
+    const upd = this.room.release(c.id);
+    if (upd.length) this.broadcast({ t: 'groups', upd, del: [] });
+    this.broadcast({ t: 'players', players: this.players() });
+    this.broadcast({ t: 'cursor', id: c.id, gone: true });
+    if (c.name) this.broadcast({ t: 'system', text: `${c.name} вышел(а)` });
+  }
+
+  players() {
+    return [...this.clients.values()].filter((c) => c.ready).map((c) => ({ id: c.id, name: c.name, color: c.color, host: c.local }));
+  }
+
+  send(c, msg) {
+    if (c.ws.readyState === 1) c.ws.send(typeof msg === 'string' ? msg : JSON.stringify(msg));
+  }
+
+  broadcast(msg, exceptId) {
+    const s = JSON.stringify(msg);
+    for (const c of this.clients.values()) if (c.ready && c.id !== exceptId) this.send(c, s);
+  }
+
+  changed() { this.onChange(this.room.s); }
+
+  pushStats() {
+    if (!this.clients.size) return;
+    this.broadcast({ t: 'stats', stats: this.room.s.stats });
+  }
+
+  handle(c, m) {
+    if (m.t === 'hello') {
+      if (m.proto !== PROTOCOL_VERSION) {
+        this.send(c, { t: 'error', fatal: true, text: 'Разные версии приложения. Обновитесь до одинаковой версии.' });
+        c.ws.close();
+        return;
+      }
+      c.name = String(m.name || 'Игрок').slice(0, 24);
+      c.color = /^#[0-9a-f]{6}$/i.test(m.color || '') ? m.color : '#e0a030';
+      c.ready = true;
+      this.clients.set(c.id, c);
+      this.send(c, {
+        t: 'welcome', you: c.id, host: c.local,
+        state: this.room.snapshot(),
+        image: { mime: this.image.mime, data: this.imageB64 },
+        players: this.players(),
+      });
+      this.broadcast({ t: 'players', players: this.players() });
+      this.broadcast({ t: 'system', text: `${c.name} зашёл(ла) в комнату` }, c.id);
+      return;
+    }
+    if (!c.ready) return;
+    const R = this.room;
+    switch (m.t) {
+      case 'grab': {
+        const res = R.grab(c.id, arr(m.gids));
+        this.send(c, { t: 'grabbed', ok: res.ok, denied: res.denied, req: m.req });
+        if (res.upd.length) this.broadcast({ t: 'groups', upd: res.upd, del: [] });
+        break;
+      }
+      case 'drag':
+        this.broadcast({ t: 'drag', by: c.id, table: m.table, poses: m.poses }, c.id);
+        break;
+      case 'release': {
+        const upd = R.release(c.id, arr(m.gids));
+        if (upd.length) this.broadcast({ t: 'groups', upd, del: [] });
+        break;
+      }
+      case 'place': {
+        const res = R.place(c.id, c.name, arr(m.items), { snap: !!m.snap, release: !!m.release });
+        this.broadcast({ t: 'groups', upd: res.upd, del: res.del, by: c.id });
+        if (res.snaps) this.broadcast({ t: 'snap', by: c.id, n: res.snaps });
+        if (res.completed) this.broadcast({ t: 'complete', stats: R.s.stats });
+        this.changed();
+        break;
+      }
+      case 'flip': {
+        const upd = R.flip(c.id, arr(m.gids));
+        if (upd.length) this.broadcast({ t: 'groups', upd, del: [], by: c.id, flip: true });
+        this.changed();
+        break;
+      }
+      case 'lock': {
+        const upd = R.setLocked(c.id, arr(m.gids), !!m.locked);
+        if (upd.length) this.broadcast({ t: 'groups', upd, del: [] });
+        this.changed();
+        break;
+      }
+      case 'pour': {
+        const table = R.s.tables.some((t) => t.id === m.table) ? m.table : MAIN_TABLE;
+        const res = R.pour(Math.max(1, m.count | 0), table, +m.x || 0, +m.y || 0);
+        this.broadcast({ t: 'groups', upd: res.upd, del: [], poured: res.gids, by: c.id, from: { x: +m.x || 0, y: +m.y || 0 } });
+        this.changed();
+        break;
+      }
+      case 'batch': {
+        // создать столы (с временными id) и разложить кусочки — одной операцией
+        const map = {};
+        for (const t of arr(m.tables)) {
+          const parent = map[t.parent] || t.parent;
+          const nt = R.tableCreate({ ...t, parent });
+          map[t.tmp] = nt.id;
+        }
+        if (arr(m.tables).length) this.broadcast({ t: 'tables', tables: R.s.tables });
+        const items = arr(m.items).map((it) => ({ ...it, table: map[it.table] || it.table }));
+        const res = R.place(c.id, c.name, items, { snap: !!m.snap, release: true });
+        this.broadcast({ t: 'groups', upd: res.upd, del: res.del, by: c.id });
+        this.send(c, { t: 'batchDone', req: m.req, map });
+        this.changed();
+        break;
+      }
+      case 'tableCreate': {
+        const nt = R.tableCreate(m.table || {});
+        this.broadcast({ t: 'tables', tables: R.s.tables });
+        this.send(c, { t: 'tableCreated', req: m.req, id: nt.id });
+        this.changed();
+        break;
+      }
+      case 'tableUpdate':
+        if (R.tableUpdate(m.id, m.patch || {})) this.broadcast({ t: 'tables', tables: R.s.tables });
+        this.changed();
+        break;
+      case 'tableDelete': {
+        const upd = R.tableDelete(m.id);
+        if (upd) {
+          this.broadcast({ t: 'tables', tables: R.s.tables });
+          if (upd.length) this.broadcast({ t: 'groups', upd, del: [] });
+        }
+        this.changed();
+        break;
+      }
+      case 'options': {
+        const upd = R.setOptions(m.patch || {});
+        this.broadcast({ t: 'options', options: R.s.options });
+        if (upd.length) this.broadcast({ t: 'groups', upd, del: [] });
+        this.changed();
+        break;
+      }
+      case 'rename':
+        R.s.name = String(m.name || '').slice(0, 80) || R.s.name;
+        this.broadcast({ t: 'roomName', name: R.s.name });
+        this.changed();
+        break;
+      case 'cursor':
+        this.broadcast({ t: 'cursor', id: c.id, name: c.name, color: c.color, table: m.table, x: m.x, y: m.y }, c.id);
+        break;
+      case 'chat': {
+        const text = String(m.text || '').trim().slice(0, 500);
+        if (text) this.broadcast({ t: 'chat', from: c.name, color: c.color, text, ts: Date.now() });
+        break;
+      }
+      case 'profile':
+        c.name = String(m.name || c.name).slice(0, 24);
+        if (/^#[0-9a-f]{6}$/i.test(m.color || '')) c.color = m.color;
+        this.broadcast({ t: 'players', players: this.players() });
+        break;
+      case 'resync':
+        this.send(c, { t: 'resync', state: R.snapshot() });
+        break;
+    }
+  }
+}
+
+function arr(v) { return Array.isArray(v) ? v : []; }
