@@ -1,0 +1,228 @@
+// Подключение к комнате и локальная копия состояния
+
+import { generatePuzzle, rectToWorld } from '../../shared/geometry.js';
+import { PROTOCOL_VERSION, MAIN_TABLE, BOX } from '../../shared/room-logic.js';
+
+export { MAIN_TABLE, BOX };
+
+class Emitter {
+  constructor() { this.h = new Map(); }
+  on(ev, fn) { if (!this.h.has(ev)) this.h.set(ev, new Set()); this.h.get(ev).add(fn); return () => this.h.get(ev)?.delete(fn); }
+  emit(ev, ...a) { for (const fn of this.h.get(ev) || []) { try { fn(...a); } catch (e) { console.error(e); } } }
+}
+
+export class Client extends Emitter {
+  constructor() {
+    super();
+    this.ws = null;
+    this.reqId = 1;
+    this.pending = new Map();
+    this.you = null;
+    this.isHost = false;
+    this.players = [];
+    this.remoteDrags = new Map();
+    this.cursors = new Map();
+    this.closedByUs = false;
+  }
+
+  connect(url, profile) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const ws = new WebSocket(url);
+      this.ws = ws;
+      const timer = setTimeout(() => {
+        if (!settled) { settled = true; reject(new Error('Нет ответа от хозяина комнаты. Проверь IP, порт и что комната открыта для сети.')); try { ws.close(); } catch {} }
+      }, 15000);
+      ws.onopen = () => ws.send(JSON.stringify({ t: 'hello', proto: PROTOCOL_VERSION, name: profile.name, color: profile.color }));
+      ws.onerror = () => {
+        if (!settled) { settled = true; clearTimeout(timer); reject(new Error('Не удалось подключиться. Проверь IP и порт, и что у друга открыта комната для сети.')); }
+      };
+      ws.onclose = () => {
+        clearTimeout(timer);
+        if (!settled) { settled = true; reject(new Error('Соединение закрыто')); return; }
+        if (!this.closedByUs) this.emit('close');
+      };
+      ws.onmessage = async (ev) => {
+        let m;
+        try { m = JSON.parse(ev.data); } catch { return; }
+        if (m.t === 'welcome') {
+          try {
+            await this.init(m);
+            settled = true; clearTimeout(timer);
+            resolve(this);
+          } catch (e) { settled = true; clearTimeout(timer); reject(e); }
+          return;
+        }
+        if (m.t === 'error' && m.fatal && !settled) { settled = true; clearTimeout(timer); reject(new Error(m.text)); return; }
+        this.handle(m);
+      };
+    });
+  }
+
+  close() {
+    this.closedByUs = true;
+    try { this.ws?.close(); } catch {}
+  }
+
+  send(m) {
+    if (this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify(m));
+  }
+
+  request(m, replyType) {
+    const req = this.reqId++;
+    return new Promise((resolve) => {
+      this.pending.set(req, { resolve, replyType });
+      this.send({ ...m, req });
+      setTimeout(() => { if (this.pending.has(req)) { this.pending.delete(req); resolve(null); } }, 10000);
+    });
+  }
+
+  async init(m) {
+    this.you = m.you;
+    this.isHost = !!m.host;
+    this.players = m.players || [];
+    this.setState(m.state);
+    // картинка
+    const bin = atob(m.image.data);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const blob = new Blob([bytes], { type: m.image.mime });
+    this.imageUrl = URL.createObjectURL(blob);
+    this.image = await new Promise((res, rej) => {
+      const img = new Image();
+      img.onload = () => res(img);
+      img.onerror = () => rej(new Error('Не удалось загрузить картинку комнаты'));
+      img.src = this.imageUrl;
+    });
+  }
+
+  setState(state) {
+    this.state = state;
+    if (!this.geo || this.geoKey !== state.id + state.puzzle.seed) {
+      this.geo = generatePuzzle({ ...state.puzzle, width: state.image.width, height: state.image.height });
+      this.geoKey = state.id + state.puzzle.seed;
+    }
+    this.rebuildIndex();
+  }
+
+  rebuildIndex() {
+    this.pieceGroup = new Map();
+    for (const g of Object.values(this.state.groups)) for (const p of g.pieces) this.pieceGroup.set(p, g.id);
+  }
+
+  handle(m) {
+    switch (m.t) {
+      case 'groups': {
+        for (const id of m.del || []) delete this.state.groups[id];
+        for (const g of m.upd || []) {
+          const old = this.state.groups[g.id];
+          this.state.groups[g.id] = g;
+          if (old) old._dead = old.pieces.length !== g.pieces.length;
+        }
+        for (const g of m.upd || []) for (const p of g.pieces) this.pieceGroup.set(p, g.id);
+        // чужое перетаскивание закончилось
+        if (m.by && m.by !== this.you) this.remoteDrags.delete(m.by);
+        this.emit('groups', m);
+        if (m.poured) this.emit('poured', m);
+        break;
+      }
+      case 'grabbed': {
+        const p = this.pending.get(m.req);
+        if (p) { this.pending.delete(m.req); p.resolve(m); }
+        this.emit('grabbed', m);
+        break;
+      }
+      case 'batchDone':
+      case 'tableCreated': {
+        const p = this.pending.get(m.req);
+        if (p) { this.pending.delete(m.req); p.resolve(m); }
+        break;
+      }
+      case 'drag':
+        this.remoteDrags.set(m.by, { table: m.table, poses: m.poses, t: performance.now() });
+        this.emit('drag', m);
+        break;
+      case 'tables': this.state.tables = m.tables; this.emit('tables'); break;
+      case 'options': this.state.options = m.options; this.emit('options'); break;
+      case 'players': this.players = m.players; this.emit('players'); break;
+      case 'cursor':
+        if (m.gone) this.cursors.delete(m.id);
+        else this.cursors.set(m.id, { ...m, ts: performance.now() });
+        this.emit('cursor', m);
+        break;
+      case 'chat': this.emit('chat', m); break;
+      case 'system': this.emit('system', m); break;
+      case 'snap': this.emit('snap', m); break;
+      case 'complete': this.state.stats = m.stats; this.emit('complete', m); break;
+      case 'stats': this.state.stats = m.stats; this.emit('stats'); break;
+      case 'roomName': this.state.name = m.name; this.emit('roomName'); break;
+      case 'resync': this.setState(m.state); this.emit('resync'); break;
+      case 'kicked': this.emit('kicked', m); break;
+      case 'error': this.emit('error', m); break;
+    }
+  }
+
+  // ---------- удобные функции ----------
+  group(gid) { return this.state.groups[gid]; }
+  groupOfPiece(pid) { return this.state.groups[this.pieceGroup.get(pid)]; }
+  table(id) { return this.state.tables.find((t) => t.id === id); }
+  groupsOn(table) { return Object.values(this.state.groups).filter((g) => g.table === table); }
+  boxCount() { let n = 0; for (const g of Object.values(this.state.groups)) if (g.table === BOX) n++; return n; }
+  progress() {
+    const n = this.geo.count, gc = Object.keys(this.state.groups).length;
+    return n <= 1 ? 1 : (n - gc) / (n - 1);
+  }
+
+  // Прямоугольник группы в координатах картинки (ядро / полный с ключами)
+  groupImageBox(g, full = true) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const p of g.pieces) {
+      const b = full ? this.geo.pieces[p].bbox : this.geo.pieces[p].core;
+      if (b.x0 < x0) x0 = b.x0; if (b.y0 < y0) y0 = b.y0; if (b.x1 > x1) x1 = b.x1; if (b.y1 > y1) y1 = b.y1;
+    }
+    return { x0, y0, x1, y1 };
+  }
+  groupWorldBox(g, pose = g, full = true) {
+    return rectToWorld(pose, this.groupImageBox(g, full));
+  }
+  groupCenter(g, pose = g) {
+    const b = this.groupWorldBox(g, pose, false);
+    return { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2 };
+  }
+  tableBounds(table) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, n = 0;
+    for (const g of Object.values(this.state.groups)) {
+      if (g.table !== table) continue;
+      const b = this.groupWorldBox(g);
+      x0 = Math.min(x0, b.x0); y0 = Math.min(y0, b.y0); x1 = Math.max(x1, b.x1); y1 = Math.max(y1, b.y1); n++;
+    }
+    return n ? { x0, y0, x1, y1, n } : null;
+  }
+  tablePieceCount(table) {
+    let n = 0;
+    for (const g of Object.values(this.state.groups)) if (g.table === table) n += g.pieces.length;
+    return n;
+  }
+  childTables(id) { return this.state.tables.filter((t) => t.parent === id); }
+  tablePath(id) {
+    const out = [];
+    let t = this.table(id);
+    while (t) { out.unshift(t); t = t.parent ? this.table(t.parent) : null; }
+    return out;
+  }
+  // Столы в порядке дерева (для панели и хоткеев 1..9)
+  tableOrder() {
+    const out = [];
+    const walk = (id, depth) => {
+      const t = this.table(id);
+      if (!t) return;
+      out.push({ t, depth });
+      for (const c of this.childTables(id)) walk(c.id, depth + 1);
+    };
+    walk(MAIN_TABLE, 0);
+    return out;
+  }
+  // Кусочки, которые ещё «в коробке», учитываются как не разложенные
+  playerColor(id) { return this.players.find((p) => p.id === id)?.color || '#888'; }
+  playerName(id) { return this.players.find((p) => p.id === id)?.name || '?'; }
+}

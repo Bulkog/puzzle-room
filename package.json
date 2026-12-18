@@ -8,7 +8,8 @@
     "test": "node test/logic.test.js",
     "dist:win": "electron-builder --win --x64",
     "dist:mac": "electron-builder --mac",
-    "dist:linux": "electron-builder --linux AppImage"
+    "dist:linux": "electron-builder --linux AppImage",
+    "test:e2e": "electron test/e2e.mjs"
   },
   "keywords": [],
   "author": "Puzzle Room",
@@ -31,7 +32,8 @@
     "files": [
       "src/**/*",
       "package.json",
-      "build/icon.png"
+      "build/icon.png",
+      "!test/**"
     ],
     "win": {
       "target": [
@@ -42,17 +44,14 @@
           ]
         },
         {
-          "target": "nsis",
+          "target": "zip",
           "arch": [
             "x64"
           ]
         }
       ],
-      "icon": "build/icon.png"
-    },
-    "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true
+      "icon": "build/icon.png",
+      "signAndEditExecutable": false
     },
     "mac": {
       "target": [
@@ -67,6 +66,10 @@
       ],
       "category": "Game",
       "icon": "build/icon.png"
-    }
+    },
+    "portable": {
+      "artifactName": "PuzzleRoom-${version}-portable.exe"
+    },
+    "artifactName": "PuzzleRoom-${version}-${os}-${arch}.${ext}"
   }
 }

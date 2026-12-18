@@ -84,6 +84,13 @@ test('куча: если ставим кусочек поверх лежащих
   const res = R.place('c', 'A', [putPiece(R, 1, 100, 0)], { snap: true });
   assert.equal(res.snaps, 0);
 });
+test('кусочек, слегка задевающий краем соседа, не мешает прилипанию', () => {
+  const R = mkRoom();
+  R.place('c', 'A', [putPiece(R, 0, 0, 0)]);
+  R.place('c', 'A', [putPiece(R, 40, 175, 0)]); // задевает место для кусочка 1 на ~20%
+  const res = R.place('c', 'A', [putPiece(R, 1, 100, 0)], { snap: true });
+  assert.equal(res.snaps, 1);
+});
 test('кусочки по соседству (не поверх) не мешают прилипанию', () => {
   const R = mkRoom();
   R.place('c', 'A', [putPiece(R, 0, 0, 0)]);

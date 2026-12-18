@@ -1,0 +1,146 @@
+// Небольшие помощники для интерфейса
+
+export function el(tag, attrs = {}, ...children) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') e.className = v;
+    else if (k === 'style' && typeof v === 'object') Object.assign(e.style, v);
+    else if (k.startsWith('on') && typeof v === 'function') e.addEventListener(k.slice(2), v);
+    else if (k === 'html') e.innerHTML = v;
+    else e.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of children.flat()) {
+    if (c == null || c === false) continue;
+    e.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return e;
+}
+
+export function $(sel, root = document) { return root.querySelector(sel); }
+
+let toastBox = null;
+export function toast(text, kind = 'info', ms = 3200) {
+  if (!toastBox) { toastBox = el('div', { class: 'toasts' }); document.body.append(toastBox); }
+  const t = el('div', { class: 'toast ' + kind }, text);
+  toastBox.append(t);
+  setTimeout(() => t.classList.add('out'), ms);
+  setTimeout(() => t.remove(), ms + 400);
+}
+
+// Модальное окно. Возвращает {root, close}
+export function modal({ title, body, buttons = [], width = 520, onClose, cls = '' }) {
+  const back = el('div', { class: 'modal-back' });
+  const box = el('div', { class: 'modal ' + cls, style: { width: width + 'px' } });
+  const close = (v) => { back.remove(); document.removeEventListener('keydown', onKey, true); onClose?.(v); };
+  const onKey = (e) => {
+    if (e.key === 'Escape') { e.stopPropagation(); close(null); }
+  };
+  document.addEventListener('keydown', onKey, true);
+  const head = el('div', { class: 'modal-head' }, el('div', { class: 'modal-title' }, title || ''),
+    el('button', { class: 'icon-btn', title: 'Закрыть (Esc)', onclick: () => close(null) }, '✕'));
+  const content = el('div', { class: 'modal-body' });
+  if (body) content.append(body);
+  const foot = el('div', { class: 'modal-foot' });
+  for (const b of buttons) {
+    foot.append(el('button', { class: 'btn ' + (b.kind || ''), onclick: () => { const r = b.onClick?.(); if (r !== false) close(b.value); } }, b.label));
+  }
+  box.append(head, content);
+  if (buttons.length) box.append(foot);
+  back.append(box);
+  back.addEventListener('pointerdown', (e) => { if (e.target === back) close(null); });
+  document.body.append(back);
+  return { root: box, body: content, close };
+}
+
+export function confirmBox(text, okLabel = 'Да', kind = 'danger') {
+  return new Promise((resolve) => {
+    modal({
+      title: 'Подтверждение', body: el('p', {}, text), width: 420,
+      buttons: [{ label: 'Отмена', value: false }, { label: okLabel, kind, value: true }],
+      onClose: (v) => resolve(!!v),
+    });
+  });
+}
+
+export function promptBox(title, value = '', placeholder = '') {
+  return new Promise((resolve) => {
+    const input = el('input', { class: 'input', value, placeholder });
+    let result = null;
+    const m = modal({
+      title, body: input, width: 420,
+      buttons: [{ label: 'Отмена' }, { label: 'OK', kind: 'primary', onClick: () => { result = input.value; } }],
+      onClose: () => resolve(result),
+    });
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { result = input.value; m.close(); } });
+    setTimeout(() => { input.focus(); input.select(); }, 30);
+  });
+}
+
+// Контекстное меню
+let openMenu = null;
+export function contextMenu(x, y, items) {
+  closeMenu();
+  const m = el('div', { class: 'ctx-menu' });
+  const build = (list, into) => {
+    for (const it of list) {
+      if (!it) continue;
+      if (it === '-') { into.append(el('div', { class: 'ctx-sep' })); continue; }
+      const row = el('div', { class: 'ctx-item' + (it.disabled ? ' disabled' : '') + (it.sub ? ' has-sub' : '') },
+        el('span', { class: 'ctx-icon' }, it.icon || ''),
+        el('span', { class: 'ctx-label' }, it.label),
+        el('span', { class: 'ctx-key' }, it.key || (it.sub ? '›' : '')));
+      if (it.sub) {
+        const sub = el('div', { class: 'ctx-menu sub' });
+        build(it.sub, sub);
+        row.append(sub);
+      } else if (!it.disabled) {
+        row.addEventListener('click', () => { closeMenu(); it.action?.(); });
+      }
+      into.append(row);
+    }
+  };
+  build(items, m);
+  document.body.append(m);
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.min(x, innerWidth - r.width - 6) + 'px';
+  m.style.top = Math.min(y, innerHeight - r.height - 6) + 'px';
+  openMenu = m;
+  setTimeout(() => document.addEventListener('pointerdown', outside, true), 0);
+}
+function outside(e) { if (openMenu && !openMenu.contains(e.target)) closeMenu(); }
+export function closeMenu() {
+  if (openMenu) { openMenu.remove(); openMenu = null; }
+  document.removeEventListener('pointerdown', outside, true);
+}
+
+export function fmtTime(ms) {
+  const s = Math.floor(ms / 1000);
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  return h ? `${h}ч ${String(m).padStart(2, '0')}м` : `${m}м ${String(sec).padStart(2, '0')}с`;
+}
+
+export function fmtDate(ts) {
+  if (!ts) return '—';
+  const d = new Date(ts);
+  return d.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric' }) + ' ' +
+    d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+}
+
+export const PALETTE = ['#e05555', '#e08a3a', '#e0c040', '#7cc456', '#3fb39c', '#3fa3d8', '#4a7bd0', '#8a63d2', '#cf5fb0', '#9a7350', '#888888', '#e8e8e8', '#333333'];
+
+export const MARKERS = {
+  none: '',
+  corner: '◣',
+  edge: '▬',
+  middle: '◆',
+  circle: '●',
+  star: '★',
+  triangle: '▲',
+  square: '■',
+  heart: '♥',
+  sky: '☁',
+  sun: '☀',
+  leaf: '❦',
+  water: '≈',
+};

@@ -157,7 +157,7 @@ export class Room {
   }
 
   // Ядро кусочка (без ключей), чуть уменьшенное, в мировых координатах
-  coreWorld(g, pid, shrink = 0.18) {
+  coreWorld(g, pid, shrink = 0.08) {
     const c = this.geo.pieces[pid].core;
     const sx = (c.x1 - c.x0) * shrink, sy = (c.y1 - c.y0) * shrink;
     return rectToWorld(g, { x0: c.x0 + sx, y0: c.y0 + sy, x1: c.x1 - sx, y1: c.y1 - sy });
@@ -198,13 +198,19 @@ export class Room {
     const testRects = [];
     for (const p of M.pieces) testRects.push(this.coreWorld(shifted, p));
     for (const c of joining) for (const q of c.contacts) testRects.push(this.coreWorld(c.g, q));
+    // «лежит поверх»: перекрытие ядер больше 30% площади меньшего из них
+    const covers = (r, t) => {
+      const w = Math.min(r.x1, t.x1) - Math.max(r.x0, t.x0);
+      const h = Math.min(r.y1, t.y1) - Math.max(r.y0, t.y0);
+      if (w <= 0 || h <= 0) return false;
+      const a = Math.min((r.x1 - r.x0) * (r.y1 - r.y0), (t.x1 - t.x0) * (t.y1 - t.y0));
+      return (w * h) / a > 0.3;
+    };
     for (const other of Object.values(this.s.groups)) {
       if (exclude.has(other.id) || other.table !== M.table) continue;
       for (const op of other.pieces) {
         const r = this.coreWorld(other, op);
-        for (const t of testRects) {
-          if (r.x0 < t.x1 && r.x1 > t.x0 && r.y0 < t.y1 && r.y1 > t.y0) return null;
-        }
+        for (const t of testRects) if (covers(r, t)) return null;
       }
     }
 

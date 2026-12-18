@@ -1,0 +1,263 @@
+// Боковая панель со столами, окна мини-столов, окно с картинкой
+
+import { el, MARKERS, confirmBox } from './ui.js';
+import { MAIN_TABLE } from './client.js';
+import { View } from './view.js';
+import { getSettings } from './settings.js';
+import { openTableEditor } from './dialogs.js';
+
+let zTop = 10;
+
+// Перетаскивание и изменение размера плавающих окон
+function makeFloating(root, handle, resizer, onChange) {
+  handle.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || e.target.closest('button')) return;
+    const r = root.getBoundingClientRect();
+    const parent = root.offsetParent.getBoundingClientRect();
+    const dx = e.clientX - r.left, dy = e.clientY - r.top;
+    handle.setPointerCapture(e.pointerId);
+    const move = (ev) => {
+      root.style.left = Math.max(-r.width + 80, Math.min(parent.width - 60, ev.clientX - parent.left - dx)) + 'px';
+      root.style.top = Math.max(0, Math.min(parent.height - 30, ev.clientY - parent.top - dy)) + 'px';
+    };
+    const up = () => { handle.removeEventListener('pointermove', move); handle.removeEventListener('pointerup', up); onChange?.(); };
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', up);
+  });
+  resizer.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    const r = root.getBoundingClientRect();
+    resizer.setPointerCapture(e.pointerId);
+    const move = (ev) => {
+      root.style.width = Math.max(220, r.width + ev.clientX - e.clientX) + 'px';
+      root.style.height = Math.max(150, r.height + ev.clientY - e.clientY) + 'px';
+    };
+    const up = () => { resizer.removeEventListener('pointermove', move); resizer.removeEventListener('pointerup', up); onChange?.(); };
+    resizer.addEventListener('pointermove', move);
+    resizer.addEventListener('pointerup', up);
+  });
+  root.addEventListener('pointerdown', () => { root.style.zIndex = ++zTop; }, true);
+}
+
+export class SidePanel {
+  constructor(game) {
+    this.game = game;
+    this.isOpen = false;
+    this.root = el('div', { class: 'side-panel' });
+    this.tab = el('button', { class: 'side-tab', title: 'Столы (Tab)', onclick: () => this.toggle() }, '❯');
+    this.content = el('div', { class: 'side-content' });
+    this.root.append(this.content, this.tab);
+    this.pending = false;
+    this.render();
+  }
+
+  toggle() { this.open(!this.isOpen); }
+  open(v) {
+    this.isOpen = v;
+    this.root.classList.toggle('open', v);
+    this.tab.textContent = v ? '❮' : '❯';
+    if (v) this.render();
+  }
+
+  scheduleRender() {
+    if (this.pending) return;
+    this.pending = true;
+    setTimeout(() => { this.pending = false; this.render(); }, 120);
+  }
+
+  render() {
+    const G = this.game, C = G.client;
+    const c = this.content;
+    c.innerHTML = '';
+    // коробка
+    const inBox = C.boxCount();
+    const h = getSettings().handful;
+    c.append(el('div', { class: 'sp-section' },
+      el('div', { class: 'sp-title' }, '📦 Коробка'),
+      inBox
+        ? el('div', { class: 'sp-box' },
+          el('div', { class: 'sp-box-count' }, `Осталось в пакете: ${inBox}`),
+          el('div', { class: 'sp-row-btns' },
+            el('button', { class: 'btn small', onclick: () => G.pour(h), title: 'Высыпать горсть в центр главного вида (H)' }, `Горсть (${Math.min(h, inBox)})`),
+            el('button', { class: 'btn small primary', onclick: () => G.pour(inBox) }, 'Всё')))
+        : el('div', { class: 'sp-muted' }, 'Пусто — все кусочки на столах'),
+    ));
+
+    // столы
+    const list = el('div', { class: 'sp-tables' });
+    C.tableOrder().forEach(({ t, depth }, idx) => {
+      const count = C.tablePieceCount(t.id);
+      const isMainView = G.mainView.table === t.id;
+      const isWin = G.windows.has(t.id);
+      const row = el('div', {
+        class: 'sp-table' + (isMainView ? ' current' : '') + (isWin ? ' windowed' : ''),
+        'data-table': t.id,
+        style: { paddingLeft: 8 + depth * 16 + 'px' },
+        title: 'Клик — открыть окном, двойной клик — на весь экран. Сюда можно перетащить кусочки.',
+      },
+      el('span', { class: 'sp-swatch', style: { background: t.color } }, MARKERS[t.marker] || ''),
+      el('span', { class: 'sp-name' }, t.name),
+      el('span', { class: 'sp-count' }, count),
+      idx > 0 && idx <= 9 ? el('span', { class: 'sp-key', title: `${idx} — перейти, Shift+${idx} — окно, Alt+${idx} — отправить выделенное` }, idx) : null,
+      el('span', { class: 'sp-actions' },
+        el('button', { class: 'mini', title: 'Окном', onclick: (e) => { e.stopPropagation(); isWin ? G.closeWindow(t.id) : G.openWindow(t.id); } }, isWin ? '▣' : '▢'),
+        el('button', { class: 'mini', title: 'На весь экран', onclick: (e) => { e.stopPropagation(); G.closeWindow(t.id); G.showTable(t.id); } }, '⤢'),
+        el('button', { class: 'mini', title: 'Под-стол внутри', onclick: (e) => { e.stopPropagation(); this.createChild(t.id); } }, '+'),
+        t.id !== MAIN_TABLE ? el('button', { class: 'mini', title: 'Изменить', onclick: (e) => { e.stopPropagation(); this.edit(t); } }, '✎') : null,
+        t.id !== MAIN_TABLE ? el('button', { class: 'mini danger', title: 'Удалить (кусочки переедут на родительский стол)', onclick: (e) => { e.stopPropagation(); this.remove(t); } }, '🗑') : null,
+      ));
+      let clickTimer = null;
+      row.addEventListener('click', () => {
+        clearTimeout(clickTimer);
+        clickTimer = setTimeout(() => { if (t.id !== G.mainView.table) (isWin ? G.windows.get(t.id).focus() : G.openWindow(t.id)); }, 220);
+      });
+      row.addEventListener('dblclick', () => { clearTimeout(clickTimer); G.closeWindow(t.id); G.showTable(t.id); });
+      list.append(row);
+    });
+    c.append(el('div', { class: 'sp-section grow' },
+      el('div', { class: 'sp-title' }, '🗂 Столы', el('button', { class: 'btn small', onclick: () => this.createChild(G.mainView.table) }, '+ Мини-стол')),
+      list,
+      el('div', { class: 'sp-hint' }, 'Перетащи кусочки на строку стола, чтобы перенести их туда. Внутри мини-стола можно создавать свои под-столы — сортируй как хочешь.'),
+    ));
+    if (this.dropId) this.highlightDrop(this.dropId);
+  }
+
+  async createChild(parent) {
+    const G = this.game, C = G.client;
+    const res = await openTableEditor(G, { name: 'Мини-стол ' + C.state.tables.length, parent, color: '#4a7bd0', marker: 'none' }, true);
+    if (!res) return;
+    const r = await C.request({ t: 'tableCreate', table: res }, 'tableCreated');
+    if (r?.id && res.openWindow !== false) G.openWindow(r.id);
+  }
+
+  async edit(t) {
+    const res = await openTableEditor(this.game, t, false);
+    if (res) this.game.client.send({ t: 'tableUpdate', id: t.id, patch: res });
+  }
+
+  async remove(t) {
+    const n = this.game.client.tablePieceCount(t.id);
+    const parent = this.game.client.table(t.parent);
+    if (!(await confirmBox(`Удалить стол «${t.name}»? ${n ? `${n} кусочков и все под-столы переедут на «${parent?.name}».` : ''}`, 'Удалить'))) return;
+    this.game.client.send({ t: 'tableDelete', id: t.id });
+  }
+
+  tableAt(cx, cy) {
+    if (!this.isOpen) return null;
+    const e = document.elementFromPoint(cx, cy);
+    const row = e?.closest?.('.sp-table');
+    return row ? row.dataset.table : null;
+  }
+
+  highlightDrop(id) {
+    this.dropId = id;
+    for (const r of this.content.querySelectorAll('.sp-table')) r.classList.toggle('drop', r.dataset.table === id);
+  }
+}
+
+export class TableWindow {
+  constructor(game, tableId, opts = {}) {
+    this.game = game;
+    this.table = tableId;
+    this.opts = opts;
+    this.root = el('div', { class: 'twin' });
+    this.title = el('div', { class: 'twin-title' });
+    this.head = el('div', { class: 'twin-head' }, this.title,
+      el('div', { class: 'twin-btns' },
+        el('button', { class: 'mini', title: 'Свернуть/развернуть', onclick: () => this.collapse() }, '–'),
+        el('button', { class: 'mini', title: 'На весь экран', onclick: () => { game.closeWindow(tableId); game.showTable(tableId); } }, '⤢'),
+        el('button', { class: 'mini', title: 'Закрыть окно', onclick: () => game.closeWindow(tableId) }, '✕')));
+    this.body = el('div', { class: 'twin-body' });
+    this.resizer = el('div', { class: 'twin-resize' });
+    this.root.append(this.head, this.body, this.resizer);
+    makeFloating(this.root, this.head, this.resizer, () => game.saveLayout());
+    this.head.addEventListener('dblclick', (e) => { if (!e.target.closest('button')) { game.closeWindow(tableId); game.showTable(tableId); } });
+  }
+
+  init() {
+    const L = this.opts.layout;
+    const i = this.opts.cascade ?? this.game.windows.size - 1;
+    const layer = this.game.windowLayer.getBoundingClientRect();
+    let w = L?.w || Math.min(520, layer.width * 0.4), h = L?.h || Math.min(380, layer.height * 0.45);
+    let x = L?.x ?? Math.max(10, layer.width - w - 20 - i * 30), y = L?.y ?? 20 + i * 30;
+    const T = this.opts.tile;
+    if (T && !L) {
+      // плиткой в правой части экрана
+      const cols = T.n <= 2 ? 1 : 2, rows = Math.ceil(T.n / cols);
+      const areaW = layer.width * (cols === 1 ? 0.36 : 0.56), areaH = layer.height - 24;
+      w = areaW / cols - 10; h = Math.min(areaH / rows - 10, w * 0.8);
+      x = layer.width - areaW - 12 + (T.i % cols) * (w + 10);
+      y = 12 + Math.floor(T.i / cols) * (h + 10);
+    }
+    this.root.style.width = w + 'px';
+    this.root.style.height = h + 'px';
+    this.root.style.left = x + 'px';
+    this.root.style.top = y + 'px';
+    this.root.style.zIndex = ++zTop;
+    this.view = this.game.addView(new View(this.game, this.body, this.table));
+    if (L?.cam) this.view.cam = { ...L.cam }; else requestAnimationFrame(() => this.view.fitAll());
+    if (L?.collapsed) this.collapse();
+    this.updateHeader();
+  }
+
+  updateHeader() {
+    const C = this.game.client;
+    const t = C.table(this.table);
+    if (!t) return;
+    this.title.innerHTML = '';
+    this.title.append(
+      el('span', { class: 'sp-swatch', style: { background: t.color } }, MARKERS[t.marker] || ''),
+      el('span', {}, C.tablePath(this.table).slice(1).map((x) => x.name).join(' › ') || t.name),
+    );
+    this.root.style.setProperty('--tcolor', t.color);
+  }
+
+  collapse() {
+    this.root.classList.toggle('collapsed');
+    this.game.saveLayout();
+  }
+
+  focus() { this.root.style.zIndex = ++zTop; this.root.classList.add('flash'); setTimeout(() => this.root.classList.remove('flash'), 400); }
+
+  serialize() {
+    return {
+      table: this.table,
+      x: parseFloat(this.root.style.left), y: parseFloat(this.root.style.top),
+      w: parseFloat(this.root.style.width), h: parseFloat(this.root.style.height),
+      collapsed: this.root.classList.contains('collapsed'),
+      cam: this.view?.cam,
+    };
+  }
+}
+
+export class PreviewWindow {
+  constructor(game) {
+    this.game = game;
+    this.root = el('div', { class: 'twin preview hidden' });
+    const head = el('div', { class: 'twin-head' }, el('div', { class: 'twin-title' }, '🖼 Картинка'),
+      el('div', { class: 'twin-btns' }, el('button', { class: 'mini', onclick: () => this.toggle() }, '✕')));
+    this.img = el('img', { src: game.client.imageUrl, draggable: 'false' });
+    const body = el('div', { class: 'twin-body preview-body' }, this.img);
+    const rs = el('div', { class: 'twin-resize' });
+    this.root.append(head, body, rs);
+    makeFloating(this.root, head, rs, () => game.saveLayout());
+    const C = game.client;
+    const ar = C.geo.width / C.geo.height;
+    this.root.style.width = (ar >= 1 ? 360 : 360 * ar) + 'px';
+    this.root.style.height = (ar >= 1 ? 360 / ar + 34 : 360 + 34) + 'px';
+    this.root.style.left = '20px';
+    this.root.style.top = '20px';
+  }
+  toggle() {
+    this.root.classList.toggle('hidden');
+    this.root.style.zIndex = ++zTop;
+    this.game.btnPreview?.classList.toggle('on', !this.root.classList.contains('hidden'));
+  }
+  serialize() {
+    return { open: !this.root.classList.contains('hidden'), x: this.root.style.left, y: this.root.style.top, w: this.root.style.width, h: this.root.style.height };
+  }
+  restore(d) {
+    Object.assign(this.root.style, { left: d.x, top: d.y, width: d.w, height: d.h });
+    if (d.open) this.toggle();
+  }
+}
