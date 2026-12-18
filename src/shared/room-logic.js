@@ -4,43 +4,160 @@
 import { generatePuzzle, rectToWorld, rotateGroupAround } from './geometry.js';
 import { makeRng } from './rng.js';
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 export const MAIN_TABLE = 'main';
 export const BOX = 'box';
 
-export function createRoomState({ id, name, image, cols, rows, chaos, style, seed, rotation, flipPercent }) {
+export const DEFAULT_OPTIONS = {
+  rotation: false,      // поворот кусочков
+  flip: false,          // переворот рубашкой
+  noStacking: true,     // запрет сборки в куче
+  noPreview: false,     // запрет картинки-образца
+  noLock: false,        // запрет закрепления
+  noMultiSelect: false, // запрет выделять несколько
+  noRectSelect: false,  // запрет рамки выделения
+  boxMode: false,       // начать с коробки
+  order: 0.85,          // порядок начальной раскладки 0..1
+};
+
+// Стол: в 2 раза больше картинки по каждой стороне, центр (0,0) — зона сборки
+export function boardFor(width, height, scale = 2) {
+  return { x0: -width * scale / 2, y0: -height * scale / 2, x1: width * scale / 2, y1: height * scale / 2 };
+}
+export function assemblyFor(width, height) {
+  return { x0: -width / 2, y0: -height / 2, x1: width / 2, y1: height / 2 };
+}
+
+// Ячейки вокруг зоны сборки, ближние к ней — первыми
+function ringSlots(B, A, cell, margin) {
+  const out = [];
+  const ax0 = A.x0 - margin, ax1 = A.x1 + margin, ay0 = A.y0 - margin, ay1 = A.y1 + margin;
+  const nx = Math.floor((B.x1 - B.x0 - margin) / cell), ny = Math.floor((B.y1 - B.y0 - margin) / cell);
+  const ox = (B.x0 + B.x1) / 2 - (nx * cell) / 2, oy = (B.y0 + B.y1) / 2 - (ny * cell) / 2;
+  for (let j = 0; j < ny; j++) {
+    for (let i = 0; i < nx; i++) {
+      const x0 = ox + i * cell, y0 = oy + j * cell, x1 = x0 + cell, y1 = y0 + cell;
+      if (x1 > ax0 && x0 < ax1 && y1 > ay0 && y0 < ay1) continue;
+      const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+      const dx = Math.max(A.x0 - cx, 0, cx - A.x1), dy = Math.max(A.y0 - cy, 0, cy - A.y1);
+      out.push({ x: cx, y: cy, d: Math.max(dx, dy) });
+    }
+  }
+  out.sort((a, b) => a.d - b.d);
+  return out;
+}
+
+// Начальная раскладка вокруг зоны сборки. order: 0 — хаос, 1 — идеальный порядок
+export function layoutAround(state, geo, groups, order, seed) {
+  const rng = makeRng('layout:' + seed);
+  const W = geo.width, H = geo.height;
+  let B = state.board;
+  const A = state.assembly;
+  const size = Math.max(geo.pw, geo.ph);
+  const n = groups.length;
+  let cell = size * 1.45, slots = [];
+  for (let tries = 0; tries < 40; tries++) {
+    slots = ringSlots(B, A, cell, size * 0.5);
+    if (slots.length >= n) break;
+    if (cell > size * 1.12) cell *= 0.96;
+    else { // не влезает — немного расширяем стол
+      B = { x0: B.x0 * 1.08, y0: B.y0 * 1.08, x1: B.x1 * 1.08, y1: B.y1 * 1.08 };
+      state.board = B;
+    }
+  }
+  slots = slots.slice(0, n);
+  // в порядке — сортируем выбранные ячейки по рядам, чтобы получились аккуратные блоки
+  slots.sort((a, b) => (a.y - b.y) || (a.x - b.x));
+  const order01 = Math.max(0, Math.min(1, order));
+  const t = 1 - order01;
+  const shuffled = [...groups];
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    const j = Math.floor(rng.next() * (i + 1));
+    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+  }
+  const ringRandom = () => {
+    for (let k = 0; k < 50; k++) {
+      const x = rng.range(B.x0 + size * 0.5, B.x1 - size * 0.5), y = rng.range(B.y0 + size * 0.5, B.y1 - size * 0.5);
+      if (x > A.x0 - size * 0.3 && x < A.x1 + size * 0.3 && y > A.y0 - size * 0.3 && y < A.y1 + size * 0.3) continue;
+      return { x, y };
+    }
+    return { x: B.x0 + size, y: B.y0 + size };
+  };
+  shuffled.forEach((g, i) => {
+    let p = slots[i] || ringRandom();
+    if (t > 0) {
+      if (rng.next() < t * t) p = ringRandom(); // часть кусочков разбросана как попало
+      else p = { x: p.x + rng.sym(cell * 0.75 * t), y: p.y + rng.sym(cell * 0.75 * t) };
+    }
+    const c = geo.pieces[g.pieces[0]].center;
+    const tmp = rectToWorld({ x: 0, y: 0, rot: g.rot }, { x0: c.x, y0: c.y, x1: c.x, y1: c.y });
+    g.x = p.x - tmp.x0; g.y = p.y - tmp.y0;
+    g.table = MAIN_TABLE;
+  });
+}
+
+export function createRoomState(o) {
+  const { id, name, image, cols, rows, chaos, style, seed } = o;
+  const options = { ...DEFAULT_OPTIONS };
+  for (const k of Object.keys(DEFAULT_OPTIONS)) if (o.options && o.options[k] !== undefined) options[k] = o.options[k];
+  // совместимость со старым форматом
+  if (o.rotation !== undefined) options.rotation = !!o.rotation;
+  if (o.flipPercent) options.flip = true;
   const puzzle = { cols, rows, chaos, style, seed };
   const geo = generatePuzzle({ ...puzzle, width: image.width, height: image.height });
   const rng = makeRng('init:' + seed);
   const groups = {};
+  let z = 1;
   for (const p of geo.pieces) {
     const gid = 'g' + p.id;
     groups[gid] = {
       id: gid, table: BOX, x: 0, y: 0,
-      rot: rotation ? rng.int(0, 3) : 0,
-      flipped: flipPercent > 0 && rng.next() * 100 < flipPercent,
-      locked: false, z: 0, pieces: [p.id],
+      rot: options.rotation ? rng.int(0, 3) : 0,
+      flipped: options.flip ? rng.next() < 0.5 : false,
+      locked: false, z: z++, pieces: [p.id],
     };
   }
-  return {
-    version: 1,
+  const state = {
+    version: 2,
     id, name,
     createdAt: Date.now(),
-    image, // { file, width, height, mime }
+    image,
     puzzle,
-    options: { rotation: !!rotation, flipPercent: flipPercent | 0 },
+    options,
+    board: boardFor(image.width, image.height),
+    assembly: assemblyFor(image.width, image.height),
     tables: [{ id: MAIN_TABLE, name: 'Главный стол', parent: null, color: '#8a6a4a', marker: 'none' }],
     groups,
     nextGroup: geo.count + 1,
     nextTable: 1,
-    z: 1,
+    z,
     stats: { activeMs: 0, snaps: {}, moves: 0, flips: 0, completedAt: null, lastPlayedAt: Date.now() },
   };
+  if (!options.boxMode) layoutAround(state, geo, Object.values(groups), options.order, seed);
+  return state;
+}
+
+// Старые комнаты (v1) — дополняем недостающими полями
+export function migrateState(s) {
+  s.options = { ...DEFAULT_OPTIONS, ...(s.options || {}) };
+  if (s.options.flipPercent) { s.options.flip = true; delete s.options.flipPercent; }
+  if (!s.board) {
+    const b = boardFor(s.image.width, s.image.height);
+    s.board = b;
+  }
+  if (!s.assembly) s.assembly = assemblyFor(s.image.width, s.image.height);
+  if (!s.version || s.version < 2) {
+    // в v1 главный стол был бесконечным — если старая комната ещё «в коробке», режим коробки
+    const inBox = Object.values(s.groups).filter((g) => g.table === BOX).length;
+    if (inBox) s.options.boxMode = true;
+    s.version = 2;
+  }
+  return s;
 }
 
 export class Room {
   constructor(state) {
-    this.s = state;
+    this.s = migrateState(state);
     this.geo = generatePuzzle({ ...state.puzzle, width: state.image.width, height: state.image.height });
     this.pieceGroup = new Map();
     for (const g of Object.values(state.groups)) for (const p of g.pieces) this.pieceGroup.set(p, g.id);
@@ -120,6 +237,7 @@ export class Room {
       if (Number.isFinite(it.x)) g.x = it.x;
       if (Number.isFinite(it.y)) g.y = it.y;
       if (Number.isInteger(it.rot)) g.rot = ((it.rot % 4) + 4) % 4;
+      this.clampToBoard(g);
       g.z = ++this.s.z;
       changed.add(g.id);
       touched.push(g.id);
@@ -198,6 +316,9 @@ export class Room {
     const testRects = [];
     for (const p of M.pieces) testRects.push(this.coreWorld(shifted, p));
     for (const c of joining) for (const q of c.contacts) testRects.push(this.coreWorld(c.g, q));
+    if (!this.s.options.noStacking) {
+      return this.merge(anchor, M, joining);
+    }
     // «лежит поверх»: перекрытие ядер больше 30% площади меньшего из них
     const covers = (r, t) => {
       const w = Math.min(r.x1, t.x1) - Math.max(r.x0, t.x0);
@@ -214,7 +335,10 @@ export class Room {
       }
     }
 
-    // Склеиваем всё в anchor
+    return this.merge(anchor, M, joining);
+  }
+
+  merge(anchor, M, joining) {
     const removed = [];
     let locked = anchor.locked;
     for (const c of [{ g: M }, ...joining]) {
@@ -236,6 +360,7 @@ export class Room {
     for (const gid of gids) {
       const g = this.s.groups[gid];
       if (!g || g.locked || !this.canTouch(g, clientId) || g.pieces.length !== 1) continue;
+      if (!g.flipped && !this.s.options.flip) continue;
       g.flipped = !g.flipped;
       g.z = ++this.s.z;
       this.s.stats.flips++;
@@ -246,6 +371,7 @@ export class Room {
 
   setLocked(clientId, gids, locked) {
     const upd = [];
+    if (this.s.options.noLock && locked) return upd;
     for (const gid of gids) {
       const g = this.s.groups[gid];
       if (!g || !this.canTouch(g, clientId)) continue;
@@ -280,6 +406,7 @@ export class Room {
       const w = rectToWorld(tmp, { x0: pc.x, y0: pc.y, x1: pc.x, y1: pc.y });
       g.x = px - w.x0; g.y = py - w.y0;
       g.table = table;
+      this.clampToBoard(g);
       g.z = ++this.s.z;
       upd.push(this.pub(g));
     }
@@ -343,12 +470,26 @@ export class Room {
         }
       }
     }
+    for (const k of ['flip', 'noStacking', 'noPreview', 'noLock', 'noMultiSelect', 'noRectSelect']) {
+      if (typeof patch[k] === 'boolean') this.s.options[k] = patch[k];
+    }
     if (patch.flipAllUp) {
       for (const g of Object.values(this.s.groups)) {
         if (g.flipped && g.table !== BOX) { g.flipped = false; upd.push(this.pub(g)); }
       }
     }
     return upd;
+  }
+
+  // Держим группу в пределах стола (центр собранной части не выходит за край)
+  clampToBoard(g) {
+    const B = this.s.board;
+    if (!B) return;
+    const c = this.groupCenterWorld(g);
+    const pad = Math.min(this.geo.pw, this.geo.ph) * 0.3;
+    const nx = Math.max(B.x0 + pad, Math.min(B.x1 - pad, c.x));
+    const ny = Math.max(B.y0 + pad, Math.min(B.y1 - pad, c.y));
+    g.x += nx - c.x; g.y += ny - c.y;
   }
 
   groupCenterWorld(g) {

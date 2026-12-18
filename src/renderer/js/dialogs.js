@@ -2,7 +2,7 @@
 
 import { el, modal, toast, fmtTime, fmtDate, PALETTE, MARKERS } from './ui.js';
 import { getSettings, setSettings } from './settings.js';
-import { BACKGROUNDS } from './backgrounds.js';
+export { openSettings } from './settings-ui.js';
 import { sfx } from './sound.js';
 import { CUT_STYLES } from '../../shared/geometry.js';
 
@@ -26,6 +26,7 @@ export class ChatBox {
     this.input.addEventListener('blur', () => this.root.classList.remove('active'));
   }
   focus() { if (!this.root.classList.contains('solo')) this.input.focus(); }
+  clear() { this.list.innerHTML = ''; }
   push(node) {
     this.list.append(node);
     while (this.list.children.length > 60) this.list.firstChild.remove();
@@ -34,7 +35,7 @@ export class ChatBox {
   }
   add(m) {
     this.push(el('div', { class: 'chat-msg' }, el('b', { style: { color: m.color } }, m.from + ': '), m.text));
-    if (m.from !== getSettings().nickname) sfx.message();
+    if (m.from !== getSettings().nickname && !getSettings().muteChat) sfx.message();
   }
   system(text) { this.push(el('div', { class: 'chat-msg sys' }, text)); }
 }
@@ -135,57 +136,34 @@ export function openStats(game) {
   });
 }
 
-// ---------------- настройки ----------------
-export function settingsForm({ inGame = false } = {}) {
-  const S = getSettings();
-  const field = (label, input, hint) => el('label', { class: 'field' }, el('span', { class: 'field-label' }, label), input, hint ? el('span', { class: 'field-hint' }, hint) : null);
-  const nick = el('input', { class: 'input', value: S.nickname, maxlength: 24, oninput: (e) => setSettings({ nickname: e.target.value.trim() || S.nickname }) });
-  const colors = el('div', { class: 'swatches' }, ...PALETTE.slice(0, 10).map((c) => el('button', {
-    class: 'swatch' + (S.color === c ? ' on' : ''), style: { background: c },
-    onclick: (e) => { setSettings({ color: c }); for (const b of colors.children) b.classList.remove('on'); e.currentTarget.classList.add('on'); },
-  })));
-  const bg = el('select', { class: 'input', onchange: (e) => { setSettings({ background: e.target.value }); custom.style.display = e.target.value === 'custom' ? '' : 'none'; } },
-    ...Object.entries(BACKGROUNDS).map(([k, v]) => el('option', { value: k, selected: S.background === k }, v)));
-  const custom = el('input', { type: 'color', value: S.customBg, oninput: (e) => setSettings({ customBg: e.target.value }), style: { display: S.background === 'custom' ? '' : 'none' } });
-  const chk = (key, label) => el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: !!S[key], onchange: (e) => setSettings({ [key]: e.target.checked }) }), label);
-  const vol = el('input', { type: 'range', min: 0, max: 1, step: 0.05, value: S.volume, oninput: (e) => setSettings({ volume: +e.target.value }), onchange: () => sfx.snap() });
-  const empty = el('select', { class: 'input', onchange: (e) => setSettings({ emptyDrag: e.target.value }) },
-    el('option', { value: 'pan', selected: S.emptyDrag === 'pan' }, 'двигать стол (Shift — рамка выделения)'),
-    el('option', { value: 'select', selected: S.emptyDrag === 'select' }, 'рамка выделения (Shift — двигать стол)'));
-  const zoom = el('input', { type: 'range', min: 0.3, max: 3, step: 0.1, value: S.zoomSpeed, oninput: (e) => setSettings({ zoomSpeed: +e.target.value }) });
-  const handful = el('input', { class: 'input small', type: 'number', min: 1, max: 1000, value: S.handful, onchange: (e) => setSettings({ handful: Math.max(1, +e.target.value | 0) }) });
-  return el('div', { class: 'settings' },
-    el('h4', {}, 'Профиль'),
-    field('Ник', nick, inGame ? 'Для других игроков обновится при следующем входе в комнату' : ''),
-    field('Цвет курсора', colors),
-    el('h4', {}, 'Стол'),
-    field('Фон', el('div', { class: 'row' }, bg, custom)),
-    field('ЛКМ по пустому месту', empty),
-    field('Скорость приближения', zoom),
-    field('Размер горсти', handful, 'Сколько кусочков высыпать за раз кнопкой «Горсть» (H)'),
-    chk('showLockBadges', 'Показывать значок замка на закреплённых'),
-    chk('showCursors', 'Показывать курсоры других игроков'),
-    chk('showPlayerNames', 'Подписывать курсоры именами'),
-    el('h4', {}, 'Звук'),
-    chk('sound', 'Звуки включены'),
-    field('Громкость', vol),
-  );
-}
-
+// ---------------- правила комнаты ----------------
 export function openRoomSettings(game) {
   const C = game.client;
-  const rot = el('input', { type: 'checkbox', checked: C.state.options.rotation });
-  rot.addEventListener('change', () => C.send({ t: 'options', patch: { rotation: rot.checked } }));
+  const o = C.state.options;
+  const opt = (key, label, hint) => {
+    const i = el('input', { type: 'checkbox', checked: !!o[key] });
+    i.addEventListener('change', () => C.send({ t: 'options', patch: { [key]: i.checked } }));
+    return el('label', { class: 'check big' }, i, el('span', {}, label, hint ? el('div', { class: 'set-hint' }, hint) : null));
+  };
   modal({
-    title: '⚙ Настройки', width: 560,
+    title: '⚙ Правила комнаты', width: 560,
     body: el('div', {},
-      el('h4', {}, 'Эта комната'),
-      el('label', { class: 'check' }, rot, 'Поворот кусочков (выключение выровняет все кусочки)'),
+      el('p', { class: 'sp-muted' }, 'Эти правила общие для всех игроков в комнате.'),
+      el('h4', {}, 'Режим игры'),
+      opt('rotation', 'Поворот кусочков', 'Выключение выровняет все кусочки'),
+      opt('flip', 'Переворот рубашкой', 'Можно переворачивать кусочки (F, клик по рубашке, Alt+клик)'),
+      el('h4', {}, 'Ограничения'),
+      opt('noStacking', 'Запретить сборку в куче', 'Кусочек не прилипает, если лежит поверх других или накрыт другим'),
+      opt('noPreview', 'Без картинки-образца'),
+      opt('noLock', 'Запретить закрепление'),
+      opt('noMultiSelect', 'Запретить выделять несколько кусочков'),
+      opt('noRectSelect', 'Запретить рамку выделения'),
+      el('h4', {}, 'Действия'),
       el('div', { class: 'row' },
-        el('button', { class: 'btn', onclick: () => { C.send({ t: 'options', patch: { flipAllUp: true } }); toast('Все кусочки перевёрнуты лицом вверх', 'info'); } }, 'Перевернуть все лицом вверх'),
-        el('button', { class: 'btn', onclick: () => game.renameRoom() }, 'Переименовать')),
-      settingsForm({ inGame: true })),
-    onClose: () => { C.send({ t: 'profile', name: getSettings().nickname, color: getSettings().color }); game.dirty(); },
+        el('button', { class: 'btn', onclick: () => { C.send({ t: 'options', patch: { flipAllUp: true } }); toast('Все кусочки лицом вверх', 'info'); } }, 'Перевернуть все лицом вверх'),
+        el('button', { class: 'btn', onclick: () => game.renameRoom() }, 'Переименовать'),
+        el('button', { class: 'btn', onclick: () => { game.spreadAllLoose(game.mainView); } }, 'Разложить кусочки ровно')),
+    ),
   });
 }
 
@@ -193,42 +171,48 @@ export function openRoomSettings(game) {
 export const HOTKEYS = [
   ['Мышь', ''],
   ['ЛКМ по кусочку + тянуть', 'Перенести кусочек / собранную часть'],
-  ['ЛКМ по пустому + тянуть', 'Двигать стол (можно поменять в настройках)'],
-  ['Shift + тянуть по пустому', 'Рамка выделения'],
-  ['Ctrl + клик', 'Добавить / убрать кусочек из выделения'],
-  ['Колесо', 'Приблизить / отдалить'],
-  ['Ctrl + колесо', 'Раздвинуть / сдвинуть выделенные кусочки'],
-  ['Колесо во время переноса', 'Повернуть (если поворот включён)'],
-  ['Двойной клик', 'Перевернуть кусочек'],
-  ['ПКМ', 'Меню действий'],
-  ['Средняя кнопка / Пробел + тянуть', 'Двигать стол'],
+  ['ЛКМ по пустому + тянуть', 'Рамка выделения (Shift — добавить к выделению)'],
+  ['ПКМ или колёсико + тянуть', 'Двигать стол'],
+  ['ПКМ (клик)', 'Меню действий'],
+  ['Shift + клик', 'Добавить / убрать кусочек из выделения'],
+  ['Ctrl + клик', 'Закрепить / открепить (выделенные или этот)'],
+  ['Клик по рубашке', 'Перевернуть кусочек лицом вверх'],
+  ['Alt + клик', 'Перевернуть кусочек (или выделенные)'],
+  ['Колесо', 'Приблизить / отдалить (и пока держишь кусочек тоже)'],
+  ['ПКМ, пока держишь кусочек', 'Повернуть по часовой (Shift+ПКМ — против)'],
+  ['Shift + колесо', 'Распластать выделенную кучу / собрать плотнее'],
+  ['Ctrl + колесо', 'Раздвинуть / сдвинуть выделенные'],
   ['Кусочки', ''],
-  ['Q / E (или R, Shift+R)', 'Повернуть против / по часовой'],
-  ['F', 'Перевернуть (лицом вверх/вниз)'],
-  ['L', 'Закрепить / открепить на месте'],
+  ['← / →', 'Повернуть выделенные или кусочек в руке'],
+  ['F', 'Перевернуть'],
+  ['L', 'Закрепить / открепить'],
+  ['Пробел', 'Разложить выделенные ровно'],
+  ['Shift + Пробел', 'Собрать выделенные в кучку под курсор'],
+  ['Alt + Пробел', 'Раздвинуть выделенные'],
   ['Ctrl + A', 'Выделить всё на столе'],
-  ['Esc', 'Снять выделение'],
-  ['G', 'Собрать выделенные в кучку под курсор'],
-  ['S', 'Разложить выделенные'],
-  ['Shift + S', 'Разложить все отдельные кусочки стола'],
+  ['Ctrl + Z', 'Отменить последнее действие'],
+  ['Esc', 'Снять выделение / вернуть кусочек из руки'],
   ['H', 'Высыпать горсть из коробки'],
-  ['Столы', ''],
-  ['Tab', 'Панель столов'],
-  ['N', 'Новый мини-стол (из выделенного)'],
-  ['1…9', 'Перейти на стол с этим номером (0 — показать всё)'],
-  ['Shift + 1…9', 'Открыть стол окном'],
-  ['Alt + 1…9', 'Отправить выделенное на стол'],
-  ['Alt + 0', 'Отправить выделенное на главный стол'],
-  ['Backspace', 'Подняться к родительскому столу'],
-  ['Home', 'Показать всё на столе'],
-  ['Стрелки, + / −', 'Двигать стол, зум'],
-  ['Вид', ''],
-  ['P', 'Картинка-образец'],
+  ['Стол и вид', ''],
+  ['Home', 'Весь стол'],
+  ['End', 'Показать все кусочки'],
+  ['Q W E / A S D / Z X C', 'Прыгнуть в одну из 9 частей стола'],
+  ['+ / −, ↑ / ↓', 'Зум, прокрутка'],
+  ['R или P', 'Картинка-образец'],
   ['B', 'Подсветить только края'],
   ['O', 'Подложка под собранной частью'],
+  ['Мини-столы', ''],
+  ['Tab', 'Панель столов'],
+  ['N', 'Новый мини-стол (из выделенного)'],
+  ['0…9', 'Перейти на стол с этим номером'],
+  ['Shift + 1…9', 'Открыть стол окном'],
+  ['Alt + 0…9', 'Отправить выделенное на стол'],
+  ['Backspace', 'Подняться к родительскому столу'],
+  ['Прочее', ''],
   ['Enter', 'Чат (в сетевой игре)'],
+  ['Delete', 'Очистить чат'],
+  ['F1', 'Эта справка'],
   ['F11', 'Полный экран'],
-  ['F12', 'Инструменты разработчика'],
 ];
 
 export function openHelp() {

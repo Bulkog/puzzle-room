@@ -1,7 +1,7 @@
 // Тесты логики прилипания: node test/logic.test.js
 import assert from 'node:assert/strict';
 import { createRoomState, Room } from '../src/shared/room-logic.js';
-import { generatePuzzle, rotPoint, rotateGroupAround } from '../src/shared/geometry.js';
+import { generatePuzzle, rotPoint, rotateGroupAround, chooseGrid } from '../src/shared/geometry.js';
 
 let passed = 0;
 function test(name, fn) {
@@ -11,7 +11,7 @@ function test(name, fn) {
 function mkRoom(o = {}) {
   const s = createRoomState({
     id: 'r', name: 't', image: { file: 'x', width: 1000, height: 800, mime: 'image/jpeg' },
-    cols: 10, rows: 8, chaos: 2, style: 'classic', seed: 'abc', rotation: false, flipPercent: 0, ...o,
+    cols: 10, rows: 8, chaos: 2, style: 'classic', seed: 'abc', ...o, options: { boxMode: true, rotation: !!o.rotation, ...(o.options || {}) },
   });
   return new Room(s);
 }
@@ -52,8 +52,8 @@ test('поворот вокруг точки: 4 поворота возвращ�
 console.log('Прилипание');
 test('соседи слипаются друг с другом где угодно на столе', () => {
   const R = mkRoom();
-  R.place('c', 'A', [putPiece(R, 0, 5000, 5000)]);
-  const it = putPiece(R, 1, 5000 + 100 + 6, 5000 + 4); // правый сосед, чуть мимо
+  R.place('c', 'A', [putPiece(R, 0, 600, 500)]);
+  const it = putPiece(R, 1, 600 + 100 + 6, 500 + 4); // правый сосед, чуть мимо
   const res = R.place('c', 'A', [it], { snap: true });
   assert.equal(res.snaps, 1);
   assert.equal(R.pieceGroup.get(0), R.pieceGroup.get(1));
@@ -154,19 +154,65 @@ test('чужой захват блокирует', () => {
   assert.deepEqual(R.grab('c2', [gid]).ok, [gid]);
 });
 test('высыпание и полная сборка', () => {
-  const R = mkRoom({ cols: 4, rows: 3 });
+  const R = mkRoom({ cols: 4, rows: 3, options: { noStacking: false } });
   R.pour(1000, 'main', 0, 0);
   assert.ok(Object.values(R.s.groups).every((g) => g.table === 'main'));
   // собираем по порядку на свободном месте
   let done = false;
   for (let pid = 0; pid < 12; pid++) {
     const r = Math.floor(pid / 4), c = pid % 4;
-    const res = R.place('c', 'A', [putPiece(R, pid, 10000 + c * 250 + 125, 10000 + r * 266.67 + 133.3)], { snap: true });
+    const res = R.place('c', 'A', [putPiece(R, pid, -400 + c * 250 + 125, -300 + r * 266.67 + 133.3)], { snap: true });
     done = done || res.completed;
   }
   assert.equal(Object.keys(R.s.groups).length, 1);
   assert.ok(done);
   assert.equal(R.progress(), 1);
+});
+
+console.log('Стол и раскладка');
+test('кусочки не уезжают за край стола', () => {
+  const R = mkRoom();
+  R.place('c', 'A', [putPiece(R, 0, 99999, -99999)]);
+  const c = R.groupCenterWorld(gOf(R, 0));
+  assert.ok(c.x <= R.s.board.x1 && c.y >= R.s.board.y0);
+});
+test('начальная раскладка: все кусочки на столе, вне зоны сборки, без наложений при 100%', () => {
+  const s = createRoomState({ id: 'r', name: 't', image: { file: 'x', width: 1000, height: 800 }, cols: 25, rows: 20, chaos: 1, style: 'classic', seed: 'L', options: { order: 1 } });
+  const R = new Room(s);
+  const A = s.assembly, B = s.board;
+  const cs = Object.values(s.groups).map((g) => R.groupCenterWorld(g));
+  assert.equal(cs.length, 500);
+  for (const c of cs) {
+    assert.ok(c.x > B.x0 && c.x < B.x1 && c.y > B.y0 && c.y < B.y1, 'на столе');
+    assert.ok(!(c.x > A.x0 && c.x < A.x1 && c.y > A.y0 && c.y < A.y1), 'не в зоне сборки');
+  }
+  const minD = Math.min(...cs.slice(0, 200).flatMap((a, i) => cs.slice(i + 1).map((b) => Math.hypot(a.x - b.x, a.y - b.y))));
+  assert.ok(minD > 40 * 1.05, 'не налезают друг на друга: ' + minD.toFixed(1));
+});
+test('2500 кусочков тоже помещаются', () => {
+  const s = createRoomState({ id: 'r', name: 't', image: { file: 'x', width: 3600, height: 3600 }, cols: 50, rows: 50, chaos: 1, style: 'classic', seed: 'L2', options: { order: 1 } });
+  assert.ok(Object.values(s.groups).every((g) => g.table === 'main'));
+});
+test('без запрета кучи — в куче липнет', () => {
+  const R = mkRoom({ options: { noStacking: false } });
+  R.place('c', 'A', [putPiece(R, 0, 0, 0)]);
+  R.place('c', 'A', [putPiece(R, 40, 10, 5)]);
+  assert.equal(R.place('c', 'A', [putPiece(R, 1, 100, 0)], { snap: true }).snaps, 1);
+});
+
+console.log('Точное число кусочков');
+test('ровно N для обычных чисел', () => {
+  for (const [n, w, h] of [[100, 1600, 1000], [250, 1920, 1080], [1000, 800, 600], [72, 1000, 1000], [300, 1920, 1080], [2500, 400, 300], [500, 300, 2000]]) {
+    const g = chooseGrid(n, w, h);
+    assert.equal(g.cols * g.rows, g.count);
+    assert.ok(g.exact, `${n} -> ${g.cols}x${g.rows}`);
+    const pa = g.aspect / (g.cols / g.rows);
+    assert.ok(pa >= 0.79 && pa <= 1.26);
+  }
+});
+test('простое число — ближайшее с подсказкой', () => {
+  const g = chooseGrid(997, 1600, 1000);
+  assert.ok(!g.exact && Math.abs(g.count - 997) <= 60 && g.loss <= 0.15);
 });
 
 console.log(`\nВсе тесты пройдены: ${passed}`);

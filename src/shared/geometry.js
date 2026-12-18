@@ -41,6 +41,47 @@ export function gridFor(targetCount, width, height) {
   return { cols: best.cols, rows: best.rows };
 }
 
+/**
+ * Сетка под ТОЧНОЕ число кусочков. Картинку можно обрезать, а кусочки могут быть
+ * чуть прямоугольными (соотношение сторон 0.8…1.25).
+ * Возвращает { cols, rows, count, exact, aspect } — aspect = нужное соотношение сторон обрезки.
+ */
+export function chooseGrid(target, imgW, imgH) {
+  const N = Math.max(2, Math.round(target));
+  const A = imgW / imgH;
+  const evalCount = (n) => {
+    let best = null;
+    for (let c = 1; c <= n; c++) {
+      if (n % c) continue;
+      const r = n / c;
+      if (c < 2 && n > 3) continue;
+      if (r < 2 && n > 3) continue;
+      const g = c / r;
+      const lo = g * 0.8, hi = g * 1.25;
+      const aspect = Math.max(lo, Math.min(hi, A));
+      const loss = 1 - Math.min(A, aspect) / Math.max(A, aspect); // доля обрезаемой картинки
+      const pieceAspect = aspect / g;
+      const score = loss + Math.abs(Math.log(pieceAspect)) * 0.15;
+      if (!best || score < best.score) best = { cols: c, rows: r, count: n, aspect, loss, score };
+    }
+    return best;
+  };
+  const exact = evalCount(N);
+  if (exact && exact.loss <= 0.3) return { ...exact, exact: true };
+  // ровно N красиво не делится (например, простое число) — ищем ближайшее
+  let best = exact;
+  const span = Math.max(3, Math.round(N * 0.06));
+  for (let d = 1; d <= span; d++) {
+    for (const n of [N - d, N + d]) {
+      if (n < 2) continue;
+      const e = evalCount(n);
+      if (e && e.loss <= 0.15 && (!best || best.loss > 0.3 || Math.abs(n - N) < Math.abs(best.count - N))) { best = e; }
+    }
+    if (best && best.loss <= 0.15) break;
+  }
+  return { ...best, exact: best.count === N };
+}
+
 // Кривая одного края в локальных координатах (l — вдоль края 0..1, w — поперёк, в долях длины).
 // Форма ключа — классическая (по мотивам генератора Draradech), с дополнительными параметрами.
 function knobPoints(p) {

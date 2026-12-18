@@ -31,10 +31,14 @@ function mouse(win, type, x, y, button = 'left', extra = {}) {
 }
 async function drag(win, from, to, steps = 12) {
   mouse(win, 'mouseMove', from.x, from.y);
-  mouse(win, 'mouseDown', from.x, from.y);
-  for (let i = 1; i <= steps; i++) { mouse(win, 'mouseMove', from.x + (to.x - from.x) * i / steps, from.y + (to.y - from.y) * i / steps); await sleep(16); }
+  mouse(win, 'mouseDown', from.x, from.y, 'left', { modifiers: ['leftButtonDown'] });
+  for (let i = 1; i <= steps; i++) { mouse(win, 'mouseMove', from.x + (to.x - from.x) * i / steps, from.y + (to.y - from.y) * i / steps, 'left', { modifiers: ['leftButtonDown'] }); await sleep(16); }
   mouse(win, 'mouseUp', to.x, to.y);
   await sleep(250);
+}
+// колесо мыши: в xvfb sendInputEvent не доставляет wheel, поэтому шлём событие прямо в canvas
+function wheel(win, x, y, deltaY, mods = {}) {
+  return win.webContents.executeJavaScript(`(() => { const e = document.elementFromPoint(${x}, ${y}); e.dispatchEvent(new WheelEvent('wheel', { clientX: ${x}, clientY: ${y}, deltaY: ${deltaY}, shiftKey: ${!!mods.shift}, ctrlKey: ${!!mods.ctrl}, bubbles: true, cancelable: true })); return e.className; })()`, true);
 }
 function key(win, keyCode, modifiers = []) {
   win.webContents.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
@@ -52,131 +56,179 @@ await waitFor(win, `!!document.querySelector('.room-grid')`);
 await sleep(300);
 await shot(win, '01-lobby-empty');
 
-// ---- создание комнаты через интерфейс ----
 const b64 = fs.readFileSync(imgPath).toString('base64');
-await js(win, `document.querySelector('.room-card.new').click()`);
-await sleep(300);
-await js(win, `(async () => {
-  const bin = atob('${b64}'); const u = new Uint8Array(bin.length); for (let i=0;i<bin.length;i++) u[i]=bin.charCodeAt(i);
-  const f = new File([u], 'Горы.jpg', { type: 'image/jpeg' });
-  const input = document.querySelector('.modal input[type=file]');
-  const dt = new DataTransfer(); dt.items.add(f); input.files = dt.files; input.dispatchEvent(new Event('change'));
-})()`);
-await waitFor(win, `!document.querySelector('.cut-preview').classList.contains('hidden')`);
-await js(win, `[...document.querySelectorAll('.chip')].find(b=>b.textContent==='200').click()`);
-await js(win, `document.querySelectorAll('.cut-style')[2].click()`);
-await js(win, `document.querySelector('.modal .check input').click()`); // — квадраты? нет: первый чекбокс — квадраты
-await js(win, `document.querySelector('.modal .check input').click()`); // вернули обратно
-await js(win, `(() => { const r = document.querySelectorAll('.modal input[type=range]')[1]; r.value = 20; r.dispatchEvent(new Event('input')); })()`);
-await sleep(400);
-await shot(win, '02-create-dialog');
-const countText = await js(win, `document.querySelector('.count-label').textContent`);
-log('count:', countText);
-await js(win, `document.querySelector('.modal .btn.primary.big').click()`);
-
-// ---- коробка ----
-await waitFor(win, `!!document.querySelector('.box-overlay:not(.hidden)')`, 30000);
-await sleep(500);
-await shot(win, '03-box-closed');
-await js(win, `document.querySelector('.box-actions .btn.primary').click()`);
-await sleep(900);
-await shot(win, '04-box-open');
-await js(win, `document.querySelector('.box-actions .btn.primary').click()`);
-await sleep(1600);
-await shot(win, '05-poured-pile');
-const st1 = await js(win, `(() => { const C = __pr.client; return { box: C.boxCount(), n: C.geo.count, flipped: Object.values(C.state.groups).filter(g=>g.flipped).length }; })()`);
-check(st1.box === 0 && st1.n > 150, `высыпано всё: ${st1.n} шт., рубашкой вверх: ${st1.flipped}`);
-
-// ---- разложить (Shift+S) и собрать пару перетаскиванием ----
-mouse(win, 'mouseMove', 800, 500);
-key(win, 'S', ['shift']);
-await sleep(700);
-await js(win, `__pr.game.mainView.fitAll()`);
-key(win, 'F', []); // ничего не выделено — ничего не должно сломаться
-await js(win, `(() => { const C=__pr.client; C.send({t:'options', patch:{flipAllUp:true}}); })()`);
-await sleep(600);
-await shot(win, '06-spread');
-
-// перетаскиваем кусочек 1 к кусочку 0 так, чтобы встал точно рядом
-async function dragPieceToNeighbor(a, b) {
-  const r = await js(win, `(() => {
-    const G = __pr.game, C = __pr.client, v = G.mainView;
-    const ga = C.groupOfPiece(${a}), gb = C.groupOfPiece(${b});
-    const pb = C.geo.pieces[${b}];
-    // где сейчас центр b, и где он должен быть, если поставить в систему координат группы a
-    const cur = C.groupCenter({pieces:[${b}]}, gb);
-    const want = C.groupCenter({pieces:[${b}]}, {x: ga.x, y: ga.y, rot: ga.rot});
-    v.updateBounds();
-    const s1 = v.toScreen(cur.x, cur.y), s2 = v.toScreen(want.x, want.y);
-    return { from: {x: s1.x + v.bounds.left, y: s1.y + v.bounds.top}, to: {x: s2.x + v.bounds.left + 4, y: s2.y + v.bounds.top + 3}, rotA: ga.rot, rotB: gb.rot };
-  })()`);
-  await drag(win, r.from, r.to);
+async function createRoom({ count, box = false, flip = false, rotation = false, chaosIdx = 2, order = 85, name }) {
+  await js(win, `document.querySelector('.room-card.new').click()`);
   await sleep(300);
+  await js(win, `(async () => {
+    const bin = atob('${b64}'); const u = new Uint8Array(bin.length); for (let i=0;i<bin.length;i++) u[i]=bin.charCodeAt(i);
+    const f = new File([u], '${name}.jpg', { type: 'image/jpeg' });
+    const input = document.querySelector('.modal input[type=file]');
+    const dt = new DataTransfer(); dt.items.add(f); input.files = dt.files; input.dispatchEvent(new Event('change'));
+  })()`);
+  await waitFor(win, `!document.querySelector('.cut-preview').classList.contains('hidden')`);
+  await js(win, `(() => { const i=document.querySelector('.count-input'); i.value=${count}; i.dispatchEvent(new Event('input'));
+    const r=document.querySelectorAll('.lab-range'); r[0].value=${chaosIdx}; r[0].dispatchEvent(new Event('input')); r[1].value=${order}; r[1].dispatchEvent(new Event('input'));
+    const labels=[...document.querySelectorAll('.modal .check')];
+    const byText=(t)=>labels.find(l=>l.textContent.includes(t)).querySelector('input');
+    if (${box}) byText('Начать с коробки').click();
+    if (${flip}) byText('рубашкой вверх').click();
+    if (${rotation}) byText('Случайно повернуть').click();
+  })()`);
+  await sleep(400);
+}
+
+// ---- комната 1: обычная, с раскладкой вокруг зоны сборки ----
+await createRoom({ count: 300, flip: true, name: 'Горы' });
+await shot(win, '02-create-dialog');
+log('count:', await js(win, `document.querySelector('.count-main').textContent`));
+await js(win, `document.querySelector('.modal .btn.primary.big').click()`);
+await waitFor(win, `!!(window.__pr.game && window.__pr.game.art && document.querySelector('.topbar'))`, 40000);
+await waitFor(win, `new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`);
+await sleep(3000);
+log('камера:', JSON.stringify(await js(win, `({cam: __pr.game.mainView.cam, w: __pr.game.mainView.w, h: __pr.game.mainView.h, board: __pr.client.board})`)));
+await shot(win, '03-room-layout');
+const st1 = await js(win, `(() => { const C = __pr.client; return { box: C.boxCount(), n: C.geo.count, onMain: C.groupsOn('main').length, flipped: Object.values(C.state.groups).filter(g=>g.flipped).length }; })()`);
+check(st1.box === 0 && st1.onMain === st1.n && st1.n === 300, `ровно 300 кусочков разложены на столе, рубашкой вверх: ${st1.flipped}`);
+
+// клик по кусочку рубашкой вверх переворачивает его
+async function screenOfPiece(pid) {
+  return js(win, `(() => { const G=__pr.game, C=__pr.client, v=G.mainView; v.updateBounds(); const g=C.groupOfPiece(${pid}); const c=C.groupCenter(g); const s=v.toScreen(c.x,c.y); return {x:s.x+v.bounds.left, y:s.y+v.bounds.top}; })()`);
+}
+{
+  const pid = await js(win, `(() => { const C=__pr.client; const g=Object.values(C.state.groups).find(g=>g.flipped); return g.pieces[0]; })()`);
+  await js(win, `(() => { const C=__pr.client, g=C.groupOfPiece(${pid}); const b=C.groupWorldBox(g); __pr.game.mainView.fit({x0:b.x0-400,y0:b.y0-300,x1:b.x1+400,y1:b.y1+300}); })()`);
+  await sleep(200);
+  const p = await screenOfPiece(pid);
+  mouse(win, 'mouseMove', p.x, p.y); mouse(win, 'mouseDown', p.x, p.y); await sleep(40); mouse(win, 'mouseUp', p.x, p.y);
+  await sleep(400);
+  check(await js(win, `!__pr.client.groupOfPiece(${pid}).flipped`), 'клик по рубашке перевернул кусочек');
+}
+await js(win, `__pr.client.send({t:'options', patch:{flipAllUp:true}})`);
+await sleep(400);
+
+// сборка в зоне сборки перетаскиванием
+async function dragPieceTo(pid, wx, wy) {
+  const r = await js(win, `(() => { const G=__pr.game, C=__pr.client, v=G.mainView; v.updateBounds();
+    const g=C.groupOfPiece(${pid}); const c=C.groupCenter(g); const s1=v.toScreen(c.x,c.y), s2=v.toScreen(${wx},${wy});
+    return {from:{x:s1.x+v.bounds.left,y:s1.y+v.bounds.top}, to:{x:s2.x+v.bounds.left,y:s2.y+v.bounds.top}}; })()`);
+  await drag(win, r.from, r.to);
+}
+async function dragPieceToNeighbor(a, b) {
+  const t = await js(win, `(() => { const C=__pr.client; const ga=C.groupOfPiece(${a}); const c=C.groupCenter({pieces:[${b}]}, {x:ga.x,y:ga.y,rot:ga.rot}); return {x:c.x+3, y:c.y+2}; })()`);
+  await dragPieceTo(b, t.x, t.y);
+  await sleep(250);
   return js(win, `__pr.client.pieceGroup.get(${a}) === __pr.client.pieceGroup.get(${b})`);
 }
-const cols = await js(win, `__pr.client.geo.cols`);
-// как человек: сначала выносим кусочек 0 на свободное место под раскладкой
-{
-  const r = await js(win, `(() => { const G=__pr.game, C=__pr.client, v=G.mainView;
-    const b = C.tableBounds('main'); const W = b.x1 - b.x0;
-    v.fit({x0: b.x0 - W * 0.8, y0: b.y0, x1: b.x1, y1: b.y1}, 0.02); v.updateBounds();
-    const g=C.groupOfPiece(0); const c=C.groupCenter(g); const s=v.toScreen(c.x,c.y);
-    const t = v.toScreen(b.x0 - W * 0.5, (b.y0 + b.y1) / 2);
-    return { from:{x:s.x+v.bounds.left, y:s.y+v.bounds.top}, to:{x:t.x+v.bounds.left, y:t.y+v.bounds.top} }; })()`);
-  await drag(win, r.from, r.to);
-}
-check(await dragPieceToNeighbor(0, 1), 'перетаскивание: кусочек 1 прилип к кусочку 0');
-check(await dragPieceToNeighbor(0, cols), 'кусочек снизу прилип к группе');
-check(await dragPieceToNeighbor(1, cols + 1), 'кусочек в «угол» между двумя соседями прилип');
-await js(win, `(() => { const C=__pr.client, g=C.groupOfPiece(0); const b=C.groupWorldBox(g); __pr.game.mainView.fit({x0:b.x0-600,y0:b.y0-400,x1:b.x1+600,y1:b.y1+400}); })()`);
-await sleep(300);
-await shot(win, '07-snapped');
-
-// ---- выделение рамкой (Shift+тянуть) и поворот выключен ----
-const sel = await js(win, `(() => { const v=__pr.game.mainView, C=__pr.client; v.updateBounds(); const c=C.groupCenter(C.groupOfPiece(0)); const s=v.toScreen(c.x, c.y); return {l: v.bounds.left + s.x - 160, t: v.bounds.top + s.y - 140}; })()`);
-mouse(win, 'mouseMove', sel.l + 30, sel.t + 30);
-win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Shift' });
-mouse(win, 'mouseDown', sel.l + 30, sel.t + 30, 'left', { modifiers: ['shift'] });
-for (let i = 1; i <= 10; i++) { mouse(win, 'mouseMove', sel.l + 30 + i * 30, sel.t + 30 + i * 25, 'left', { modifiers: ['shift'] }); await sleep(16); }
-mouse(win, 'mouseUp', sel.l + 330, sel.t + 280, 'left', { modifiers: ['shift'] });
-win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Shift' });
+await js(win, `__pr.game.mainView.fitBoard()`);
 await sleep(200);
+const cols = await js(win, `__pr.client.geo.cols`);
+await dragPieceTo(0, -50, -50);
+check(await dragPieceToNeighbor(0, 1), 'кусочек 1 прилип к кусочку 0 в зоне сборки');
+check(await dragPieceToNeighbor(0, cols), 'кусочек снизу прилип к группе');
+check(await dragPieceToNeighbor(1, cols + 1), 'кусочек в «угол» прилип');
+// Ctrl+Z
+await dragPieceTo(5, 200, 150);
+const before = await js(win, `__pr.client.groupOfPiece(5).x`);
+win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Z', modifiers: ['control'] });
+win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Z', modifiers: ['control'] });
+await sleep(400);
+check(Math.abs(await js(win, `__pr.client.groupOfPiece(5).x`) - before) > 10, 'Ctrl+Z вернул кусочек на место');
+await js(win, `(() => { const C=__pr.client, b=C.groupWorldBox(C.groupOfPiece(0)); __pr.game.mainView.fit({x0:b.x0-500,y0:b.y0-350,x1:b.x1+500,y1:b.y1+350}); })()`);
+await sleep(300);
+await shot(win, '04-snapped');
+
+// зум колесом во время переноса
+await js(win, `__pr.game.mainView.fitBoard()`);
+await sleep(200);
+{
+  const p = await screenOfPiece(10);
+  const z0 = await js(win, `__pr.game.mainView.cam.zoom`);
+  mouse(win, 'mouseMove', p.x, p.y); mouse(win, 'mouseDown', p.x, p.y); mouse(win, 'mouseMove', p.x + 20, p.y + 10);
+  await wheel(win, Math.round(p.x + 20), Math.round(p.y + 10), 300);
+  await sleep(200);
+  const z1 = await js(win, `__pr.game.mainView.cam.zoom`);
+  mouse(win, 'mouseUp', p.x + 20, p.y + 10);
+  await sleep(200);
+  check(z1 !== z0, 'зум работает, пока держишь кусочек');
+}
+
+// рамка выделения по ЛКМ на пустом месте
+await js(win, `__pr.game.mainView.fitBoard()`);
+await sleep(200);
+const sel = await js(win, `(() => { const v=__pr.game.mainView, C=__pr.client; v.updateBounds(); const B=C.board; const a=v.toScreen(B.x0+20, B.y0+20), b=v.toScreen(B.x0+(B.x1-B.x0)*0.3, B.y0+(B.y1-B.y0)*0.25); return {a:{x:a.x+v.bounds.left,y:a.y+v.bounds.top}, b:{x:b.x+v.bounds.left,y:b.y+v.bounds.top}}; })()`);
+await drag(win, sel.a, sel.b, 10);
 const selCount = await js(win, `__pr.game.selection.size`);
-check(selCount > 0, `рамка выделила групп: ${selCount}`);
-await shot(win, '08-selection');
+check(selCount > 5, `рамка ЛКМ выделила: ${selCount}`);
+await shot(win, '05-rect-selection');
+// Shift+колесо — распластать
+{
+  const c = sel.b;
+  const spread0 = await js(win, `(() => { const C=__pr.client; const ids=[...__pr.game.selection]; const cs=ids.map(id=>C.groupCenter(C.group(id))); const cx=cs.reduce((a,c)=>a+c.x,0)/cs.length; return cs.reduce((a,c)=>a+Math.abs(c.x-cx),0); })()`);
+  mouse(win, 'mouseMove', c.x - 30, c.y - 30);
+  for (let i = 0; i < 3; i++) { await wheel(win, Math.round(c.x - 30), Math.round(c.y - 30), -120, { shift: true }); await sleep(60); }
+  await sleep(300);
+  const spread1 = await js(win, `(() => { const C=__pr.client; const ids=[...__pr.game.selection]; const cs=ids.map(id=>C.groupCenter(C.group(id))); const cx=cs.reduce((a,c)=>a+c.x,0)/cs.length; return cs.reduce((a,c)=>a+Math.abs(c.x-cx),0); })()`);
+  check(spread1 > spread0 * 1.1, 'Shift+колесо раздвинуло выделенные');
+}
+// Ctrl+клик — закрепить
+{
+  await js(win, `__pr.game.selection.clear()`);
+  const p = await screenOfPiece(0);
+  mouse(win, 'mouseMove', p.x, p.y);
+  win.webContents.sendInputEvent({ type: 'mouseDown', x: Math.round(p.x), y: Math.round(p.y), button: 'left', clickCount: 1, modifiers: ['control'] });
+  win.webContents.sendInputEvent({ type: 'mouseUp', x: Math.round(p.x), y: Math.round(p.y), button: 'left', clickCount: 1, modifiers: ['control'] });
+  await sleep(400);
+  check(await js(win, `__pr.client.groupOfPiece(0).locked`), 'Ctrl+клик закрепил группу');
+}
 
-// ---- закрепление ----
-const lockRes = await js(win, `(async () => { const G=__pr.game, C=__pr.client; const gid=C.groupOfPiece(0).id; G.toggleLock([gid]); await new Promise(r=>setTimeout(r,300)); const ok = C.group(gid).locked; const grab = await C.request({t:'grab', gids:[gid]}, 'grabbed'); G.toggleLock([gid]); await new Promise(r=>setTimeout(r,300)); return { ok, denied: grab.denied.length, unlocked: !C.group(gid).locked }; })()`);
-check(lockRes.ok && lockRes.denied === 1 && lockRes.unlocked, 'закрепление: нельзя взять, потом открепилось');
-await js(win, `__pr.game.selection.clear()`);
-
-// ---- авто-сортировка по цвету в мини-столы ----
-await js(win, `__pr.game.autoSort('color', 4)`);
+// ---- авто-сортировка в мини-столы ----
+await js(win, `__pr.game.autoSort('edges')`);
 await sleep(1500);
 const tables = await js(win, `__pr.client.state.tables.map(t => t.name + ':' + __pr.client.tablePieceCount(t.id))`);
 log('столы:', tables.join(', '));
-check(tables.length === 5, 'создано 4 мини-стола по цвету');
+check(tables.length === 3, 'созданы мини-столы «края» и «середина»');
 await js(win, `__pr.game.panel.open(true)`);
-await sleep(400);
-await shot(win, '09-sorted-windows');
+await sleep(500);
+await shot(win, '06-sorted-windows');
 
-// ---- перенос кусочка из окна мини-стола на главный стол перетаскиванием ----
+// перенос из окна мини-стола на главный стол
 const moveRes = await js(win, `(() => {
   const G=__pr.game, C=__pr.client;
   const w = [...G.windows.values()][0]; const v = w.view; v.updateBounds();
   const g = G.sortedGroups(v.table)[0]; const c = C.groupCenter(g); const s = v.toScreen(c.x, c.y);
   const mv = G.mainView; mv.updateBounds();
-  return { gid: g.id, from: {x: s.x+v.bounds.left, y: s.y+v.bounds.top}, to: {x: mv.bounds.left + 420, y: mv.bounds.top + mv.h - 120} };
+  return { gid: g.id, from: {x: s.x+v.bounds.left, y: s.y+v.bounds.top}, to: {x: mv.bounds.left + 420, y: mv.bounds.top + mv.h - 140} };
 })()`);
 await drag(win, moveRes.from, moveRes.to, 20);
 await sleep(300);
 check(await js(win, `__pr.client.group('${moveRes.gid}')?.table === 'main'`), 'кусочек перенесён из окна мини-стола на главный стол');
+// окно растягивается за левый край
+const wbefore = await js(win, `(() => { const r=document.querySelector('.twin:not(.preview)').getBoundingClientRect(); return r.width; })()`);
+const edge = await js(win, `(() => { const r=document.querySelector('.twin:not(.preview) .rs-w').getBoundingClientRect(); const x=r.left+r.width/2, y=r.top+r.height/2; return {x, y, under: document.elementFromPoint(x,y)?.className}; })()`);
+log('под краем окна:', edge.under);
+await js(win, `(() => { const h=document.querySelector('.twin:not(.preview) .rs-w'); window.__ev=[]; for (const t of ['pointerdown','pointermove','pointerup','lostpointercapture','gotpointercapture']) h.addEventListener(t, (e)=>window.__ev.push(t+':'+e.buttons)); })()`);
+await drag(win, edge, { x: edge.x - 120, y: edge.y }, 8);
+const wafter = await js(win, `document.querySelector('.twin:not(.preview)').getBoundingClientRect().width`);
+log('события ручки:', (await js(win, 'window.__ev.slice(0,12).join(" ")')));
+check(wafter > wbefore + 80, `окно мини-стола растянулось за левый край: ${Math.round(wbefore)} → ${Math.round(wafter)}`);
 
-// ---- под-стол внутри мини-стола ----
-const sub = await js(win, `(async () => { const C=__pr.client; const parent=C.state.tables[1].id; const r = await C.request({t:'tableCreate', table:{name:'Небо', parent, color:'#3fa3d8', marker:'sky'}}, 'tableCreated'); return C.table(r.id)?.parent === parent; })()`);
-check(sub, 'под-стол внутри мини-стола');
+// ---- настройки ----
+await js(win, `document.querySelector('.topbar .tb-btn[title="Внешний вид и настройки"]').click()`);
+await sleep(500);
+await shot(win, '07-settings-themes');
+await js(win, `document.querySelectorAll('.theme-card')[2].click()`);
 await sleep(300);
-await shot(win, '10-panel-tree');
+await js(win, `[...document.querySelectorAll('.set-tab')].find(b=>b.textContent.includes('Кусочки')).click()`);
+await sleep(400);
+await shot(win, '08-settings-pieces');
+await js(win, `[...document.querySelectorAll('.set-tab')].find(b=>b.textContent.includes('Стол')).click()`);
+await sleep(600);
+await shot(win, '09-settings-table');
+await js(win, `document.querySelector('.modal-head .icon-btn').click()`);
+await sleep(1500);
+await shot(win, '10-theme-forest');
+await js(win, `(() => { const s = JSON.parse(localStorage.getItem('puzzleroom.settings.v2')); return s.theme; })()`).then((t) => check(t === 'forest', 'тема применилась и сохранилась'));
 
 // ---- сеть: открываем для LAN, второй игрок заходит из другого окна ----
 const lan = await js(win, `window.api.lanStart(47811)`);
@@ -226,13 +278,34 @@ await sleep(300);
 await shot(win, '14-stats');
 await js(win, `document.querySelector('.modal-head .icon-btn').click()`);
 
-// ---- выход: сохранение и список комнат ----
+// ---- выход ----
 await js(guest, `__pr.game.exit(true)`);
 await sleep(300);
+guest.close();
+win.focus();
 await js(win, `__pr.game.exit(true)`);
 await waitFor(win, `document.querySelectorAll('.room-card:not(.new)').length === 1`);
+
+// ---- комната 2: с коробкой ----
+await createRoom({ count: 1000, box: true, flip: true, rotation: true, chaosIdx: 3, name: 'Коробка' });
+await js(win, `document.querySelector('.modal .btn.primary.big').click()`);
+await waitFor(win, `!!document.querySelector('.box-overlay:not(.hidden)')`, 40000);
+await sleep(600);
+await shot(win, '15-box-closed');
+await js(win, `document.querySelector('.box-actions .btn.primary').click()`);
+await sleep(1500);
+await shot(win, '16-box-open');
+await js(win, `document.querySelector('.box-actions .btn.primary').click()`);
+await sleep(2200);
+await shot(win, '17-poured');
+check(await js(win, `__pr.client.boxCount() === 0`), 'коробка высыпана');
+await js(win, `__pr.game.mainView.fit({x0:-300,y0:-220,x1:300,y1:220})`);
+await sleep(300);
+await shot(win, '18-poured-zoom');
+await js(win, `__pr.game.exit(true)`);
+await waitFor(win, `document.querySelectorAll('.room-card:not(.new)').length === 2`);
 await sleep(400);
-await shot(win, '15-lobby-after');
+await shot(win, '19-lobby-after');
 
 log(failures ? `ОШИБОК: ${failures}` : 'ВСЁ ОК');
 app.exit(failures ? 1 : 0);

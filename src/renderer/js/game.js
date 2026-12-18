@@ -1,18 +1,20 @@
 // Игровой экран: столы, мышь, хоткеи, сеть
 
-import { rotPoint, rectToWorld } from '../../shared/geometry.js';
-import { MAIN_TABLE, BOX } from './client.js';
+import { rotPoint } from '../../shared/geometry.js';
+import { MAIN_TABLE } from './client.js';
 import { View } from './view.js';
 import { buildSprites } from './sprites.js';
 import { el, toast, contextMenu, closeMenu, fmtTime, promptBox, confirmBox } from './ui.js';
-import { getSettings, setSettings, roomLocal, onSettings } from './settings.js';
+import { getSettings, setSettings, roomLocal, onSettings, SPRITE_KEYS } from './settings.js';
 import { sfx } from './sound.js';
 import { SidePanel, TableWindow, PreviewWindow } from './panels.js';
-import { ChatBox, openInvite, openStats, openRoomSettings, openHelp, showComplete, openTableEditor } from './dialogs.js';
-import { planSort, planSpread, planGrid } from './sorting.js';
+import { ChatBox, openInvite, openStats, openRoomSettings, openHelp, showComplete, openTableEditor, openSettings } from './dialogs.js';
+import { planSort, planSpread, planGrid, relaxApart } from './sorting.js';
+import { BoxOverlay } from './box.js';
 
 const DRAG_SEND_MS = 45;
 const CURSOR_SEND_MS = 60;
+const SECTION_KEYS = ['KeyQ', 'KeyW', 'KeyE', 'KeyA', 'KeyS', 'KeyD', 'KeyZ', 'KeyX', 'KeyC'];
 
 export class Game {
   constructor(client, { onExit }) {
@@ -22,32 +24,33 @@ export class Game {
     this.hover = null;
     this.drag = null;
     this.pan = null;
+    this.rectView = null;
     this.anims = new Map();
     this.ghost = false;
     this.edgesOnly = !!getSettings().edgeHighlight;
     this.views = [];
-    this.windows = new Map(); // table -> TableWindow
-    this.cams = new Map();    // table -> камера главного вида
+    this.windows = new Map();
+    this.cams = new Map();
     this.sortedCache = new Map();
-    this.groupsVersion = 0;
+    this.undoStack = [];
     this.isDirty = true;
     this.lastPointer = { x: 0, y: 0 };
     this.activeView = null;
-    this.spaceDown = false;
     this.lastDragSend = 0;
     this.lastCursorSend = 0;
+    this.spriteVersion = 0;
     this.unsub = [];
     this.local = roomLocal((client.isHost ? '' : 'guest:') + client.state.id);
   }
+
+  get opt() { return this.client.state.options; }
 
   async start(root) {
     this.root = root;
     root.innerHTML = '';
     const loading = el('div', { class: 'loading' }, el('div', { class: 'loading-title' }, 'Нарезаю кусочки…'), el('div', { class: 'bar' }, el('div', { class: 'bar-fill' })));
     root.append(loading);
-    this.art = await buildSprites(this.client.geo, this.client.image, (p) => {
-      loading.querySelector('.bar-fill').style.width = Math.round(p * 100) + '%';
-    });
+    this.art = await this.makeSprites((p) => { loading.querySelector('.bar-fill').style.width = Math.round(p * 100) + '%'; });
     loading.remove();
     this.buildDom();
     this.bindClient();
@@ -56,9 +59,31 @@ export class Game {
     this.loop = this.loop.bind(this);
     this.raf = requestAnimationFrame(this.loop);
     this.timer = setInterval(() => this.updateTopbar(), 1000);
-    this.unsub.push(onSettings(() => this.dirty()));
+    this.unsub.push(onSettings((S, patch) => this.onSettingsChanged(patch)));
     this.updateBox();
     this.updateTopbar();
+    this.applyRestrictions();
+  }
+
+  makeSprites(onProgress) {
+    const S = getSettings();
+    return buildSprites(this.client.geo, this.client.image, {
+      pieceShadow: S.pieceShadow, pieceBevel: S.pieceBevel, lightAngle: S.lightAngle, outline: S.outline, quality: S.quality, mipmaps: S.mipmaps,
+    }, onProgress);
+  }
+
+  onSettingsChanged(patch) {
+    this.dirty();
+    if (Object.keys(patch).some((k) => SPRITE_KEYS.includes(k))) {
+      clearTimeout(this.spriteTimer);
+      this.spriteTimer = setTimeout(async () => {
+        const v = ++this.spriteVersion;
+        const art = await this.makeSprites();
+        if (v === this.spriteVersion) { this.art = art; this.box?.redrawBag(); this.dirty(); }
+      }, 450);
+    }
+    if ('showUserList' in patch || 'showChat' in patch) this.updatePlayers();
+    if ('showTimer' in patch || 'showProgress' in patch) this.updateTopbar();
   }
 
   destroy() {
@@ -67,10 +92,8 @@ export class Game {
     this.saveLayout();
     for (const u of this.unsub) u();
     window.removeEventListener('keydown', this.onKeyDown, true);
-    window.removeEventListener('keyup', this.onKeyUp, true);
     window.removeEventListener('pointermove', this.onWinMove, true);
     window.removeEventListener('pointerup', this.onWinUp, true);
-    window.removeEventListener('blur', this.onBlur);
     for (const v of this.views) v.destroy();
     closeMenu();
     this.root.innerHTML = '';
@@ -83,12 +106,12 @@ export class Game {
     this.workspace = el('div', { class: 'workspace' });
     this.mainHost = el('div', { class: 'main-view' });
     this.windowLayer = el('div', { class: 'window-layer' });
-    this.boxOverlay = el('div', { class: 'box-overlay hidden' });
-    this.workspace.append(this.mainHost, this.boxOverlay, this.windowLayer);
+    this.box = new BoxOverlay(this);
+    this.workspace.append(this.mainHost, this.box.root, this.windowLayer);
     this.root.append(this.topbar, this.workspace);
 
     this.mainView = this.addView(new View(this, this.mainHost, MAIN_TABLE, { main: true }));
-    this.mainView.fit();
+    this.mainView.fitBoard();
 
     this.panel = new SidePanel(this);
     this.workspace.append(this.panel.root);
@@ -96,8 +119,9 @@ export class Game {
     this.workspace.append(this.chat.root);
     this.preview = new PreviewWindow(this);
     this.windowLayer.append(this.preview.root);
+    this.hint = el('div', { class: 'hold-hint hidden' });
+    this.workspace.append(this.hint);
 
-    // топбар
     const btn = (label, title, onclick, cls = '') => el('button', { class: 'tb-btn ' + cls, title, onclick }, label);
     this.crumbs = el('div', { class: 'crumbs' });
     this.progressEl = el('div', { class: 'tb-progress' });
@@ -105,7 +129,7 @@ export class Game {
     this.playersEl = el('div', { class: 'tb-players' });
     this.btnEdges = btn('▦ Края', 'Подсветить только краевые кусочки (B)', () => this.toggleEdges());
     this.btnGhost = btn('🌓 Подложка', 'Полупрозрачная картинка под самой большой собранной частью (O)', () => this.toggleGhost());
-    this.btnPreview = btn('🖼 Картинка', 'Показать картинку (P)', () => this.preview.toggle());
+    this.btnPreview = btn('🖼 Картинка', 'Картинка-образец (R)', () => this.togglePreview());
     this.topbar.append(
       btn('☰', 'Панель столов (Tab)', () => this.panel.toggle(), 'tb-icon'),
       el('div', { class: 'tb-room' },
@@ -115,13 +139,14 @@ export class Game {
       this.progressEl, this.timeEl,
       el('div', { class: 'tb-sep' }),
       this.btnPreview, this.btnEdges, this.btnGhost,
-      btn('⇅ Сортировка', 'Авто-сортировка и раскладка', (e) => this.sortMenu(e.currentTarget)),
+      btn('⇅ Раскладка', 'Сортировка и раскладка', (e) => this.sortMenu(e.currentTarget)),
       el('div', { class: 'tb-sep' }),
       this.playersEl,
       btn(C.isHost ? '📡 Пригласить' : '📡 Сеть', 'Игра по сети', () => openInvite(this)),
       btn('📊', 'Статистика', () => openStats(this), 'tb-icon'),
-      btn('⚙', 'Настройки комнаты', () => openRoomSettings(this), 'tb-icon'),
-      btn('?', 'Хоткеи и помощь (F1)', () => openHelp(), 'tb-icon'),
+      btn('🎨', 'Внешний вид и настройки', () => openSettings(this), 'tb-icon'),
+      btn('⚙', 'Правила комнаты', () => openRoomSettings(this), 'tb-icon'),
+      btn('?', 'Управление (F1)', () => openHelp(), 'tb-icon'),
       btn('⛶', 'Полный экран (F11)', () => window.api.toggleFullscreen(), 'tb-icon'),
       btn('⟵ Выйти', 'В список комнат', () => this.exit(), 'tb-exit'),
     );
@@ -130,12 +155,12 @@ export class Game {
     this.btnEdges.classList.toggle('on', this.edgesOnly);
   }
 
-  addView(v) {
-    this.views.push(v);
-    this.attachInput(v);
-    return v;
+  applyRestrictions() {
+    this.btnPreview.style.display = this.opt.noPreview ? 'none' : '';
+    if (this.opt.noPreview && this.preview.isOpen()) this.preview.toggle();
   }
 
+  addView(v) { this.views.push(v); this.attachInput(v); return v; }
   removeView(v) {
     this.views = this.views.filter((x) => x !== v);
     if (this.activeView === v) this.activeView = this.mainView;
@@ -155,14 +180,13 @@ export class Game {
     });
     on('poured', (m) => {
       const now = performance.now();
-      const v = this.viewFor(m.upd[0]?.table) || this.mainView;
-      const fromY = m.from.y - v.h / v.cam.zoom * 0.6;
+      const from = this.box.pourOrigin() || { x: m.from.x, y: m.from.y - (C.board.y1 - C.board.y0) * 0.3 };
       for (const g of m.upd) {
         const c = C.groupCenter(g);
         this.anims.set(g.id, {
-          fx: g.x + (m.from.x + (Math.random() - 0.5) * 120 - c.x),
-          fy: g.y + (fromY - c.y),
-          t0: now + Math.random() * 450, dur: 380 + Math.random() * 300,
+          fx: g.x + (from.x + (Math.random() - 0.5) * 60 - c.x),
+          fy: g.y + (from.y + (Math.random() - 0.5) * 60 - c.y),
+          t0: now + Math.random() * 500, dur: 420 + Math.random() * 320,
         });
       }
       sfx.pour(m.upd.length);
@@ -170,23 +194,24 @@ export class Game {
     on('grabbed', (m) => {
       if (m.denied?.length && this.drag) {
         this.drag.items = this.drag.items.filter((it) => !m.denied.includes(it.gid));
-        if (!this.drag.items.length) this.drag = null;
+        this.drag.ids = new Set(this.drag.items.map((i) => i.gid));
+        if (!this.drag.items.length) this.endDrag(false);
         toast('Этот кусочек сейчас держит другой игрок', 'warn', 1800);
         this.dirty();
       }
     });
-    on('snap', (m) => { sfx.snap(); });
+    on('snap', () => sfx.snap());
     on('drag', () => this.dirty());
     on('cursor', () => this.dirty());
     on('tables', () => {
       this.groupsChanged();
-      for (const [tid, w] of this.windows) if (!C.table(tid)) this.closeWindow(tid);
+      for (const [tid] of this.windows) if (!C.table(tid)) this.closeWindow(tid);
       if (!C.table(this.mainView.table)) this.showTable(MAIN_TABLE);
       this.panel.render();
       this.updateCrumbs();
       for (const w of this.windows.values()) w.updateHeader();
     });
-    on('options', () => this.dirty());
+    on('options', () => { this.dirty(); this.applyRestrictions(); this.updateBox(); });
     on('players', () => this.updatePlayers());
     on('stats', () => this.updateTopbar());
     on('roomName', () => { this.topbar.querySelector('.tb-room-name').textContent = C.state.name; });
@@ -200,7 +225,6 @@ export class Game {
   }
 
   groupsChanged() {
-    this.groupsVersion++;
     this.sortedCache.clear();
     this.panel?.scheduleRender();
     this.dirty();
@@ -226,7 +250,8 @@ export class Game {
 
   loop(now) {
     this.raf = requestAnimationFrame(this.loop);
-    const animating = this.anims.size > 0 || this.client.remoteDrags.size > 0;
+    const S = getSettings();
+    const animating = this.anims.size > 0 || this.client.remoteDrags.size > 0 || (S.selectPulse && this.selection.size > 0);
     if (!this.isDirty && !animating) return;
     this.isDirty = false;
     for (const [gid, a] of this.anims) if (now > a.t0 + a.dur) this.anims.delete(gid);
@@ -245,9 +270,7 @@ export class Game {
     return g;
   }
 
-  isDraggingLocal(gid) {
-    return !!this.drag && this.drag.ids.has(gid);
-  }
+  isDraggingLocal(gid) { return !!this.drag && this.drag.ids.has(gid); }
 
   dragPose(it, view, D = this.drag) {
     const w = view.toWorld(D.cx, D.cy);
@@ -260,10 +283,9 @@ export class Game {
   }
 
   viewAt(cx, cy) {
-    // окна поверх главного вида
-    const el0 = document.elementFromPoint(cx, cy);
-    if (!el0) return null;
-    for (const v of this.views) if (el0 === v.canvas) return v;
+    const e = document.elementFromPoint(cx, cy);
+    if (!e) return null;
+    for (const v of this.views) if (e === v.canvas) return v;
     return null;
   }
 
@@ -274,8 +296,8 @@ export class Game {
     c.addEventListener('pointermove', (e) => this.onHoverMove(v, e));
     c.addEventListener('pointerleave', () => { if (this.hover?.view === v) { this.hover = null; this.dirty(); } });
     c.addEventListener('wheel', (e) => this.onWheel(v, e), { passive: false });
-    c.addEventListener('dblclick', (e) => this.onDbl(v, e));
     c.addEventListener('contextmenu', (e) => e.preventDefault());
+    c.addEventListener('auxclick', (e) => e.preventDefault());
     if (!this.onWinMove) {
       this.onWinMove = (e) => this.onMove(e);
       this.onWinUp = (e) => this.onUp(e);
@@ -287,12 +309,13 @@ export class Game {
   onHoverMove(v, e) {
     this.activeView = v;
     this.lastPointer = { x: e.clientX, y: e.clientY };
-    if (this.drag || this.pan || v.rect) return;
+    if (this.drag || this.pan || this.rectView) return;
+    v.updateBounds();
     const w = v.toWorld(e.clientX, e.clientY);
     const hit = v.hitTest(w.x, w.y);
     const prev = this.hover?.g?.id;
     this.hover = hit ? { view: v, g: hit.g, pid: hit.pid } : null;
-    v.canvas.style.cursor = hit ? (hit.g.locked ? 'not-allowed' : 'grab') : (this.spaceDown ? 'grab' : 'default');
+    v.canvas.style.cursor = hit ? (hit.g.locked ? 'not-allowed' : (hit.g.flipped ? 'pointer' : 'grab')) : 'default';
     if (prev !== this.hover?.g?.id) this.dirty();
     this.sendCursor(v, w);
   }
@@ -312,47 +335,52 @@ export class Game {
     const w = v.toWorld(e.clientX, e.clientY);
     this.lastPointer = { x: e.clientX, y: e.clientY };
     const S = getSettings();
+    const C = this.client;
 
-    if (e.button === 1 || (e.button === 0 && this.spaceDown)) { this.startPan(v, e); return; }
-    if (e.button === 2) {
-      this.pan = { view: v, sx: e.clientX, sy: e.clientY, cam: { ...v.cam }, moved: false, right: true };
+    // поворот кнопками мыши, пока кусочек в руке
+    if (this.drag && e.button === 2) {
+      if (this.opt.rotation && S.rotateWithClicks) this.rotateDrag(e.shiftKey ? -1 : 1);
       return;
     }
+    if (this.drag && this.drag.clickMode && e.button === 0) {
+      // режим «клик — взять, клик — положить»: этот клик кладёт
+      this.drag.overView = this.viewAt(e.clientX, e.clientY) || v;
+      this.finishDrag(this.drag);
+      return;
+    }
+    if (e.button === 1) { this.startPan(v, e); return; }
+    if (e.button === 2) { this.pan = { view: v, sx: e.clientX, sy: e.clientY, cam: { ...v.cam }, moved: false, right: true }; return; }
     if (e.button !== 0) return;
 
-    const hit = v.hitTest(w.x, w.y, { includeLocked: true });
-    if (hit && !hit.g.locked) {
+    const hit = v.hitTest(w.x, w.y);
+    if (hit) {
       const g = hit.g;
-      if (e.ctrlKey || e.metaKey) {
-        // Ctrl+клик — добавить/убрать из выделения
-        if (this.selection.has(g.id)) this.selection.delete(g.id); else this.selection.add(g.id);
-        this.dirty();
+      const inSel = this.selection.has(g.id);
+      const group = inSel ? [...this.selection].filter((id) => C.group(id)?.table === v.table) : [g.id];
+      if (e.ctrlKey || e.metaKey) { this.toggleLock(inSel ? [...this.selection] : [g.id]); return; }
+      if (e.altKey) { this.flip(group); return; }
+      if (!g.locked) {
+        if (e.shiftKey && !this.opt.noMultiSelect) {
+          if (inSel) this.selection.delete(g.id); else this.selection.add(g.id);
+          this.dirty();
+          return;
+        }
+        if (!inSel && this.selection.size) this.selection.clear();
+        this.startDrag(v, e, group, w, g);
         return;
       }
-      let ids;
-      if (this.selection.has(g.id)) {
-        ids = [...this.selection].filter((id) => this.client.group(id)?.table === v.table && !this.client.group(id).locked);
-      } else if (e.shiftKey) {
-        this.selection.add(g.id);
-        ids = [...this.selection].filter((id) => this.client.group(id)?.table === v.table);
-      } else {
-        if (this.selection.size) this.selection.clear();
-        ids = [g.id];
-      }
-      this.startDrag(v, e, ids, w);
-      return;
     }
-    // пустое место
-    const wantSelect = (S.emptyDrag === 'select') !== e.shiftKey;
-    if (wantSelect) {
-      // Shift — рамка добавляет к уже выделенному (в режиме «рамка по умолчанию» — Ctrl)
-      const add = S.emptyDrag === 'select' ? (e.ctrlKey || e.metaKey) : true;
-      v.rect = { x0: w.x, y0: w.y, x1: w.x, y1: w.y, add };
+    // пустое место (или закреплённый кусочек)
+    const rectAllowed = !this.opt.noRectSelect && !this.opt.noMultiSelect;
+    const wantRect = rectAllowed && (S.emptyDrag === 'select' || e.shiftKey);
+    if (wantRect) {
+      const add = e.shiftKey;
+      v.rect = { x0: w.x, y0: w.y, x1: w.x, y1: w.y };
       if (!add) this.selection.clear();
       this.rectView = v;
       this.dirty();
     } else {
-      if (!(e.ctrlKey || e.metaKey)) { if (this.selection.size) { this.selection.clear(); this.dirty(); } }
+      if (this.selection.size) { this.selection.clear(); this.dirty(); }
       this.startPan(v, e);
     }
   }
@@ -362,19 +390,19 @@ export class Game {
     v.canvas.style.cursor = 'grabbing';
   }
 
-  startDrag(v, e, ids, w) {
+  startDrag(v, e, ids, w, pressed) {
     const C = this.client;
     const items = [];
     for (const id of ids) {
       const g = C.group(id);
       if (!g || g.locked || (g.heldBy && g.heldBy !== C.you)) continue;
-      items.push({ gid: id, offX: g.x - w.x, offY: g.y - w.y, rot: g.rot, fromTable: g.table });
+      items.push({ gid: id, offX: g.x - w.x, offY: g.y - w.y, rot: g.rot, before: { gid: id, table: g.table, x: g.x, y: g.y, rot: g.rot, n: g.pieces.length } });
     }
     if (!items.length) return;
     this.drag = {
       sourceView: v, items, ids: new Set(items.map((i) => i.gid)),
       cx: e.clientX, cy: e.clientY, sx: e.clientX, sy: e.clientY,
-      overView: v, overPanel: null, moved: false,
+      overView: v, overPanel: null, moved: false, pressed, clickMode: false,
     };
     C.request({ t: 'grab', gids: items.map((i) => i.gid) }, 'grabbed');
     v.canvas.style.cursor = 'grabbing';
@@ -383,12 +411,14 @@ export class Game {
   }
 
   onMove(e) {
+    this.lastPointer = { x: e.clientX, y: e.clientY };
     if (this.pan) {
       const p = this.pan, dx = e.clientX - p.sx, dy = e.clientY - p.sy;
       if (Math.abs(dx) + Math.abs(dy) > 3) p.moved = true;
       if (p.moved) {
         p.view.cam.x = p.cam.x - dx / p.view.cam.zoom;
         p.view.cam.y = p.cam.y - dy / p.view.cam.zoom;
+        p.view.clampCam();
         this.dirty();
       }
       return;
@@ -402,26 +432,31 @@ export class Game {
     const D = this.drag;
     if (!D) return;
     D.cx = e.clientX; D.cy = e.clientY;
-    if (Math.abs(D.cx - D.sx) + Math.abs(D.cy - D.sy) > 2) D.moved = true;
+    if (Math.abs(D.cx - D.sx) + Math.abs(D.cy - D.sy) > 3) D.moved = true;
+    for (const v of this.views) v.updateBounds();
     const over = this.viewAt(e.clientX, e.clientY);
-    for (const v of this.views) v.updateBounds?.();
     D.overView = over;
     D.overPanel = over ? null : this.panel.tableAt(e.clientX, e.clientY);
     this.panel.highlightDrop(D.overPanel);
     this.dirty();
+    this.sendDrag();
+  }
+
+  sendDrag() {
+    const D = this.drag, over = D?.overView;
     const now = performance.now();
-    if (over && this.client.players.length > 1 && now - this.lastDragSend > DRAG_SEND_MS) {
-      this.lastDragSend = now;
-      this.client.send({
-        t: 'drag', table: over.table,
-        poses: D.items.map((it) => { const p = this.dragPose(it, over); return [it.gid, Math.round(p.x), Math.round(p.y), p.rot]; }),
-      });
-      const w = over.toWorld(e.clientX, e.clientY);
-      this.client.send({ t: 'cursor', table: over.table, x: Math.round(w.x), y: Math.round(w.y) });
-    }
+    if (!over || this.client.players.length < 2 || now - this.lastDragSend < DRAG_SEND_MS) return;
+    this.lastDragSend = now;
+    this.client.send({
+      t: 'drag', table: over.table,
+      poses: D.items.map((it) => { const p = this.dragPose(it, over); return [it.gid, Math.round(p.x), Math.round(p.y), p.rot]; }),
+    });
+    const w = over.toWorld(D.cx, D.cy);
+    this.client.send({ t: 'cursor', table: over.table, x: Math.round(w.x), y: Math.round(w.y) });
   }
 
   onUp(e) {
+    const S = getSettings();
     if (this.pan) {
       const p = this.pan;
       this.pan = null;
@@ -438,28 +473,49 @@ export class Game {
       return;
     }
     const D = this.drag;
-    if (!D) return;
-    this.drag = null;
-    this.panel.highlightDrop(null);
-    D.sourceView.canvas.style.cursor = 'grab';
-    const C = this.client;
-    const gids = D.items.map((i) => i.gid);
+    if (!D || D.clickMode || e.button !== 0) return;
     if (!D.moved) {
-      // простой клик: ничего не двигаем, ротация уже применена (если была)
-      const rotated = D.items.some((it) => C.group(it.gid)?.rot !== it.rot);
-      if (rotated) this.commitDrag(D, D.sourceView);
-      else C.send({ t: 'release', gids });
-      this.dirty();
+      const g = D.pressed && this.client.group(D.pressed.id);
+      // клик по кусочку рубашкой вверх — перевернуть
+      if (g && g.flipped && g.pieces.length === 1) {
+        this.endDrag(true);
+        this.flip([g.id]);
+        return;
+      }
+      if (S.pickMode === 'click') {
+        D.clickMode = true;
+        this.showHint('Кусочек в руке: клик — положить, ПКМ или ← → — повернуть, Esc — вернуть на место');
+        return;
+      }
+      const rotated = D.items.some((it) => this.client.group(it.gid)?.rot !== it.rot);
+      if (rotated) this.finishDrag(D); else this.endDrag(true);
       return;
     }
-    if (D.overView) {
-      this.commitDrag(D, D.overView);
-    } else if (D.overPanel) {
-      this.sendToTable(D.items.map((i) => i.gid), D.overPanel, D.items);
-    } else {
-      C.send({ t: 'release', gids });
-    }
+    this.finishDrag(D);
+  }
+
+  finishDrag(D) {
+    const C = this.client;
+    this.drag = null;
+    this.hideHint();
+    this.panel.highlightDrop(null);
+    D.sourceView.canvas.style.cursor = 'grab';
+    const gids = D.items.map((i) => i.gid);
+    if (D.overView) this.commitDrag(D, D.overView);
+    else if (D.overPanel) this.sendToTable(gids, D.overPanel, D.items);
+    else C.send({ t: 'release', gids });
     sfx.drop();
+    this.dirty();
+  }
+
+  // отменить перенос: кусочки остаются, где были
+  endDrag(release = true) {
+    const D = this.drag;
+    if (!D) return;
+    this.drag = null;
+    this.hideHint();
+    this.panel.highlightDrop(null);
+    if (release) this.client.send({ t: 'release', gids: D.items.map((i) => i.gid) });
     this.dirty();
   }
 
@@ -468,9 +524,10 @@ export class Game {
     const items = D.items.map((it) => {
       const p = this.dragPose(it, view, D);
       const g = C.group(it.gid);
-      if (g) { g.x = p.x; g.y = p.y; g.rot = p.rot; g.table = view.table; } // оптимистично
-      return { gid: it.gid, table: view.table, x: p.x, y: p.y, rot: p.rot };
+      if (g) { Object.assign(g, { x: p.x, y: p.y, rot: p.rot, table: view.table }); C.clampGroup(g); }
+      return { gid: it.gid, table: view.table, x: g ? g.x : p.x, y: g ? g.y : p.y, rot: p.rot };
     });
+    this.pushUndo({ kind: 'place', before: D.items.map((i) => i.before) });
     this.groupsChanged();
     C.send({ t: 'place', items, snap: true, release: true });
   }
@@ -478,23 +535,20 @@ export class Game {
   onWheel(v, e) {
     e.preventDefault();
     const C = this.client;
-    if (this.drag) {
-      if (!C.state.options.rotation) return;
-      const dir = e.deltaY > 0 ? 1 : -1;
-      this.rotateDrag(dir);
-      return;
-    }
-    if (e.ctrlKey || e.metaKey) {
-      const ids = [...this.selection].filter((id) => C.group(id)?.table === v.table);
+    const S = getSettings();
+    const d = e.deltaY || e.deltaX; // Shift+колесо на Windows даёт deltaX
+    if (!this.drag && (e.shiftKey || e.ctrlKey || e.metaKey)) {
+      const ids = [...this.selection].filter((id) => C.group(id)?.table === v.table && !C.group(id).locked);
       if (ids.length > 1) {
-        const f = e.deltaY > 0 ? 1 / 1.12 : 1.12;
-        this.spreadBy(ids, f, v);
+        if (e.shiftKey) this.spreadRelax(ids, d < 0 ? 1.1 : 1 / 1.1);
+        else this.spreadBy(ids, d < 0 ? 1.12 : 1 / 1.12);
         return;
       }
     }
-    const S = getSettings();
-    const factor = Math.pow(1.0018, -e.deltaY * (e.deltaMode === 1 ? 30 : 1) * S.zoomSpeed);
+    let factor = Math.pow(1.0018, -d * (e.deltaMode === 1 ? 30 : 1) * S.zoomSpeed);
+    if (S.invertZoom) factor = 1 / factor;
     v.zoomAt(e.clientX, e.clientY, factor);
+    if (this.drag) this.sendDrag();
   }
 
   rotateDrag(dir) {
@@ -506,19 +560,17 @@ export class Game {
     }
     sfx.rotate();
     this.dirty();
+    this.sendDrag();
   }
 
-  onDbl(v, e) {
-    const w = v.toWorld(e.clientX, e.clientY);
-    const hit = v.hitTest(w.x, w.y);
-    if (hit && hit.g.pieces.length === 1 && !hit.g.locked) this.flip([hit.g.id]);
-  }
+  showHint(text) { this.hint.textContent = text; this.hint.classList.remove('hidden'); }
+  hideHint() { this.hint.classList.add('hidden'); }
 
   // ======================= действия =======================
   targets() {
     const C = this.client;
     let ids = [...this.selection].filter((id) => C.group(id) && !C.group(id).locked);
-    if (!ids.length && this.hover?.g && C.group(this.hover.g.id)) ids = [this.hover.g.id];
+    if (!ids.length && this.hover?.g && C.group(this.hover.g.id) && !C.group(this.hover.g.id).locked) ids = [this.hover.g.id];
     return ids;
   }
 
@@ -528,62 +580,133 @@ export class Game {
     return v.toWorld(this.lastPointer.x, this.lastPointer.y);
   }
 
-  rotate(ids, dir) {
+  snapshotOf(ids) {
+    return ids.map((id) => this.client.group(id)).filter(Boolean).map((g) => ({ gid: g.id, table: g.table, x: g.x, y: g.y, rot: g.rot, n: g.pieces.length }));
+  }
+
+  // применить позиции локально + отправить
+  applyPlace(items, { snap = false, undo = true } = {}) {
     const C = this.client;
-    if (!C.state.options.rotation) { toast('Поворот выключен в настройках комнаты', 'info', 1500); return; }
+    if (!items.length) return;
+    if (undo) this.pushUndo({ kind: 'place', before: this.snapshotOf(items.map((i) => i.gid)) });
+    for (const it of items) {
+      const g = C.group(it.gid);
+      if (!g) continue;
+      Object.assign(g, { x: it.x, y: it.y });
+      if (it.rot !== undefined) g.rot = it.rot;
+      if (it.table) g.table = it.table;
+      C.clampGroup(g);
+      it.x = g.x; it.y = g.y;
+    }
+    this.groupsChanged();
+    C.send({ t: 'place', items, snap });
+  }
+
+  rotate(ids, dir) {
+    if (!this.opt.rotation) { toast('Поворот выключен в правилах комнаты', 'info', 1500); return; }
     if (this.drag) { this.rotateDrag(dir); return; }
+    const C = this.client;
     const items = [];
     for (const id of ids) {
       const g = C.group(id);
       if (!g || g.locked) continue;
       const c = C.groupCenter(g);
-      const nr = (((g.rot + dir) % 4) + 4) % 4;
       const [vx, vy] = rotPoint(dir, g.x - c.x, g.y - c.y);
-      Object.assign(g, { x: c.x + vx, y: c.y + vy, rot: nr });
-      items.push({ gid: id, x: g.x, y: g.y, rot: nr });
+      items.push({ gid: id, x: c.x + vx, y: c.y + vy, rot: (((g.rot + dir) % 4) + 4) % 4 });
     }
-    if (!items.length) return;
-    this.groupsChanged();
-    C.send({ t: 'place', items, snap: true });
-    sfx.rotate();
+    this.applyPlace(items, { snap: true });
+    if (items.length) sfx.rotate();
   }
 
   flip(ids) {
-    const singles = ids.filter((id) => this.client.group(id)?.pieces.length === 1);
-    if (!singles.length) return;
-    for (const id of singles) { const g = this.client.group(id); g.flipped = !g.flipped; }
-    this.client.send({ t: 'flip', gids: singles });
+    const C = this.client;
+    const singles = ids.filter((id) => {
+      const g = C.group(id);
+      return g && g.pieces.length === 1 && !g.locked && (g.flipped || this.opt.flip);
+    });
+    if (!singles.length) {
+      if (ids.length && !this.opt.flip) toast('Переворот выключен в правилах комнаты', 'info', 1500);
+      return;
+    }
+    for (const id of singles) { const g = C.group(id); g.flipped = !g.flipped; }
+    this.pushUndo({ kind: 'flip', gids: singles });
+    C.send({ t: 'flip', gids: singles });
     sfx.flip();
     this.dirty();
   }
 
   toggleLock(ids) {
     const C = this.client;
-    ids = ids.length ? ids : (this.hover?.g ? [this.hover.g.id] : []);
+    if (this.opt.noLock) { toast('Закрепление запрещено правилами комнаты', 'info', 1500); return; }
+    ids = ids.filter((id) => C.group(id));
     if (!ids.length) return;
     const lock = !ids.every((id) => C.group(id)?.locked);
+    this.pushUndo({ kind: 'lock', gids: ids, locked: !lock });
     C.send({ t: 'lock', gids: ids, locked: lock });
     if (lock) for (const id of ids) this.selection.delete(id);
-    toast(lock ? 'Закреплено: эти кусочки нельзя взять, пока не открепишь (L)' : 'Откреплено', 'info', 1600);
+    sfx.rotate();
+    toast(lock ? '🔒 Закреплено' : '🔓 Откреплено', 'info', 1000);
+  }
+
+  pushUndo(entry) {
+    this.undoStack.push(entry);
+    if (this.undoStack.length > 80) this.undoStack.shift();
+  }
+
+  undo() {
+    const C = this.client;
+    while (this.undoStack.length) {
+      const u = this.undoStack.pop();
+      if (u.kind === 'place') {
+        const items = u.before.filter((b) => C.group(b.gid) && C.group(b.gid).pieces.length === b.n && !C.group(b.gid).locked)
+          .map((b) => ({ gid: b.gid, table: b.table, x: b.x, y: b.y, rot: b.rot }));
+        if (!items.length) continue;
+        this.applyPlace(items, { undo: false });
+      } else if (u.kind === 'flip') {
+        const gids = u.gids.filter((id) => C.group(id));
+        if (!gids.length) continue;
+        for (const id of gids) C.group(id).flipped = !C.group(id).flipped;
+        C.send({ t: 'flip', gids });
+      } else if (u.kind === 'lock') {
+        const gids = u.gids.filter((id) => C.group(id));
+        if (!gids.length) continue;
+        C.send({ t: 'lock', gids, locked: u.locked });
+      }
+      sfx.rotate();
+      toast('↶ Отменено', 'info', 900);
+      this.dirty();
+      return;
+    }
+    toast('Нечего отменять', 'info', 900);
   }
 
   // Ctrl+колесо: раздвинуть/сдвинуть выделенные
-  spreadBy(ids, f, v) {
+  spreadBy(ids, f) {
     const C = this.client;
     const gs = ids.map((id) => C.group(id)).filter((g) => g && !g.locked);
     if (gs.length < 2) return;
-    let cx = 0, cy = 0;
     const centers = gs.map((g) => C.groupCenter(g));
-    for (const c of centers) { cx += c.x; cy += c.y; }
-    cx /= gs.length; cy /= gs.length;
-    const items = gs.map((g, i) => {
+    const cx = centers.reduce((a, c) => a + c.x, 0) / gs.length, cy = centers.reduce((a, c) => a + c.y, 0) / gs.length;
+    this.applyPlace(gs.map((g, i) => {
       const c = centers[i];
-      const nx = cx + (c.x - cx) * f, ny = cy + (c.y - cy) * f;
-      g.x += nx - c.x; g.y += ny - c.y;
-      return { gid: g.id, x: g.x, y: g.y };
-    });
-    this.groupsChanged();
-    this.client.send({ t: 'place', items, snap: false });
+      return { gid: g.id, x: g.x + (cx + (c.x - cx) * f - c.x), y: g.y + (cy + (c.y - cy) * f - c.y) };
+    }), { undo: !this.wheelUndoLock });
+    this.lockWheelUndo();
+  }
+
+  // Shift+колесо: распластать кучу, чтобы кусочки не лежали друг на друге
+  spreadRelax(ids, f) {
+    const C = this.client;
+    const gs = ids.map((id) => C.group(id)).filter((g) => g && !g.locked);
+    if (gs.length < 2) return;
+    this.applyPlace(relaxApart(C, gs, f), { undo: !this.wheelUndoLock });
+    this.lockWheelUndo();
+  }
+
+  lockWheelUndo() {
+    this.wheelUndoLock = true;
+    clearTimeout(this.wheelUndoTimer);
+    this.wheelUndoTimer = setTimeout(() => { this.wheelUndoLock = false; }, 600);
   }
 
   gather(ids) {
@@ -594,14 +717,11 @@ export class Game {
     const gs = ids.map((id) => C.group(id)).filter((g) => g && !g.locked && g.table === v.table);
     if (!gs.length) return;
     const R = Math.sqrt(gs.length) * size * 0.3;
-    const items = gs.map((g) => {
+    this.applyPlace(gs.map((g) => {
       const c = C.groupCenter(g);
       const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * R;
-      g.x += p.x + Math.cos(a) * r - c.x; g.y += p.y + Math.sin(a) * r - c.y;
-      return { gid: g.id, x: g.x, y: g.y };
-    });
-    this.groupsChanged();
-    C.send({ t: 'place', items, snap: false });
+      return { gid: g.id, x: g.x + p.x + Math.cos(a) * r - c.x, y: g.y + p.y + Math.sin(a) * r - c.y };
+    }));
     sfx.drop();
   }
 
@@ -609,22 +729,23 @@ export class Game {
     const C = this.client;
     const gs = ids.map((id) => C.group(id)).filter((g) => g && !g.locked && g.table === view.table);
     if (!gs.length) return;
-    const items = planSpread(C, gs);
-    for (const it of items) Object.assign(C.group(it.gid), { x: it.x, y: it.y });
-    this.groupsChanged();
-    C.send({ t: 'place', items, snap: false });
+    this.applyPlace(planSpread(C, gs));
     sfx.pour(Math.min(30, gs.length));
+  }
+
+  spreadApart(ids) {
+    const C = this.client;
+    const gs = ids.map((id) => C.group(id)).filter((g) => g && !g.locked);
+    if (gs.length < 2) return;
+    this.applyPlace(relaxApart(C, gs, 1.35, 12));
+    sfx.pour(Math.min(20, gs.length));
   }
 
   spreadAllLoose(view = this.activeView || this.mainView) {
     const C = this.client;
     const singles = this.sortedGroups(view.table).filter((g) => g.pieces.length === 1 && !g.locked && !(g.heldBy && g.heldBy !== C.you));
     if (!singles.length) { toast('На этом столе нет отдельных кусочков', 'info'); return; }
-    const multi = this.sortedGroups(view.table).filter((g) => g.pieces.length > 1);
-    const items = planGrid(C, singles, multi.length ? this.boundsOf(multi) : null);
-    for (const it of items) Object.assign(C.group(it.gid), { x: it.x, y: it.y });
-    this.groupsChanged();
-    C.send({ t: 'place', items, snap: false });
+    this.applyPlace(planGrid(C, singles, view.table));
     sfx.pour(Math.min(40, singles.length));
   }
 
@@ -638,6 +759,7 @@ export class Game {
   }
 
   selectAll(view = this.activeView || this.mainView) {
+    if (this.opt.noMultiSelect) return;
     for (const g of this.sortedGroups(view.table)) if (!g.locked) this.selection.add(g.id);
     this.dirty();
   }
@@ -646,39 +768,36 @@ export class Game {
   sendToTable(ids, tableId, dragItems = null) {
     const C = this.client;
     const gs = ids.map((id) => C.group(id)).filter((g) => g && !g.locked);
-    if (!gs.length || !C.table(tableId)) return;
-    // сохраняем взаимное расположение; ставим справа от того, что уже лежит на столе
+    if (!gs.length || !C.table(tableId)) { if (dragItems) C.send({ t: 'release', gids: ids }); return; }
     const src = this.boundsOf(gs);
     const dst = C.tableBounds(tableId);
     const size = Math.max(C.geo.pw, C.geo.ph);
-    const tx = dst ? dst.x1 + size * 1.5 : 0;
-    const ty = dst ? dst.y0 : 0;
+    const B = C.board;
+    let tx = dst ? dst.x1 + size * 1.5 : B.x0 + size * 2;
+    let ty = dst ? dst.y0 : B.y0 + size * 2;
+    if (tx + (src.x1 - src.x0) > B.x1) { tx = B.x0 + size; ty = (dst ? dst.y1 : B.y0) + size * 1.5; }
     const items = gs.map((g) => {
       const it = dragItems?.find((d) => d.gid === g.id);
       const rot = it ? it.rot : g.rot;
       let x = g.x, y = g.y;
       if (it && rot !== g.rot) {
-        // повернули во время переноса — поворачиваем вокруг центра
         const c = C.groupCenter(g);
-        const dir = (rot - g.rot + 4) % 4;
-        const [vx, vy] = rotPoint(dir, g.x - c.x, g.y - c.y);
+        const [vx, vy] = rotPoint((rot - g.rot + 4) % 4, g.x - c.x, g.y - c.y);
         x = c.x + vx; y = c.y + vy;
       }
       return { gid: g.id, table: tableId, x: x - src.x0 + tx, y: y - src.y0 + ty, rot };
     });
-    for (const it of items) Object.assign(C.group(it.gid), { table: it.table, x: it.x, y: it.y, rot: it.rot });
     for (const id of ids) this.selection.delete(id);
-    this.groupsChanged();
-    C.send({ t: 'place', items, snap: false, release: true });
-    const t = C.table(tableId);
-    toast(`Перенесено на «${t.name}»: ${gs.reduce((a, g) => a + g.pieces.length, 0)} шт.`, 'info', 1500);
+    this.applyPlace(items);
+    if (dragItems) C.send({ t: 'release', gids: ids });
+    toast(`Перенесено на «${C.table(tableId).name}»: ${gs.reduce((a, g) => a + g.pieces.length, 0)} шт.`, 'info', 1500);
   }
 
   async newTableFromSelection(parent = null) {
     const C = this.client;
     const ids = this.targets();
     const base = parent || (this.activeView || this.mainView).table;
-    const res = await openTableEditor(this, { name: 'Мини-стол ' + (C.state.tables.length), parent: base, color: '#4a7bd0', marker: 'none' }, true);
+    const res = await openTableEditor(this, { name: 'Мини-стол ' + C.state.tables.length, parent: base, color: '#4a7bd0', marker: 'none' }, true);
     if (!res) return;
     const r = await C.request({ t: 'tableCreate', table: res }, 'tableCreated');
     if (!r?.id) return;
@@ -705,11 +824,9 @@ export class Game {
     sfx.pour(40);
     toast(`Разложено по ${plan.tables.length} мини-столам`, 'info');
     this.panel.open(true);
-    if (r?.map && plan.openFirst) {
-      // откроем созданные столы окнами
-      const ids = plan.tables.map((t) => r.map[t.tmp]).filter(Boolean);
-      const show = ids.slice(0, 6);
-      show.forEach((id, i) => this.openWindow(id, { tile: { i, n: show.length } }));
+    if (r?.map) {
+      const ids = plan.tables.map((t) => r.map[t.tmp]).filter(Boolean).slice(0, 6);
+      ids.forEach((id, i) => this.openWindow(id, { tile: { i, n: ids.length } }));
     }
   }
 
@@ -719,16 +836,18 @@ export class Game {
   }
 
   sortItems() {
+    const t = this.targets();
     return [
-      { icon: '▦', label: 'Разложить все отдельные кусочки', key: 'Shift+S', action: () => this.spreadAllLoose() },
-      { icon: '⇲', label: 'Разложить выделенные', key: 'S', action: () => this.spread(this.targets()), disabled: !this.targets().length },
-      { icon: '◎', label: 'Собрать выделенные в кучку под курсор', key: 'G', action: () => this.gather(this.targets()), disabled: !this.targets().length },
+      { icon: '▦', label: 'Разложить ровно все отдельные кусочки', action: () => this.spreadAllLoose() },
+      { icon: '⇲', label: 'Разложить выделенные ровно', key: 'Пробел', action: () => this.spread(t), disabled: !t.length },
+      { icon: '⤧', label: 'Раздвинуть выделенные', key: 'Alt+Пробел', action: () => this.spreadApart(t), disabled: t.length < 2 },
+      { icon: '◎', label: 'Собрать выделенные в кучку', key: 'Shift+Пробел', action: () => this.gather(t), disabled: !t.length },
       '-',
       { icon: '▭', label: 'Авто: края и середина', action: () => this.autoSort('edges') },
       { icon: '🎨', label: 'Авто: по цвету', sub: [3, 4, 5, 6, 8].map((k) => ({ label: `${k} групп`, action: () => this.autoSort('color', k) })) },
       { icon: '✣', label: 'Авто: по форме (кол-во ушек)', action: () => this.autoSort('shape') },
       '-',
-      { icon: '⟲', label: 'Перевернуть все лицом вверх', action: () => this.client.send({ t: 'options', patch: { flipAllUp: true } }) },
+      { icon: '⟲', label: 'Перевернуть все лицом вверх', action: () => this.client.send({ t: 'options', patch: { flipAllUp: true } }), disabled: !Object.values(this.client.state.groups).some((g) => g.flipped) },
     ];
   }
 
@@ -736,8 +855,8 @@ export class Game {
     const C = this.client;
     const w = v.toWorld(e.clientX, e.clientY);
     const hit = v.hitTest(w.x, w.y);
-    const tablesSub = C.tableOrder().filter(({ t }) => t.id !== v.table).map(({ t, depth }, i) => ({
-      icon: '', label: '\u00a0\u00a0'.repeat(depth) + t.name, action: () => this.sendToTable(this.targets(), t.id),
+    const tablesSub = C.tableOrder().filter(({ t }) => t.id !== v.table).map(({ t, depth }) => ({
+      label: '\u00a0\u00a0'.repeat(depth) + t.name, action: () => this.sendToTable(this.targets(), t.id),
     }));
     if (hit) {
       if (!this.selection.has(hit.g.id)) { this.selection.clear(); if (!hit.g.locked) this.selection.add(hit.g.id); }
@@ -746,16 +865,17 @@ export class Game {
       const ids = this.targets();
       const n = ids.length;
       contextMenu(e.clientX, e.clientY, [
-        { icon: '↻', label: 'Повернуть по часовой', key: 'E', action: () => this.rotate(ids, 1), disabled: !C.state.options.rotation || hit.g.locked },
-        { icon: '↺', label: 'Повернуть против', key: 'Q', action: () => this.rotate(ids, -1), disabled: !C.state.options.rotation || hit.g.locked },
-        { icon: '⇋', label: hit.g.flipped ? 'Перевернуть лицом вверх' : 'Перевернуть', key: 'F', action: () => this.flip(ids.length ? ids : [hit.g.id]), disabled: hit.g.pieces.length > 1 || hit.g.locked },
-        { icon: hit.g.locked ? '🔓' : '🔒', label: hit.g.locked ? 'Открепить' : 'Закрепить на месте', key: 'L', action: () => this.toggleLock(hit.g.locked ? [hit.g.id] : ids) },
+        this.opt.rotation ? { icon: '↻', label: 'Повернуть по часовой', key: '→', action: () => this.rotate(ids, 1), disabled: hit.g.locked } : null,
+        this.opt.rotation ? { icon: '↺', label: 'Повернуть против', key: '←', action: () => this.rotate(ids, -1), disabled: hit.g.locked } : null,
+        (this.opt.flip || hit.g.flipped) ? { icon: '⇋', label: hit.g.flipped ? 'Перевернуть лицом вверх' : 'Перевернуть', key: 'F', action: () => this.flip(ids.length ? ids : [hit.g.id]), disabled: hit.g.pieces.length > 1 || hit.g.locked } : null,
+        !this.opt.noLock ? { icon: hit.g.locked ? '🔓' : '🔒', label: hit.g.locked ? 'Открепить' : 'Закрепить на месте', key: 'Ctrl+клик', action: () => this.toggleLock(hit.g.locked ? [hit.g.id] : ids) } : null,
         '-',
         { icon: '➜', label: `Отправить на стол (${n})`, sub: tablesSub.length ? tablesSub : [{ label: 'Нет других столов', disabled: true }], disabled: !n },
         { icon: '＋', label: 'Новый мини-стол из выделенного', key: 'N', action: () => this.newTableFromSelection(), disabled: !n },
         '-',
-        { icon: '⇲', label: 'Разложить выделенные', key: 'S', action: () => this.spread(ids), disabled: n < 2 },
-        { icon: '◎', label: 'Собрать в кучку', key: 'G', action: () => this.gather(ids), disabled: n < 2 },
+        { icon: '⇲', label: 'Разложить ровно', key: 'Пробел', action: () => this.spread(ids), disabled: n < 2 },
+        { icon: '⤧', label: 'Раздвинуть', key: 'Alt+Пробел', action: () => this.spreadApart(ids), disabled: n < 2 },
+        { icon: '◎', label: 'Собрать в кучку', key: 'Shift+Пробел', action: () => this.gather(ids), disabled: n < 2 },
       ]);
     } else {
       const box = C.boxCount();
@@ -764,9 +884,11 @@ export class Game {
         box ? { icon: '📦', label: `Высыпать горсть сюда (${Math.min(handful, box)})`, action: () => C.send({ t: 'pour', count: handful, table: v.table, x: w.x, y: w.y }) } : null,
         box ? { icon: '📦', label: `Высыпать всё сюда (${box})`, action: () => C.send({ t: 'pour', count: box, table: v.table, x: w.x, y: w.y }) } : null,
         box ? '-' : null,
-        { icon: '⬚', label: 'Выделить всё на столе', key: 'Ctrl+A', action: () => this.selectAll(v) },
+        !this.opt.noMultiSelect ? { icon: '⬚', label: 'Выделить всё на столе', key: 'Ctrl+A', action: () => this.selectAll(v) } : null,
         { icon: '＋', label: 'Новый мини-стол', key: 'N', action: () => this.newTableFromSelection(v.table) },
-        { icon: '⤢', label: 'Показать всё', key: 'Home', action: () => v.fitAll() },
+        { icon: '⌂', label: 'Весь стол', key: 'Home', action: () => v.fitBoard() },
+        { icon: '⤢', label: 'Показать все кусочки', key: 'End', action: () => v.fitAll() },
+        { icon: '↶', label: 'Отменить', key: 'Ctrl+Z', action: () => this.undo(), disabled: !this.undoStack.length },
         '-',
         ...this.sortItems(),
       ]);
@@ -776,63 +898,70 @@ export class Game {
   // ======================= клавиатура =======================
   bindKeys() {
     this.onKeyDown = (e) => this.keyDown(e);
-    this.onKeyUp = (e) => { if (e.code === 'Space') { this.spaceDown = false; } };
-    this.onBlur = () => { this.spaceDown = false; };
     window.addEventListener('keydown', this.onKeyDown, true);
-    window.addEventListener('keyup', this.onKeyUp, true);
-    window.addEventListener('blur', this.onBlur);
   }
 
   keyDown(e) {
     const tag = (e.target?.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || document.querySelector('.modal-back')) return;
-    const C = this.client;
+    const C = this.client, S = getSettings();
     const v = this.activeView || this.mainView;
     const code = e.code;
     const ctrl = e.ctrlKey || e.metaKey;
     let handled = true;
-    if (code === 'Space') { this.spaceDown = true; }
-    else if (code === 'KeyQ') this.rotate(this.targets(), -1);
-    else if (code === 'KeyE') this.rotate(this.targets(), 1);
-    else if (code === 'KeyR') this.rotate(this.targets(), e.shiftKey ? -1 : 1);
-    else if (code === 'KeyF') this.flip(this.targets());
-    else if (code === 'KeyL') this.toggleLock(this.targets());
+    if (code === 'KeyZ' && ctrl) this.undo();
     else if (code === 'KeyA' && ctrl) this.selectAll(v);
-    else if (code === 'Escape') { this.selection.clear(); closeMenu(); this.dirty(); }
-    else if (code === 'KeyG') this.gather(this.targets());
-    else if (code === 'KeyS' && e.shiftKey && !ctrl) this.spreadAllLoose(v);
-    else if (code === 'KeyS' && !ctrl) this.spread(this.targets(), v);
-    else if (code === 'KeyN') this.newTableFromSelection();
-    else if (code === 'KeyP') this.preview.toggle();
-    else if (code === 'KeyB') this.toggleEdges();
-    else if (code === 'KeyO') this.toggleGhost();
+    else if (code === 'Escape') {
+      if (this.drag?.clickMode) this.endDrag(true);
+      this.selection.clear(); closeMenu(); this.dirty();
+    }
+    else if (code === 'Space') {
+      if (!e.repeat) {
+        const t = this.targets();
+        if (e.shiftKey) this.gather(t);
+        else if (e.altKey) this.spreadApart(t);
+        else this.spread(t, v);
+      }
+    }
+    else if (code === 'ArrowLeft' && !ctrl) this.rotate(this.drag ? [] : this.targets(), -1);
+    else if (code === 'ArrowRight' && !ctrl) this.rotate(this.drag ? [] : this.targets(), 1);
+    else if (code === 'ArrowUp' || code === 'ArrowDown') {
+      v.cam.y += (code === 'ArrowUp' ? -1 : 1) * 120 / v.cam.zoom; this.dirty();
+    }
+    else if (code === 'KeyF' && !ctrl) this.flip(this.targets());
+    else if (code === 'KeyL' && !ctrl) this.toggleLock(this.targets());
+    else if ((code === 'KeyR' || code === 'KeyP') && !ctrl) this.togglePreview();
+    else if (code === 'KeyB' && !ctrl) this.toggleEdges();
+    else if (code === 'KeyO' && !ctrl) this.toggleGhost();
+    else if (code === 'KeyN' && !ctrl) this.newTableFromSelection();
+    else if (code === 'KeyH' && !ctrl) this.pour(S.handful);
     else if (code === 'Tab') this.panel.toggle();
-    else if (code === 'Home' || (code === 'Digit0' && !e.altKey)) v.fitAll();
+    else if (code === 'Home') v.fitBoard();
+    else if (code === 'End') v.fitAll();
     else if (code === 'Backspace') { const t = C.table(this.mainView.table); if (t?.parent) this.showTable(t.parent); }
     else if (code === 'Enter') this.chat.focus();
-    else if (code === 'F1' || (e.key === '?')) openHelp();
+    else if (code === 'Delete') this.chat.clear();
+    else if (code === 'F1') openHelp();
     else if (code === 'F11') window.api.toggleFullscreen();
-    else if (code === 'KeyH' && !ctrl) this.pour(getSettings().handful);
-    else if (/^Digit[1-9]$/.test(code)) {
+    else if (S.boardKeys && !ctrl && !e.altKey && !e.shiftKey && SECTION_KEYS.includes(code)) v.jumpSection(SECTION_KEYS.indexOf(code));
+    else if (/^Digit[0-9]$/.test(code)) {
       const n = +code.slice(5);
-      const order = C.tableOrder();
-      const entry = order[n];
-      if (!entry) { handled = true; }
-      else if (e.altKey) this.sendToTable(this.targets(), entry.t.id);
-      else if (e.shiftKey) this.openWindow(entry.t.id);
-      else this.showTable(entry.t.id);
-    } else if (code === 'Digit0' && e.altKey) this.sendToTable(this.targets(), MAIN_TABLE);
-    else if (code.startsWith('Arrow')) {
-      const step = 120 / v.cam.zoom;
-      if (code === 'ArrowLeft') v.cam.x -= step;
-      if (code === 'ArrowRight') v.cam.x += step;
-      if (code === 'ArrowUp') v.cam.y -= step;
-      if (code === 'ArrowDown') v.cam.y += step;
-      this.dirty();
-    } else if (code === 'Equal' || code === 'NumpadAdd') v.zoomAt(v.bounds.left + v.w / 2, v.bounds.top + v.h / 2, 1.25);
+      const entry = C.tableOrder()[n];
+      if (entry) {
+        if (e.altKey) this.sendToTable(this.targets(), entry.t.id);
+        else if (e.shiftKey && n > 0) this.openWindow(entry.t.id);
+        else this.showTable(entry.t.id);
+      }
+    }
+    else if (code === 'Equal' || code === 'NumpadAdd') v.zoomAt(v.bounds.left + v.w / 2, v.bounds.top + v.h / 2, 1.25);
     else if (code === 'Minus' || code === 'NumpadSubtract') v.zoomAt(v.bounds.left + v.w / 2, v.bounds.top + v.h / 2, 0.8);
     else handled = false;
     if (handled) { e.preventDefault(); e.stopPropagation(); }
+  }
+
+  togglePreview() {
+    if (this.opt.noPreview) { toast('Картинка-образец отключена правилами комнаты', 'info', 1500); return; }
+    this.preview.toggle();
   }
 
   toggleEdges() {
@@ -857,6 +986,7 @@ export class Game {
     this.mainView.setTable(id);
     const cam = this.cams.get(id);
     if (cam) this.mainView.cam = { ...cam };
+    else if (id === MAIN_TABLE) this.mainView.fitBoard();
     else this.mainView.fitAll();
     this.updateCrumbs();
     this.panel.render();
@@ -896,66 +1026,34 @@ export class Game {
   }
 
   updatePlayers() {
-    const C = this.client;
+    const C = this.client, S = getSettings();
     this.playersEl.innerHTML = '';
+    this.playersEl.style.display = S.showUserList ? '' : 'none';
     for (const p of C.players) {
       this.playersEl.append(el('div', { class: 'avatar', style: { background: p.color }, title: p.name + (p.host ? ' (хозяин)' : '') + (p.id === C.you ? ' — это ты' : '') }, p.name.slice(0, 1).toUpperCase()));
     }
-    this.chat.root.classList.toggle('solo', C.players.length < 2);
+    this.chat.root.classList.toggle('solo', C.players.length < 2 || !S.showChat);
   }
 
   updateTopbar() {
-    const C = this.client;
+    const C = this.client, S = getSettings();
     if (!this.progressEl) return;
     const p = C.progress();
     const placed = C.geo.count - Object.keys(C.state.groups).length;
+    this.progressEl.style.display = S.showProgress ? '' : 'none';
+    this.timeEl.style.display = S.showTimer ? '' : 'none';
     this.progressEl.innerHTML = '';
     this.progressEl.append(
       el('div', { class: 'pbar' }, el('div', { class: 'pbar-fill', style: { width: (p * 100).toFixed(1) + '%' } })),
       el('span', {}, `${(p * 100).toFixed(1)}%  ·  ${C.geo.count} шт.`),
     );
     this.progressEl.title = `Соединений: ${placed} из ${C.geo.count - 1}`;
-    const st = C.state.stats;
-    this.timeEl.textContent = '⏱ ' + fmtTime(st.activeMs || 0);
+    this.timeEl.textContent = '⏱ ' + fmtTime(C.state.stats.activeMs || 0);
   }
 
   updateBox() {
-    const C = this.client;
-    const inBox = C.boxCount();
-    const onTables = C.geo.count - inBox;
     this.panel?.scheduleRender();
-    const ov = this.boxOverlay;
-    if (inBox && onTables === 0 && this.mainView.table === MAIN_TABLE) {
-      if (ov.classList.contains('hidden') || ov.dataset.state !== (this.boxOpened ? 'open' : 'closed')) this.renderBox();
-      ov.classList.remove('hidden');
-    } else {
-      ov.classList.add('hidden');
-    }
-  }
-
-  renderBox() {
-    const C = this.client;
-    const ov = this.boxOverlay;
-    ov.innerHTML = '';
-    ov.dataset.state = this.boxOpened ? 'open' : 'closed';
-    const lid = el('div', { class: 'box-lid' },
-      el('img', { src: C.imageUrl, draggable: 'false' }),
-      el('div', { class: 'box-label' }, el('div', { class: 'box-name' }, C.state.name), el('div', { class: 'box-count' }, `${C.geo.count} кусочков`)));
-    const box = el('div', { class: 'box3d' + (this.boxOpened ? ' opened' : '') },
-      el('div', { class: 'box-bottom' }, el('div', { class: 'bag' }, el('div', { class: 'bag-shine' }))),
-      lid);
-    const actions = el('div', { class: 'box-actions' });
-    if (!this.boxOpened) {
-      actions.append(el('button', { class: 'btn primary big', onclick: () => { this.boxOpened = true; sfx.open(); this.renderBox(); } }, 'Открыть коробку'));
-    } else {
-      const h = getSettings().handful;
-      actions.append(
-        el('button', { class: 'btn primary big', onclick: () => this.pour(C.boxCount()) }, 'Высыпать пакет на стол'),
-        el('button', { class: 'btn big', onclick: () => this.pour(h) }, `Высыпать горсть (${Math.min(h, C.boxCount())})`),
-      );
-    }
-    ov.append(box, actions,
-      el('div', { class: 'box-hint' }, this.boxOpened ? 'Остаток кусочков всегда можно досыпать из коробки в панели слева (Tab)' : 'Внутри — пакет с перемешанными кусочками'));
+    this.box?.update();
   }
 
   // ======================= сохранение раскладки =======================
@@ -966,7 +1064,7 @@ export class Game {
       windows: [...this.windows.values()].map((w) => w.serialize()),
       preview: this.preview?.serialize(),
       panelOpen: this.panel?.isOpen,
-      boxOpened: this.boxOpened,
+      boxOpened: this.box?.opened,
     };
     this.local.set(data);
   }
@@ -974,13 +1072,12 @@ export class Game {
   restoreLayout() {
     const d = this.local.get();
     const C = this.client;
-    this.boxOpened = !!d.boxOpened;
+    this.box.opened = !!d.boxOpened;
     if (d.cams) for (const [k, v] of Object.entries(d.cams)) if (v) this.cams.set(k, v);
-    if (d.mainTable && C.table(d.mainTable)) this.showTable(d.mainTable);
+    if (d.mainTable && C.table(d.mainTable) && d.mainTable !== MAIN_TABLE) this.showTable(d.mainTable);
     else if (this.cams.get(MAIN_TABLE)) this.mainView.cam = { ...this.cams.get(MAIN_TABLE) };
-    else if (C.tableBounds(MAIN_TABLE)) this.mainView.fitAll();
     for (const w of d.windows || []) if (C.table(w.table) && w.table !== this.mainView.table) this.openWindow(w.table, { layout: w });
-    if (d.preview) this.preview.restore(d.preview);
+    if (d.preview && !this.opt.noPreview) this.preview.restore(d.preview);
     if (d.panelOpen) this.panel.open(true);
     this.saveTimer = setInterval(() => this.saveLayout(), 5000);
     this.unsub.push(() => clearInterval(this.saveTimer));

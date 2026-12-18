@@ -163,6 +163,9 @@ export class Client extends Emitter {
   }
 
   // ---------- удобные функции ----------
+  get board() { return this.state.board; }
+  get assembly() { return this.state.assembly; }
+  get options() { return this.state.options; }
   group(gid) { return this.state.groups[gid]; }
   groupOfPiece(pid) { return this.state.groups[this.pieceGroup.get(pid)]; }
   table(id) { return this.state.tables.find((t) => t.id === id); }
@@ -188,6 +191,16 @@ export class Client extends Emitter {
   groupCenter(g, pose = g) {
     const b = this.groupWorldBox(g, pose, false);
     return { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2 };
+  }
+  // как на сервере: центр группы не выходит за край стола
+  clampGroup(g) {
+    const B = this.board;
+    if (!B) return g;
+    const c = this.groupCenter(g);
+    const pad = Math.min(this.geo.pw, this.geo.ph) * 0.3;
+    g.x += Math.max(B.x0 + pad, Math.min(B.x1 - pad, c.x)) - c.x;
+    g.y += Math.max(B.y0 + pad, Math.min(B.y1 - pad, c.y)) - c.y;
+    return g;
   }
   tableBounds(table) {
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, n = 0;

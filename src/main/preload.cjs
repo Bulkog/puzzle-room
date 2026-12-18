@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('api', {
   lanStop: () => ipcRenderer.invoke('lan:stop'),
   lanStatus: () => ipcRenderer.invoke('lan:status'),
   toggleFullscreen: () => ipcRenderer.invoke('win:fullscreen'),
+  setZoom: (f) => ipcRenderer.invoke('win:zoom', f),
   copy: (text) => ipcRenderer.invoke('clipboard:write', text),
   info: () => ipcRenderer.invoke('app:info'),
   openDataDir: () => ipcRenderer.invoke('app:openDataDir'),

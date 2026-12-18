@@ -32,7 +32,7 @@ export function planSpread(C, gs) {
 
 // Сетка одинаковых ячеек (для отдельных кусочков)
 function gridAt(C, gs, startX, startY, centered = false) {
-  const cell = pieceSize(C) * 1.6;
+  const cell = pieceSize(C) * 1.5;
   const cols = Math.max(1, Math.ceil(Math.sqrt(gs.length * 1.6)));
   const rows = Math.ceil(gs.length / cols);
   if (centered) { startX -= (cols * cell) / 2; startY -= (rows * cell) / 2; }
@@ -44,15 +44,79 @@ function gridAt(C, gs, startX, startY, centered = false) {
   });
 }
 
-export function planGrid(C, singles, avoid) {
+// Разложить отдельные кусочки ровной сеткой. На главном столе — вокруг зоны сборки,
+// не задевая уже собранные части; на мини-столе — сеткой по центру.
+export function planGrid(C, singles, table) {
+  const size = pieceSize(C);
   const order = [...singles].sort((a, b) => {
     const ca = C.groupCenter(a), cb = C.groupCenter(b);
     return (ca.y - cb.y) || (ca.x - cb.x);
   });
-  if (avoid) return gridAt(C, order, avoid.x0, avoid.y1 + pieceSize(C) * 1.5);
-  let cx = 0, cy = 0;
-  for (const g of singles) { const c = C.groupCenter(g); cx += c.x; cy += c.y; }
-  return gridAt(C, order, cx / singles.length, cy / singles.length, true);
+  const B = C.board;
+  if (table !== 'main' || !B) return gridAt(C, order, 0, 0, true);
+  const singleIds = new Set(singles.map((g) => g.id));
+  const blockers = [];
+  for (const g of Object.values(C.state.groups)) {
+    if (g.table !== table || singleIds.has(g.id)) continue;
+    const b = C.groupWorldBox(g);
+    blockers.push({ x0: b.x0 - size * 0.3, y0: b.y0 - size * 0.3, x1: b.x1 + size * 0.3, y1: b.y1 + size * 0.3 });
+  }
+  const A = C.assembly;
+  blockers.push({ x0: A.x0 - size * 0.5, y0: A.y0 - size * 0.5, x1: A.x1 + size * 0.5, y1: A.y1 + size * 0.5 });
+  let cell = size * 1.45, slots = [];
+  for (let k = 0; k < 30; k++) {
+    slots = [];
+    const nx = Math.floor((B.x1 - B.x0 - size) / cell), ny = Math.floor((B.y1 - B.y0 - size) / cell);
+    const ox = (B.x0 + B.x1) / 2 - (nx * cell) / 2, oy = (B.y0 + B.y1) / 2 - (ny * cell) / 2;
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+      const x0 = ox + i * cell, y0 = oy + j * cell, x1 = x0 + cell, y1 = y0 + cell;
+      if (blockers.some((r) => x1 > r.x0 && x0 < r.x1 && y1 > r.y0 && y0 < r.y1)) continue;
+      const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+      const d = Math.max(Math.max(A.x0 - cx, 0, cx - A.x1), Math.max(A.y0 - cy, 0, cy - A.y1));
+      slots.push({ x: cx, y: cy, d });
+    }
+    if (slots.length >= order.length || cell < size * 1.08) break;
+    cell *= 0.95;
+  }
+  slots.sort((a, b) => a.d - b.d);
+  slots = slots.slice(0, order.length).sort((a, b) => (a.y - b.y) || (a.x - b.x));
+  return order.map((g, i) => {
+    const s = slots[i] || { x: B.x0 + size, y: B.y0 + size };
+    const c = C.groupCenter(g);
+    return { gid: g.id, x: g.x + s.x - c.x, y: g.y + s.y - c.y };
+  });
+}
+
+// Раздвинуть группы (масштаб f) и растолкать, чтобы не лежали друг на друге
+export function relaxApart(C, gs, f = 1.1, iters = 6) {
+  const items = gs.map((g) => {
+    const b = C.groupWorldBox(g, g, false);
+    const c = { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2 };
+    return { g, c, x: c.x, y: c.y, r: Math.max(b.x1 - b.x0, b.y1 - b.y0) * 0.62 };
+  });
+  const cx = items.reduce((a, it) => a + it.x, 0) / items.length, cy = items.reduce((a, it) => a + it.y, 0) / items.length;
+  for (const it of items) { it.x = cx + (it.x - cx) * f; it.y = cy + (it.y - cy) * f; }
+  if (f >= 1) {
+    const n = Math.min(items.length, 600);
+    for (let k = 0; k < iters; k++) {
+      let moved = false;
+      for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+        const a = items[i], b = items[j];
+        let dx = b.x - a.x, dy = b.y - a.y;
+        const min = a.r + b.r;
+        const d2 = dx * dx + dy * dy;
+        if (d2 >= min * min) continue;
+        let d = Math.sqrt(d2);
+        if (d < 1e-3) { const ang = Math.random() * Math.PI * 2; dx = Math.cos(ang); dy = Math.sin(ang); d = 1; }
+        const push = (min - d) / 2 * 0.8;
+        a.x -= dx / d * push; a.y -= dy / d * push;
+        b.x += dx / d * push; b.y += dy / d * push;
+        moved = true;
+      }
+      if (!moved) break;
+    }
+  }
+  return items.map((it) => ({ gid: it.g.id, x: it.g.x + it.x - it.c.x, y: it.g.y + it.y - it.c.y }));
 }
 
 // ---------- цвета ----------

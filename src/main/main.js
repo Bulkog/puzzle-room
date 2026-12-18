@@ -104,6 +104,7 @@ app.whenReady().then(() => {
   ipcMain.handle('lan:status', () => (host ? host.lanStatus() : { open: false }));
 
   ipcMain.handle('win:fullscreen', () => { if (win) win.setFullScreen(!win.isFullScreen()); return win?.isFullScreen(); });
+  ipcMain.handle('win:zoom', (_e, f) => { const z = Math.max(0.5, Math.min(2, +f || 1)); win?.webContents.setZoomFactor(z); return z; });
   ipcMain.handle('clipboard:write', (_e, text) => { clipboard.writeText(String(text)); return true; });
   ipcMain.handle('app:info', () => ({ version: app.getVersion(), platform: process.platform, userData: app.getPath('userData') }));
   ipcMain.handle('app:openDataDir', () => shell.openPath(app.getPath('userData')));

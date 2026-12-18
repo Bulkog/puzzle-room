@@ -8,8 +8,9 @@ import { openTableEditor } from './dialogs.js';
 
 let zTop = 10;
 
-// Перетаскивание и изменение размера плавающих окон
-function makeFloating(root, handle, resizer, onChange) {
+// Перетаскивание и изменение размера плавающих окон (за любой край и угол)
+const EDGES = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
+function makeFloating(root, handle, onChange, minW = 240, minH = 160) {
   handle.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || e.target.closest('button')) return;
     const r = root.getBoundingClientRect();
@@ -24,18 +25,31 @@ function makeFloating(root, handle, resizer, onChange) {
     handle.addEventListener('pointermove', move);
     handle.addEventListener('pointerup', up);
   });
-  resizer.addEventListener('pointerdown', (e) => {
-    e.stopPropagation();
-    const r = root.getBoundingClientRect();
-    resizer.setPointerCapture(e.pointerId);
-    const move = (ev) => {
-      root.style.width = Math.max(220, r.width + ev.clientX - e.clientX) + 'px';
-      root.style.height = Math.max(150, r.height + ev.clientY - e.clientY) + 'px';
-    };
-    const up = () => { resizer.removeEventListener('pointermove', move); resizer.removeEventListener('pointerup', up); onChange?.(); };
-    resizer.addEventListener('pointermove', move);
-    resizer.addEventListener('pointerup', up);
-  });
+  for (const dir of EDGES) {
+    const h = el('div', { class: 'rs rs-' + dir });
+    root.append(h);
+    h.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.stopPropagation(); e.preventDefault();
+      const r = root.getBoundingClientRect();
+      const parent = root.offsetParent.getBoundingClientRect();
+      const L0 = r.left - parent.left, T0 = r.top - parent.top;
+      h.setPointerCapture(e.pointerId);
+      document.body.classList.add('resizing');
+      const move = (ev) => {
+        const dx = ev.clientX - e.clientX, dy = ev.clientY - e.clientY;
+        let L = L0, T = T0, W = r.width, H = r.height;
+        if (dir.includes('e')) W = Math.max(minW, r.width + dx);
+        if (dir.includes('s')) H = Math.max(minH, r.height + dy);
+        if (dir.includes('w')) { W = Math.max(minW, r.width - dx); L = L0 + r.width - W; }
+        if (dir.includes('n')) { H = Math.max(minH, r.height - dy); T = Math.max(0, T0 + r.height - H); }
+        Object.assign(root.style, { left: L + 'px', top: T + 'px', width: W + 'px', height: H + 'px' });
+      };
+      const up = () => { h.removeEventListener('pointermove', move); h.removeEventListener('pointerup', up); document.body.classList.remove('resizing'); onChange?.(); };
+      h.addEventListener('pointermove', move);
+      h.addEventListener('pointerup', up);
+    });
+  }
   root.addEventListener('pointerdown', () => { root.style.zIndex = ++zTop; }, true);
 }
 
@@ -72,15 +86,13 @@ export class SidePanel {
     // коробка
     const inBox = C.boxCount();
     const h = getSettings().handful;
-    c.append(el('div', { class: 'sp-section' },
+    if (inBox) c.append(el('div', { class: 'sp-section' },
       el('div', { class: 'sp-title' }, '📦 Коробка'),
-      inBox
-        ? el('div', { class: 'sp-box' },
-          el('div', { class: 'sp-box-count' }, `Осталось в пакете: ${inBox}`),
-          el('div', { class: 'sp-row-btns' },
-            el('button', { class: 'btn small', onclick: () => G.pour(h), title: 'Высыпать горсть в центр главного вида (H)' }, `Горсть (${Math.min(h, inBox)})`),
-            el('button', { class: 'btn small primary', onclick: () => G.pour(inBox) }, 'Всё')))
-        : el('div', { class: 'sp-muted' }, 'Пусто — все кусочки на столах'),
+      el('div', { class: 'sp-box' },
+        el('div', { class: 'sp-box-count' }, `Осталось в пакете: ${inBox}`),
+        el('div', { class: 'sp-row-btns' },
+          el('button', { class: 'btn small', onclick: () => G.pour(h), title: 'Высыпать горсть в центр главного вида (H)' }, `Горсть (${Math.min(h, inBox)})`),
+          el('button', { class: 'btn small primary', onclick: () => G.pour(inBox) }, 'Всё'))),
     ));
 
     // столы
@@ -165,12 +177,12 @@ export class TableWindow {
     this.head = el('div', { class: 'twin-head' }, this.title,
       el('div', { class: 'twin-btns' },
         el('button', { class: 'mini', title: 'Свернуть/развернуть', onclick: () => this.collapse() }, '–'),
+        el('button', { class: 'mini', title: 'Развернуть окно на всю область', onclick: () => this.maximize() }, '□'),
         el('button', { class: 'mini', title: 'На весь экран', onclick: () => { game.closeWindow(tableId); game.showTable(tableId); } }, '⤢'),
         el('button', { class: 'mini', title: 'Закрыть окно', onclick: () => game.closeWindow(tableId) }, '✕')));
     this.body = el('div', { class: 'twin-body' });
-    this.resizer = el('div', { class: 'twin-resize' });
-    this.root.append(this.head, this.body, this.resizer);
-    makeFloating(this.root, this.head, this.resizer, () => game.saveLayout());
+    this.root.append(this.head, this.body, el('div', { class: 'twin-grip' }));
+    makeFloating(this.root, this.head, () => game.saveLayout());
     this.head.addEventListener('dblclick', (e) => { if (!e.target.closest('button')) { game.closeWindow(tableId); game.showTable(tableId); } });
   }
 
@@ -217,6 +229,19 @@ export class TableWindow {
     this.game.saveLayout();
   }
 
+  maximize() {
+    if (this.saved) {
+      Object.assign(this.root.style, this.saved);
+      this.saved = null;
+    } else {
+      const s = this.root.style;
+      this.saved = { left: s.left, top: s.top, width: s.width, height: s.height };
+      const layer = this.game.windowLayer.getBoundingClientRect();
+      Object.assign(s, { left: '8px', top: '8px', width: layer.width - 16 + 'px', height: layer.height - 16 + 'px' });
+    }
+    this.game.saveLayout();
+  }
+
   focus() { this.root.style.zIndex = ++zTop; this.root.classList.add('flash'); setTimeout(() => this.root.classList.remove('flash'), 400); }
 
   serialize() {
@@ -238,9 +263,8 @@ export class PreviewWindow {
       el('div', { class: 'twin-btns' }, el('button', { class: 'mini', onclick: () => this.toggle() }, '✕')));
     this.img = el('img', { src: game.client.imageUrl, draggable: 'false' });
     const body = el('div', { class: 'twin-body preview-body' }, this.img);
-    const rs = el('div', { class: 'twin-resize' });
-    this.root.append(head, body, rs);
-    makeFloating(this.root, head, rs, () => game.saveLayout());
+    this.root.append(head, body, el('div', { class: 'twin-grip' }));
+    makeFloating(this.root, head, () => game.saveLayout(), 160, 120);
     const C = game.client;
     const ar = C.geo.width / C.geo.height;
     this.root.style.width = (ar >= 1 ? 360 : 360 * ar) + 'px';
@@ -248,6 +272,7 @@ export class PreviewWindow {
     this.root.style.left = '20px';
     this.root.style.top = '20px';
   }
+  isOpen() { return !this.root.classList.contains('hidden'); }
   toggle() {
     this.root.classList.toggle('hidden');
     this.root.style.zIndex = ++zTop;

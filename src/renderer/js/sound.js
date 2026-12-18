@@ -15,7 +15,12 @@ function ac() {
   return ctx;
 }
 
-function vol() { const s = getSettings(); return s.sound ? s.volume : 0; }
+let channel = 'Ui';
+function vol() { const s = getSettings(); return s.sound ? s.volume * (s['vol' + channel] ?? 1) : 0; }
+function style() { return getSettings().soundStyle || 'wood'; }
+const F = (f) => (style() === 'soft' ? f * 0.55 : style() === 'click' ? f * 1.5 : f);
+const Q = (q) => (style() === 'soft' ? q * 0.6 : style() === 'click' ? q * 1.8 : q);
+const ch = (c, fn) => (...a) => { channel = c; try { fn(...a); } finally { channel = 'Ui'; } };
 
 function noise({ dur = 0.05, freq = 2000, q = 1, gain = 0.5, type = 'bandpass', when = 0 }) {
   const v = vol(); if (!v) return;
@@ -45,14 +50,15 @@ function tone({ freq = 440, dur = 0.12, gain = 0.2, type = 'sine', when = 0, sli
 }
 
 export const sfx = {
-  pick() { noise({ dur: 0.04, freq: 3500, q: 2, gain: 0.25 }); },
-  drop() { noise({ dur: 0.06, freq: 900, q: 1.2, gain: 0.35 }); },
-  snap() {
-    noise({ dur: 0.03, freq: 2600, q: 3, gain: 0.7 });
-    noise({ dur: 0.05, freq: 1200, q: 2, gain: 0.5, when: 0.012 });
-    tone({ freq: 180, dur: 0.06, gain: 0.25, type: 'triangle' });
-  },
-  rotate() { noise({ dur: 0.03, freq: 5000, q: 4, gain: 0.18 }); },
+  pick: ch('Pick', () => noise({ dur: 0.04, freq: F(3500), q: Q(2), gain: 0.25 })),
+  drop: ch('Drop', () => noise({ dur: 0.06, freq: F(900), q: Q(1.2), gain: 0.35 })),
+  snap: ch('Snap', () => {
+    noise({ dur: 0.03, freq: F(2600), q: Q(3), gain: 0.7 });
+    noise({ dur: 0.05, freq: F(1200), q: Q(2), gain: 0.5, when: 0.012 });
+    if (style() === 'click') tone({ freq: 1400, dur: 0.04, gain: 0.12, type: 'square' });
+    else tone({ freq: style() === 'soft' ? 120 : 180, dur: 0.06, gain: 0.25, type: 'triangle' });
+  }),
+  rotate() { noise({ dur: 0.03, freq: F(5000), q: Q(4), gain: 0.18 }); },
   flip() { noise({ dur: 0.12, freq: 1800, q: 0.7, gain: 0.3, type: 'highpass' }); },
   pour(n = 40) {
     const count = Math.min(70, Math.max(8, n));
@@ -61,7 +67,7 @@ export const sfx = {
     }
   },
   open() { noise({ dur: 0.35, freq: 600, q: 0.6, gain: 0.3, type: 'lowpass' }); },
-  message() { tone({ freq: 880, dur: 0.08, gain: 0.08 }); tone({ freq: 1320, dur: 0.1, gain: 0.06, when: 0.07 }); },
+  message: ch('Chat', () => { tone({ freq: 880, dur: 0.08, gain: 0.08 }); tone({ freq: 1320, dur: 0.1, gain: 0.06, when: 0.07 }); }),
   complete() {
     [523, 659, 784, 1047, 1319].forEach((f, i) => tone({ freq: f, dur: 0.35, gain: 0.16, type: 'triangle', when: i * 0.11 }));
     tone({ freq: 1568, dur: 0.8, gain: 0.12, when: 0.6 });

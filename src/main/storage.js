@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { createRoomState } from '../shared/room-logic.js';
+import { createRoomState, migrateState } from '../shared/room-logic.js';
 
 export class Storage {
   constructor(baseDir) {
@@ -37,7 +37,7 @@ export class Storage {
           activeMs: s.stats?.activeMs || 0,
           snaps: Object.values(s.stats?.snaps || {}).reduce((a, b) => a + b, 0),
           chaos: s.puzzle.chaos, style: s.puzzle.style,
-          rotation: s.options?.rotation, flipPercent: s.options?.flipPercent,
+          rotation: s.options?.rotation, flip: s.options?.flip, boxMode: s.options?.boxMode,
         });
       } catch (e) {
         // битая папка — пропускаем
@@ -61,14 +61,14 @@ export class Storage {
       cols: o.cols | 0, rows: o.rows | 0,
       chaos: o.chaos | 0, style: o.style === 'square' ? 'square' : 'classic',
       seed: crypto.randomBytes(8).toString('hex'),
-      rotation: !!o.rotation, flipPercent: Math.max(0, Math.min(100, o.flipPercent | 0)),
+      options: o.options || {},
     });
     this.saveState(state);
     return id;
   }
 
   loadState(id) {
-    return JSON.parse(fs.readFileSync(path.join(this.roomDir(id), 'state.json'), 'utf8'));
+    return migrateState(JSON.parse(fs.readFileSync(path.join(this.roomDir(id), 'state.json'), 'utf8')));
   }
 
   loadImage(state) {
@@ -97,9 +97,11 @@ export class Storage {
     const s = this.loadState(id);
     const fresh = createRoomState({
       id: s.id, name: s.name, image: s.image,
-      cols: s.puzzle.cols, rows: s.puzzle.rows, chaos: s.puzzle.chaos, style: s.puzzle.style, seed: s.puzzle.seed,
-      rotation: s.options.rotation, flipPercent: s.options.flipPercent,
+      cols: s.puzzle.cols, rows: s.puzzle.rows, chaos: s.puzzle.chaos, style: s.puzzle.style,
+      seed: s.puzzle.seed + ':' + Date.now(),
+      options: s.options,
     });
+    fresh.puzzle.seed = s.puzzle.seed; // нарезка та же, раскладка новая
     fresh.createdAt = s.createdAt;
     this.saveState(fresh);
   }

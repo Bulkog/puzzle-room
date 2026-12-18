@@ -5,6 +5,9 @@ import { Game } from './game.js';
 import { Client } from './client.js';
 import { el, toast } from './ui.js';
 import { getSettings } from './settings.js';
+import { applyTheme } from './theme.js';
+
+applyTheme();
 
 const root = document.getElementById('app');
 let game = null;
