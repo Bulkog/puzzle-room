@@ -124,7 +124,7 @@ export function openStats(game) {
   const speed = s.activeMs > 60000 && total ? (total / (s.activeMs / 60000)).toFixed(1) + ' соед./мин' : '—';
   rows.push(['Скорость', speed]);
   modal({
-    title: '📊 Статистика комнаты', width: 520,
+    title: 'Статистика комнаты', width: 520,
     body: el('div', {},
       el('table', { class: 'stats' }, ...rows.map(([k, v]) => el('tr', {}, el('td', {}, k), el('td', {}, String(v))))),
       el('h4', {}, 'Соединения по игрокам'),
@@ -146,7 +146,7 @@ export function openRoomSettings(game) {
     return el('label', { class: 'check big' }, i, el('span', {}, label, hint ? el('div', { class: 'set-hint' }, hint) : null));
   };
   modal({
-    title: '⚙ Правила комнаты', width: 560,
+    title: 'Правила комнаты', width: 560,
     body: el('div', {},
       el('p', { class: 'sp-muted' }, 'Эти правила общие для всех игроков в комнате.'),
       el('h4', {}, 'Режим игры'),
@@ -217,7 +217,7 @@ export const HOTKEYS = [
 
 export function openHelp() {
   modal({
-    title: '⌨ Управление', width: 640, cls: 'help',
+    title: 'Управление', width: 640, cls: 'help',
     body: el('div', {},
       el('table', { class: 'hotkeys' }, ...HOTKEYS.map(([k, v]) => v
         ? el('tr', {}, el('td', {}, el('kbd', {}, k)), el('td', {}, v))
@@ -236,7 +236,7 @@ export function showComplete(game) {
   confetti(canvas);
   const snaps = Object.entries(s.snaps || {}).sort((a, b) => b[1] - a[1]);
   modal({
-    title: '🎉 Пазл собран!', width: 480, cls: 'complete',
+    title: 'Пазл собран!', width: 480, cls: 'complete',
     body: el('div', {},
       el('img', { class: 'complete-img', src: C.imageUrl }),
       el('table', { class: 'stats' },

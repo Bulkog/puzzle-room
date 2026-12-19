@@ -4,7 +4,7 @@ import { Lobby } from './lobby.js';
 import { Game } from './game.js';
 import { Client } from './client.js';
 import { el, toast } from './ui.js';
-import { getSettings } from './settings.js';
+import { getSettings, setSettings } from './settings.js';
 import { applyTheme } from './theme.js';
 
 applyTheme();
@@ -72,5 +72,5 @@ function cleanErr(e) {
 
 window.addEventListener('error', (e) => console.error('UI error', e.error || e.message));
 // для отладки из консоли (F12) и автотестов
-window.__pr = { get game() { return game; }, get client() { return client; }, lobby };
+window.__pr = { get game() { return game; }, get client() { return client; }, lobby, getSettings, setSettings };
 lobby.show(root);

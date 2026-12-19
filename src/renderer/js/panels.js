@@ -5,6 +5,7 @@ import { MAIN_TABLE } from './client.js';
 import { View } from './view.js';
 import { getSettings } from './settings.js';
 import { openTableEditor } from './dialogs.js';
+import { iconSvg } from './icons.js';
 
 let zTop = 10;
 
@@ -58,7 +59,7 @@ export class SidePanel {
     this.game = game;
     this.isOpen = false;
     this.root = el('div', { class: 'side-panel' });
-    this.tab = el('button', { class: 'side-tab', title: 'Столы (Tab)', onclick: () => this.toggle() }, '❯');
+    this.tab = el('button', { class: 'side-tab', 'data-tip': 'Столы (Tab)', onclick: () => this.toggle(), html: iconSvg('chevron', 16) });
     this.content = el('div', { class: 'side-content' });
     this.root.append(this.content, this.tab);
     this.pending = false;
@@ -69,7 +70,7 @@ export class SidePanel {
   open(v) {
     this.isOpen = v;
     this.root.classList.toggle('open', v);
-    this.tab.textContent = v ? '❮' : '❯';
+    this.tab.innerHTML = iconSvg(v ? 'chevronLeft' : 'chevron', 16);
     if (v) this.render();
   }
 
@@ -87,7 +88,7 @@ export class SidePanel {
     const inBox = C.boxCount();
     const h = getSettings().handful;
     if (inBox) c.append(el('div', { class: 'sp-section' },
-      el('div', { class: 'sp-title' }, '📦 Коробка'),
+      el('div', { class: 'sp-title' }, el('span', { class: 'sp-title-ic', html: iconSvg('box', 16) }, ), 'Коробка'),
       el('div', { class: 'sp-box' },
         el('div', { class: 'sp-box-count' }, `Осталось в пакете: ${inBox}`),
         el('div', { class: 'sp-row-btns' },
@@ -112,11 +113,11 @@ export class SidePanel {
       el('span', { class: 'sp-count' }, count),
       idx > 0 && idx <= 9 ? el('span', { class: 'sp-key', title: `${idx} — перейти, Shift+${idx} — окно, Alt+${idx} — отправить выделенное` }, idx) : null,
       el('span', { class: 'sp-actions' },
-        el('button', { class: 'mini', title: 'Окном', onclick: (e) => { e.stopPropagation(); isWin ? G.closeWindow(t.id) : G.openWindow(t.id); } }, isWin ? '▣' : '▢'),
-        el('button', { class: 'mini', title: 'На весь экран', onclick: (e) => { e.stopPropagation(); G.closeWindow(t.id); G.showTable(t.id); } }, '⤢'),
-        el('button', { class: 'mini', title: 'Под-стол внутри', onclick: (e) => { e.stopPropagation(); this.createChild(t.id); } }, '+'),
-        t.id !== MAIN_TABLE ? el('button', { class: 'mini', title: 'Изменить', onclick: (e) => { e.stopPropagation(); this.edit(t); } }, '✎') : null,
-        t.id !== MAIN_TABLE ? el('button', { class: 'mini danger', title: 'Удалить (кусочки переедут на родительский стол)', onclick: (e) => { e.stopPropagation(); this.remove(t); } }, '🗑') : null,
+        el('button', { class: 'mini', 'data-tip': isWin ? 'Закрыть окно' : 'Открыть окном', onclick: (e) => { e.stopPropagation(); isWin ? G.closeWindow(t.id) : G.openWindow(t.id); }, html: iconSvg('window', 15) }),
+        el('button', { class: 'mini', 'data-tip': 'На весь экран', onclick: (e) => { e.stopPropagation(); G.closeWindow(t.id); G.showTable(t.id); }, html: iconSvg('expand', 15) }),
+        el('button', { class: 'mini', 'data-tip': 'Под-стол внутри', onclick: (e) => { e.stopPropagation(); this.createChild(t.id); }, html: iconSvg('plus', 15) }),
+        t.id !== MAIN_TABLE ? el('button', { class: 'mini', 'data-tip': 'Изменить', onclick: (e) => { e.stopPropagation(); this.edit(t); }, html: iconSvg('edit', 15) }) : null,
+        t.id !== MAIN_TABLE ? el('button', { class: 'mini danger', 'data-tip': 'Удалить (кусочки переедут на родительский стол)', onclick: (e) => { e.stopPropagation(); this.remove(t); }, html: iconSvg('trash', 15) }) : null,
       ));
       let clickTimer = null;
       row.addEventListener('click', () => {
@@ -127,7 +128,7 @@ export class SidePanel {
       list.append(row);
     });
     c.append(el('div', { class: 'sp-section grow' },
-      el('div', { class: 'sp-title' }, '🗂 Столы', el('button', { class: 'btn small', onclick: () => this.createChild(G.mainView.table) }, '+ Мини-стол')),
+      el('div', { class: 'sp-title' }, el('span', {}, el('span', { class: 'sp-title-ic', html: iconSvg('table', 16) }), 'Столы'), el('button', { class: 'btn small', onclick: () => this.createChild(G.mainView.table), html: iconSvg('plus', 14) + '<span>Мини-стол</span>' })),
       list,
       el('div', { class: 'sp-hint' }, 'Перетащи кусочки на строку стола, чтобы перенести их туда. Внутри мини-стола можно создавать свои под-столы — сортируй как хочешь.'),
     ));
@@ -176,10 +177,10 @@ export class TableWindow {
     this.title = el('div', { class: 'twin-title' });
     this.head = el('div', { class: 'twin-head' }, this.title,
       el('div', { class: 'twin-btns' },
-        el('button', { class: 'mini', title: 'Свернуть/развернуть', onclick: () => this.collapse() }, '–'),
-        el('button', { class: 'mini', title: 'Развернуть окно на всю область', onclick: () => this.maximize() }, '□'),
-        el('button', { class: 'mini', title: 'На весь экран', onclick: () => { game.closeWindow(tableId); game.showTable(tableId); } }, '⤢'),
-        el('button', { class: 'mini', title: 'Закрыть окно', onclick: () => game.closeWindow(tableId) }, '✕')));
+        el('button', { class: 'mini', 'data-tip': 'Свернуть', onclick: () => this.collapse(), html: iconSvg('collapse', 15) }),
+        el('button', { class: 'mini', 'data-tip': 'Развернуть окно', onclick: () => this.maximize(), html: iconSvg('maximize', 14) }),
+        el('button', { class: 'mini', 'data-tip': 'Открыть на весь экран', onclick: () => { game.closeWindow(tableId); game.showTable(tableId); }, html: iconSvg('expand', 15) }),
+        el('button', { class: 'mini', 'data-tip': 'Закрыть окно', onclick: () => game.closeWindow(tableId), html: iconSvg('close', 15) })));
     this.body = el('div', { class: 'twin-body' });
     this.root.append(this.head, this.body, el('div', { class: 'twin-grip' }));
     makeFloating(this.root, this.head, () => game.saveLayout());
@@ -191,15 +192,16 @@ export class TableWindow {
     const i = this.opts.cascade ?? this.game.windows.size - 1;
     const layer = this.game.windowLayer.getBoundingClientRect();
     let w = L?.w || Math.min(520, layer.width * 0.4), h = L?.h || Math.min(380, layer.height * 0.45);
-    let x = L?.x ?? Math.max(10, layer.width - w - 20 - i * 30), y = L?.y ?? 20 + i * 30;
+    let x = L?.x ?? Math.max(10, layer.width - w - 20 - i * 30), y = L?.y ?? 76 + i * 30;
     const T = this.opts.tile;
     if (T && !L) {
       // плиткой в правой части экрана
       const cols = T.n <= 2 ? 1 : 2, rows = Math.ceil(T.n / cols);
-      const areaW = layer.width * (cols === 1 ? 0.36 : 0.56), areaH = layer.height - 24;
+      const top = 76, bottom = 72;
+      const areaW = layer.width * (cols === 1 ? 0.36 : 0.56), areaH = layer.height - top - bottom;
       w = areaW / cols - 10; h = Math.min(areaH / rows - 10, w * 0.8);
       x = layer.width - areaW - 12 + (T.i % cols) * (w + 10);
-      y = 12 + Math.floor(T.i / cols) * (h + 10);
+      y = top + Math.floor(T.i / cols) * (h + 10);
     }
     this.root.style.width = w + 'px';
     this.root.style.height = h + 'px';
@@ -259,8 +261,8 @@ export class PreviewWindow {
   constructor(game) {
     this.game = game;
     this.root = el('div', { class: 'twin preview hidden' });
-    const head = el('div', { class: 'twin-head' }, el('div', { class: 'twin-title' }, '🖼 Картинка'),
-      el('div', { class: 'twin-btns' }, el('button', { class: 'mini', onclick: () => this.toggle() }, '✕')));
+    const head = el('div', { class: 'twin-head' }, el('div', { class: 'twin-title', html: iconSvg('image', 15) + '<span>Картинка</span>' }),
+      el('div', { class: 'twin-btns' }, el('button', { class: 'mini', onclick: () => this.toggle(), html: iconSvg('close', 15) })));
     this.img = el('img', { src: game.client.imageUrl, draggable: 'false' });
     const body = el('div', { class: 'twin-body preview-body' }, this.img);
     this.root.append(head, body, el('div', { class: 'twin-grip' }));
@@ -270,7 +272,7 @@ export class PreviewWindow {
     this.root.style.width = (ar >= 1 ? 360 : 360 * ar) + 'px';
     this.root.style.height = (ar >= 1 ? 360 / ar + 34 : 360 + 34) + 'px';
     this.root.style.left = '20px';
-    this.root.style.top = '20px';
+    this.root.style.top = '76px';
   }
   isOpen() { return !this.root.classList.contains('hidden'); }
   toggle() {

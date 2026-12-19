@@ -82,7 +82,8 @@ xattr -cr "/Applications/Puzzle Room.app"
 ## Сборка
 
 ```bash
-npm run dist:win     # Windows: portable .exe и .zip, папка dist/
+npm run dist:win     # Windows: портативный архив .zip (папка dist/)
+npm run dist:win-exe # Windows: один .exe (распаковывается во временную папку при каждом запуске)
 npm run dist:mac     # macOS: .dmg (собирать нужно на самом маке)
 npm run dist:linux   # Linux: .AppImage
 ```
@@ -97,6 +98,10 @@ npm run dist:linux   # Linux: .AppImage
 npm test                                  # логика прилипания, кучи, поворотов, захвата
 xvfb-run npx electron test/e2e.mjs <картинка.jpg> <папка>   # сквозной тест интерфейса (Linux)
 ```
+
+## Портативная версия
+
+В архиве для Windows рядом с `Puzzle Room.exe` лежит файл `portable.txt`. Пока он там лежит, комнаты, картинки и настройки хранятся в папке `data` рядом с программой, и всю папку можно переносить куда угодно. Если удалить `portable.txt`, данные будут храниться в обычном месте (см. ниже).
 
 ## Где хранятся комнаты
 

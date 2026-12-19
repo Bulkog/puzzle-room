@@ -83,7 +83,7 @@ await createRoom({ count: 300, flip: true, name: 'Горы' });
 await shot(win, '02-create-dialog');
 log('count:', await js(win, `document.querySelector('.count-main').textContent`));
 await js(win, `document.querySelector('.modal .btn.primary.big').click()`);
-await waitFor(win, `!!(window.__pr.game && window.__pr.game.art && document.querySelector('.topbar'))`, 40000);
+await waitFor(win, `!!(window.__pr.game && window.__pr.game.art && document.querySelector('.hud'))`, 40000);
 await waitFor(win, `new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`);
 await sleep(3000);
 log('камера:', JSON.stringify(await js(win, `({cam: __pr.game.mainView.cam, w: __pr.game.mainView.w, h: __pr.game.mainView.h, board: __pr.client.board})`)));
@@ -109,8 +109,12 @@ await sleep(400);
 
 // сборка в зоне сборки перетаскиванием
 async function dragPieceTo(pid, wx, wy) {
-  const r = await js(win, `(() => { const G=__pr.game, C=__pr.client, v=G.mainView; v.updateBounds();
-    const g=C.groupOfPiece(${pid}); const c=C.groupCenter(g); const s1=v.toScreen(c.x,c.y), s2=v.toScreen(${wx},${wy});
+  const r = await js(win, `(() => { const G=__pr.game, C=__pr.client, v=G.mainView;
+    const g=C.groupOfPiece(${pid}); const c=C.groupCenter(g);
+    // держим и кусочек, и цель в видимой части (не под панелями)
+    v.fit({ x0: Math.min(c.x, ${wx}) - 300, y0: Math.min(c.y, ${wy}) - 300, x1: Math.max(c.x, ${wx}) + 300, y1: Math.max(c.y, ${wy}) + 300 }, 0.05);
+    v.render(performance.now()); v.updateBounds();
+    const s1=v.toScreen(c.x,c.y), s2=v.toScreen(${wx},${wy});
     return {from:{x:s1.x+v.bounds.left,y:s1.y+v.bounds.top}, to:{x:s2.x+v.bounds.left,y:s2.y+v.bounds.top}}; })()`);
   await drag(win, r.from, r.to);
 }
@@ -214,7 +218,7 @@ log('события ручки:', (await js(win, 'window.__ev.slice(0,12).join("
 check(wafter > wbefore + 80, `окно мини-стола растянулось за левый край: ${Math.round(wbefore)} → ${Math.round(wafter)}`);
 
 // ---- настройки ----
-await js(win, `document.querySelector('.topbar .tb-btn[title="Внешний вид и настройки"]').click()`);
+await js(win, `document.querySelector('.hud-btn[data-tip="Внешний вид и настройки"]').click()`);
 await sleep(500);
 await shot(win, '07-settings-themes');
 await js(win, `document.querySelectorAll('.theme-card')[2].click()`);
@@ -242,10 +246,10 @@ await waitFor(guest, `!!document.querySelector('.room-grid')`);
 await js(guest, `localStorage.setItem('puzzleroom.settings.v1', JSON.stringify({nickname:'Друг', color:'#3fa3d8'}))`);
 await guest.webContents.reload();
 await waitFor(guest, `!!document.querySelector('.room-grid')`);
-await js(guest, `[...document.querySelectorAll('.lobby-head .btn')].find(b=>b.textContent.includes('Подключиться')).click()`);
+await js(guest, `[...document.querySelectorAll('.lobby-head .btn')].find(b=>b.textContent.includes('К другу')).click()`);
 await sleep(200);
 await js(guest, `(() => { const i=document.querySelector('.modal input'); i.value='127.0.0.1:47811'; i.dispatchEvent(new Event('input')); [...document.querySelectorAll('.modal .btn')].find(b=>b.textContent==='Подключиться').click(); })()`);
-await waitFor(guest, `!!(window.__pr.game && document.querySelector('.topbar'))`, 30000);
+await waitFor(guest, `!!(window.__pr.game && document.querySelector('.hud'))`, 30000);
 await sleep(800);
 check(await js(win, `__pr.client.players.length`) === 2, 'у хозяина 2 игрока в комнате');
 check(await js(guest, `__pr.client.geo.count === ${st1.n} && !__pr.client.isHost`), 'гость получил ту же комнату');
@@ -273,7 +277,7 @@ key(win, 'F1');
 await sleep(300);
 await shot(win, '13-help');
 await js(win, `document.querySelector('.modal-head .icon-btn').click()`);
-await js(win, `document.querySelector('.topbar .tb-btn[title="Статистика"]').click()`);
+await js(win, `document.querySelector('.hud-btn[data-tip="Статистика"]').click()`);
 await sleep(300);
 await shot(win, '14-stats');
 await js(win, `document.querySelector('.modal-head .icon-btn').click()`);

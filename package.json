@@ -1,15 +1,16 @@
 {
   "name": "puzzle-room",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Пазлы из своих картинок: комнаты, мини-столы, игра по локальной сети",
   "main": "src/main/main.js",
   "scripts": {
     "start": "electron .",
     "test": "node test/logic.test.js",
-    "dist:win": "electron-builder --win --x64",
+    "dist:win": "electron-builder --win zip --x64",
     "dist:mac": "electron-builder --mac",
     "dist:linux": "electron-builder --linux AppImage",
-    "test:e2e": "electron test/e2e.mjs"
+    "test:e2e": "electron test/e2e.mjs",
+    "dist:win-exe": "electron-builder --win portable --x64"
   },
   "keywords": [],
   "author": "Puzzle Room",
@@ -38,12 +39,6 @@
     "win": {
       "target": [
         {
-          "target": "portable",
-          "arch": [
-            "x64"
-          ]
-        },
-        {
           "target": "zip",
           "arch": [
             "x64"
@@ -51,7 +46,13 @@
         }
       ],
       "icon": "build/icon.png",
-      "signAndEditExecutable": false
+      "signAndEditExecutable": false,
+      "extraFiles": [
+        {
+          "from": "build/portable.txt",
+          "to": "portable.txt"
+        }
+      ]
     },
     "mac": {
       "target": [
@@ -66,9 +67,6 @@
       ],
       "category": "Game",
       "icon": "build/icon.png"
-    },
-    "portable": {
-      "artifactName": "PuzzleRoom-${version}-portable.exe"
     },
     "artifactName": "PuzzleRoom-${version}-${os}-${arch}.${ext}"
   },

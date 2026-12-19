@@ -5,6 +5,7 @@ import { getSettings, setSettings } from './settings.js';
 import { openSettings } from './settings-ui.js';
 import { CUT_STYLES } from '../../shared/geometry.js';
 import { openCreateDialog } from './create.js';
+import { iconSvg } from './icons.js';
 
 
 export class Lobby {
@@ -19,17 +20,24 @@ export class Lobby {
     const S = getSettings();
     this.profile = el('button', { class: 'profile', title: 'Настройки', onclick: () => this.openSettings() });
     this.renderProfile();
+    const hour = new Date().getHours();
+    const greet = hour < 5 ? 'Доброй ночи' : hour < 12 ? 'Доброе утро' : hour < 18 ? 'Добрый день' : 'Добрый вечер';
     const head = el('div', { class: 'lobby-head' },
-      el('div', { class: 'logo' }, el('span', { class: 'logo-icon' }, '🧩'), 'Puzzle Room'),
+      el('div', { class: 'logo' }, el('span', { class: 'logo-mark', html: iconSvg('shape', 22) }), 'Puzzle Room'),
       el('div', { class: 'tb-spacer' }),
-      el('button', { class: 'btn', onclick: () => this.openGlobalStats() }, '📊 Статистика'),
-      el('button', { class: 'btn', onclick: () => this.openJoin() }, '📡 Подключиться к другу'),
-      el('button', { class: 'btn primary', onclick: () => this.openCreate() }, '＋ Новая комната'),
+      el('button', { class: 'btn ghost', onclick: () => this.openGlobalStats(), html: iconSvg('trophy', 17) + '<span>Статистика</span>' }),
+      el('button', { class: 'btn ghost', onclick: () => this.openJoin(), html: iconSvg('wifi', 17) + '<span>К другу</span>' }),
+      el('button', { class: 'btn ghost', onclick: () => this.openSettings(), html: iconSvg('palette', 17) + '<span>Вид</span>' }),
       this.profile,
     );
+    const hero = el('div', { class: 'lobby-hero' },
+      el('div', {},
+        el('div', { class: 'hero-title' }, `${greet}, ${S.nickname}`),
+        el('div', { class: 'hero-sub' }, 'Выбери пазл или сделай новый из своей картинки')),
+      el('button', { class: 'btn primary big', onclick: () => this.openCreate(), html: iconSvg('plus', 18) + '<span>Новая комната</span>' }));
     this.grid = el('div', { class: 'room-grid' });
     const info = await window.api.info();
-    root.append(el('div', { class: 'lobby' }, head, this.grid,
+    root.append(el('div', { class: 'lobby' }, head, hero, this.grid,
       el('div', { class: 'lobby-foot' }, `v${info.version}`, ' · ',
         el('a', { href: '#', onclick: (e) => { e.preventDefault(); window.api.openDataDir(); } }, 'папка с данными'))));
     await this.refresh();
@@ -52,7 +60,7 @@ export class Lobby {
   renderProfile() {
     const S = getSettings();
     this.profile.innerHTML = '';
-    this.profile.append(el('span', { class: 'avatar', style: { background: S.color } }, S.nickname[0]?.toUpperCase()), el('span', {}, S.nickname), el('span', { class: 'gear' }, '⚙'));
+    this.profile.append(el('span', { class: 'avatar', style: { background: S.color } }, S.nickname[0]?.toUpperCase()), el('span', {}, S.nickname));
   }
 
   openSettings() {
@@ -65,13 +73,14 @@ export class Lobby {
     const g = this.grid;
     g.innerHTML = '';
     g.append(el('div', { class: 'room-card new', onclick: () => this.openCreate() },
-      el('div', { class: 'new-plus' }, '＋'), el('div', {}, 'Новая комната'), el('div', { class: 'sp-muted' }, 'или перетащи / вставь картинку (Ctrl+V)')));
+      el('div', { class: 'new-plus', html: iconSvg('plus', 34) }), el('div', { class: 'new-title' }, 'Новая комната'), el('div', { class: 'sp-muted' }, 'или перетащи / вставь картинку (Ctrl+V)')));
     for (const r of this.rooms) {
       const done = !!r.completedAt;
       g.append(el('div', { class: 'room-card' + (done ? ' done' : ''), onclick: () => this.onOpen(r.id) },
         el('div', { class: 'room-thumb', style: { backgroundImage: r.thumb ? `url(${r.thumb})` : 'none' } },
           done ? el('div', { class: 'room-badge' }, '✓ Собран') : r.inBox === r.pieces ? el('div', { class: 'room-badge new' }, 'В коробке') : null,
-          el('button', { class: 'room-menu', title: 'Действия', onclick: (e) => { e.stopPropagation(); this.roomMenu(r, e); } }, '⋯')),
+          el('button', { class: 'room-menu', 'data-tip': 'Действия', onclick: (e) => { e.stopPropagation(); this.roomMenu(r, e); } }, '⋯'),
+          el('div', { class: 'room-play', html: iconSvg('send', 22) })),
         el('div', { class: 'room-info' },
           el('div', { class: 'room-name' }, r.name),
           el('div', { class: 'room-meta' }, `${r.pieces} шт. · ${CUT_STYLES[r.chaos]?.name || ''}${r.style === 'square' ? ' · квадраты' : ''}${r.rotation ? ' · поворот' : ''}`),
@@ -82,11 +91,11 @@ export class Lobby {
 
   roomMenu(r, e) {
     contextMenu(e.clientX, e.clientY, [
-      { icon: '▶', label: 'Играть', action: () => this.onOpen(r.id) },
-      { icon: '✎', label: 'Переименовать', action: async () => { const n = await promptBox('Название', r.name); if (n?.trim()) { await window.api.renameRoom(r.id, n.trim()); this.refresh(); } } },
-      { icon: '↺', label: 'Начать заново (всё обратно в коробку)', action: async () => { if (await confirmBox(`Сбросить прогресс «${r.name}»? Все кусочки вернутся в коробку, мини-столы удалятся.`, 'Сбросить')) { await window.api.resetRoom(r.id); this.refresh(); } } },
+      { icon: 'send', label: 'Играть', action: () => this.onOpen(r.id) },
+      { icon: 'edit', label: 'Переименовать', action: async () => { const n = await promptBox('Название', r.name); if (n?.trim()) { await window.api.renameRoom(r.id, n.trim()); this.refresh(); } } },
+      { icon: 'reset', label: 'Начать заново (всё обратно в коробку)', action: async () => { if (await confirmBox(`Сбросить прогресс «${r.name}»? Все кусочки вернутся в коробку, мини-столы удалятся.`, 'Сбросить')) { await window.api.resetRoom(r.id); this.refresh(); } } },
       '-',
-      { icon: '🗑', label: 'Удалить', action: async () => { if (await confirmBox(`Удалить комнату «${r.name}» навсегда?`, 'Удалить')) { await window.api.deleteRoom(r.id); this.refresh(); } } },
+      { icon: 'trash', label: 'Удалить', action: async () => { if (await confirmBox(`Удалить комнату «${r.name}» навсегда?`, 'Удалить')) { await window.api.deleteRoom(r.id); this.refresh(); } } },
     ]);
   }
 
@@ -102,7 +111,7 @@ export class Lobby {
       ['Самый большой собранный', done.length ? Math.max(...done.map((r) => r.pieces)) + ' шт.' : '—'],
       ['Самая быстрая сборка', done.length ? (() => { const b = [...done].sort((a, c) => a.activeMs / a.pieces - c.activeMs / c.pieces)[0]; return `${b.name} — ${fmtTime(b.activeMs)} (${b.pieces} шт.)`; })() : '—'],
     ];
-    modal({ title: '📊 Общая статистика', width: 520, body: el('table', { class: 'stats' }, ...rows.map(([k, v]) => el('tr', {}, el('td', {}, k), el('td', {}, String(v))))) });
+    modal({ title: 'Общая статистика', width: 520, body: el('table', { class: 'stats' }, ...rows.map(([k, v]) => el('tr', {}, el('td', {}, k), el('td', {}, String(v))))) });
   }
 
   openJoin() {
@@ -126,7 +135,7 @@ export class Lobby {
       return false;
     };
     const m = modal({
-      title: '📡 Подключиться к другу', width: 480,
+      title: 'Подключиться к другу', width: 480,
       body: el('div', { class: 'settings' },
         el('p', {}, 'Друг открывает свою комнату и жмёт «Пригласить» → «Открыть для сети». Вставь адрес, который он тебе пришлёт.'),
         el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Адрес (IP:порт)'), addr),

@@ -7,6 +7,7 @@ import { FONT_NAMES } from './theme.js';
 import { sfx } from './sound.js';
 import { generatePuzzle } from '../../shared/geometry.js';
 import { piecePath, backFill } from './sprites.js';
+import { iconSvg } from './icons.js';
 
 const TABLE_COLORS = ['#5a4535', '#6b4a33', '#8a6a4a', '#2f5a3c', '#517151', '#8fbc8f', '#2c4a66', '#4682b4', '#7592ac', '#4d4170', '#896262', '#593e3e', '#a68836', '#222222', '#3b3f45', '#666666', '#bbbbbb', '#e8c9cf', '#d8cdb8'];
 const OUTSIDE_COLORS = ['#15110d', '#0a0d17', '#101712', '#131019', '#101113', '#000000', '#2a2520', '#cdaab1', '#cfc3b0', '#ffffff'];
@@ -16,12 +17,12 @@ const SELECT_COLORS = ['#ffd27a', '#ffffff', '#7fd3ff', '#8ff0ff', '#e6ff8a', '#
 export function openSettings(game = null, startTab = 'theme') {
   const S = getSettings();
   const tabs = [
-    ['theme', '🎨', 'Темы'],
-    ['table', '🪵', 'Стол'],
-    ['pieces', '🧩', 'Кусочки'],
-    ['controls', '🖱', 'Управление'],
-    ['sound', '🔊', 'Звук'],
-    ['ui', '👥', 'Интерфейс'],
+    ['theme', 'palette', 'Темы'],
+    ['table', 'table', 'Стол'],
+    ['pieces', 'shape', 'Кусочки'],
+    ['controls', 'mouse', 'Управление'],
+    ['sound', 'sound', 'Звук'],
+    ['ui', 'eye', 'Интерфейс'],
   ];
   const nav = el('div', { class: 'set-nav' });
   const pane = el('div', { class: 'set-pane' });
@@ -34,7 +35,7 @@ export function openSettings(game = null, startTab = 'theme') {
     pane.append(BUILD[id]());
     pane.scrollTop = 0;
   };
-  for (const [id, icon, name] of tabs) nav.append(el('button', { class: 'set-tab', 'data-tab': id, onclick: () => show(id) }, el('span', {}, icon), name));
+  for (const [id, ic, name] of tabs) nav.append(el('button', { class: 'set-tab', 'data-tab': id, onclick: () => show(id) }, el('span', { html: iconSvg(ic, 18) }), name));
   nav.append(el('div', { class: 'tb-spacer' }),
     el('button', {
       class: 'set-tab danger', onclick: async () => {
@@ -43,9 +44,9 @@ export function openSettings(game = null, startTab = 'theme') {
         setSettings({ ...DEFAULTS, ...keep });
         show(current);
       },
-    }, el('span', {}, '↺'), 'Сбросить всё'));
+    }, el('span', { html: iconSvg('reset', 18) }), 'Сбросить всё'));
   modal({
-    title: '🎨 Внешний вид и настройки', width: 900, cls: 'settings-modal', body,
+    title: 'Внешний вид и настройки', width: 900, cls: 'settings-modal', body,
     onClose: () => { if (game) game.client.send({ t: 'profile', name: getSettings().nickname, color: getSettings().color }); },
   });
   show(current);
@@ -131,7 +132,8 @@ const BUILD = {
         row('Шрифт', segmented('font', Object.entries(FONT_NAMES))),
         row('Масштаб интерфейса', slider('uiScale', 0.75, 1.5, 0.05, pct), 'Размер всех кнопок и текста'),
         row('Скругление углов', slider('radius', 0, 22, 1, (v) => v + 'px')),
-        row('Стеклянные панели', toggle('glass'), 'Полупрозрачность и размытие под панелями'),
+        row('Полупрозрачные панели', toggle('glass')),
+        row('Размытие под панелями', toggle('glassBlur'), 'Красиво, но заметно нагружает видеокарту'),
         row('Анимации интерфейса', toggle('animations')),
       ),
     );

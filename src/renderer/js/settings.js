@@ -62,6 +62,7 @@ export const DEFAULTS = {
   font: 'system',        // system | rounded | serif | mono
   radius: 12,
   glass: true,           // полупрозрачные панели
+  glassBlur: false,      // размытие под панелями (красиво, но нагружает видеокарту)
   animations: true,
   showUserList: true,
   showChat: true,
@@ -119,7 +120,7 @@ export const DEFAULTS = {
 };
 
 // Какие настройки требуют перерисовки кусочков
-export const SPRITE_KEYS = ['pieceShadow', 'pieceBevel', 'lightAngle', 'outline', 'quality', 'mipmaps'];
+export const SPRITE_KEYS = ['pieceShadow', 'pieceBevel', 'lightAngle', 'outline', 'quality', 'mipmaps', 'backColor', 'backPattern'];
 
 let cache = null;
 

@@ -1,10 +1,27 @@
 import { app, BrowserWindow, ipcMain, Menu, shell, clipboard } from 'electron';
 import path from 'node:path';
+import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { Storage } from './storage.js';
 import { RoomHost, DEFAULT_PORT } from './host.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+// Портативный режим: если рядом с программой лежит portable.txt,
+// комнаты и настройки хранятся в папке data рядом с ней (а не в AppData / Temp)
+if (app.isPackaged) {
+  const exeDir = process.env.PORTABLE_EXECUTABLE_DIR || path.dirname(process.execPath);
+  if (fs.existsSync(path.join(exeDir, 'portable.txt'))) {
+    const dataDir = path.join(exeDir, 'data');
+    try {
+      fs.mkdirSync(dataDir, { recursive: true });
+      app.setPath('userData', dataDir);
+      app.setPath('sessionData', dataDir);
+      app.setPath('temp', path.join(dataDir, 'temp'));
+      app.setPath('crashDumps', path.join(dataDir, 'crashes'));
+    } catch (e) { console.error('portable mode failed', e); }
+  }
+}
 
 let win = null;
 let storage = null;

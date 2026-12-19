@@ -28,13 +28,20 @@ export async function buildSprites(geo, image, opts, onProgress) {
   const lx = Math.sin(a), ly = -Math.cos(a);
   const bevel = opts.pieceBevel ?? 0.6, shadow = opts.pieceShadow ?? 0.55, outline = opts.outline ?? 0.35;
 
-  const atlases = [];
-  let actx = null, cx = 0, cy = 0, rowH = 0;
+  const atlases = [], backAtlases = [];
+  const wantBacks = !!opts.backs;
+  let actx = null, bctx = null, cx = 0, cy = 0, rowH = 0;
   const newAtlas = () => {
     const c = document.createElement('canvas');
     c.width = ATLAS; c.height = ATLAS;
     actx = c.getContext('2d');
     atlases.push(c);
+    if (wantBacks) {
+      const b = document.createElement('canvas');
+      b.width = ATLAS; b.height = ATLAS;
+      bctx = b.getContext('2d');
+      backAtlases.push(b);
+    }
     cx = 0; cy = 0; rowH = 0;
   };
   newAtlas();
@@ -42,21 +49,11 @@ export async function buildSprites(geo, image, opts, onProgress) {
   const lw = Math.max(0.8, size * 0.014);
   const sprites = new Array(geo.pieces.length);
   const t0 = performance.now();
-  for (let i = 0; i < geo.pieces.length; i++) {
-    const p = geo.pieces[i];
-    const ox = p.bbox.x0 - pad, oy = p.bbox.y0 - pad;
-    const w = p.bbox.x1 - p.bbox.x0 + pad * 2, h = p.bbox.y1 - p.bbox.y0 + pad * 2;
-    const sw = Math.ceil(w * scale), sh = Math.ceil(h * scale);
-    if (cx + sw > ATLAS) { cx = 0; cy += rowH + GAP; rowH = 0; }
-    if (cy + sh > ATLAS) newAtlas();
-    const sx = cx, sy = cy;
-    cx += sw + GAP; rowH = Math.max(rowH, sh);
-
-    const g = actx;
+  // рисует один кусочек (лицо или рубашку) в атлас
+  const paint = (g, p, path, sx, sy, sw, sh, ox, oy, back) => {
     g.save();
     g.beginPath(); g.rect(sx, sy, sw, sh); g.clip();
     g.setTransform(scale, 0, 0, scale, sx - ox * scale, sy - oy * scale);
-    const path = paths[i];
     if (shadow > 0) {
       g.save();
       g.shadowColor = `rgba(0,0,0,${0.55 * shadow})`;
@@ -69,7 +66,10 @@ export async function buildSprites(geo, image, opts, onProgress) {
     }
     g.save();
     g.clip(path);
-    {
+    if (back) {
+      g.fillStyle = backFill(g, opts.backColor || '#cdb48c', opts.backPattern || 'cardboard');
+      g.fillRect(p.bbox.x0 - 2, p.bbox.y0 - 2, p.bbox.x1 - p.bbox.x0 + 4, p.bbox.y1 - p.bbox.y0 + 4);
+    } else {
       const x0 = Math.max(0, Math.floor(p.bbox.x0) - 1), y0 = Math.max(0, Math.floor(p.bbox.y0) - 1);
       const x1 = Math.min(geo.width, Math.ceil(p.bbox.x1) + 1), y1 = Math.min(geo.height, Math.ceil(p.bbox.y1) + 1);
       g.drawImage(image, x0, y0, x1 - x0, y1 - y0, x0, y0, x1 - x0, y1 - y0);
@@ -84,13 +84,24 @@ export async function buildSprites(geo, image, opts, onProgress) {
       g.stroke(path);
     }
     g.restore();
-    if (outline > 0) {
+    if (outline > 0 || back) {
       g.lineWidth = lw * 0.6;
-      g.strokeStyle = `rgba(0,0,0,${0.8 * outline})`;
+      g.strokeStyle = back ? 'rgba(60,45,25,0.55)' : `rgba(0,0,0,${0.8 * outline})`;
       g.stroke(path);
     }
     g.restore();
-
+  };
+  for (let i = 0; i < geo.pieces.length; i++) {
+    const p = geo.pieces[i];
+    const ox = p.bbox.x0 - pad, oy = p.bbox.y0 - pad;
+    const w = p.bbox.x1 - p.bbox.x0 + pad * 2, h = p.bbox.y1 - p.bbox.y0 + pad * 2;
+    const sw = Math.ceil(w * scale), sh = Math.ceil(h * scale);
+    if (cx + sw > ATLAS) { cx = 0; cy += rowH + GAP; rowH = 0; }
+    if (cy + sh > ATLAS) newAtlas();
+    const sx = cx, sy = cy;
+    cx += sw + GAP; rowH = Math.max(rowH, sh);
+    paint(actx, p, paths[i], sx, sy, sw, sh, ox, oy, false);
+    if (wantBacks) paint(bctx, p, paths[i], sx, sy, sw, sh, ox, oy, true);
     sprites[i] = { atlas: atlases.length - 1, sx, sy, sw, sh, ox, oy, w, h };
     if (i % 60 === 59) {
       onProgress?.((i + 1) / geo.pieces.length * (opts.mipmaps ? 0.85 : 1));
@@ -99,9 +110,10 @@ export async function buildSprites(geo, image, opts, onProgress) {
   }
 
   // уменьшенные копии — чтобы при отдалении кусочки выглядели чисто, без ряби
-  const levels = [atlases];
-  if (opts.mipmaps !== false) {
-    let prev = atlases;
+  const mips = async (base) => {
+    const levels = [base];
+    if (opts.mipmaps === false) return levels;
+    let prev = base;
     for (let L = 1; L <= 3; L++) {
       const next = prev.map((src) => {
         const c = document.createElement('canvas');
@@ -114,13 +126,16 @@ export async function buildSprites(geo, image, opts, onProgress) {
       });
       levels.push(next);
       prev = next;
-      onProgress?.(0.85 + L * 0.05);
       await new Promise((r) => setTimeout(r, 0));
     }
-  }
+    return levels;
+  };
+  const levels = await mips(atlases);
+  onProgress?.(0.95);
+  const backLevels = wantBacks ? await mips(backAtlases) : null;
   onProgress?.(1);
   console.log(`sprites: ${geo.pieces.length} pcs, ${atlases.length} atlas, scale ${scale.toFixed(2)}, ${(performance.now() - t0) | 0} ms`);
-  return { paths, sprites, scale, levels, atlases, lw };
+  return { paths, sprites, scale, levels, backLevels, atlases, lw };
 }
 
 // Рубашка кусочка

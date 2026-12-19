@@ -178,6 +178,16 @@ export class Client extends Emitter {
 
   // Прямоугольник группы в координатах картинки (ядро / полный с ключами)
   groupImageBox(g, full = true) {
+    // кэш: объект группы заменяется при каждом обновлении с сервера, а склейка меняет число кусочков
+    let c = this._boxCache?.get(g);
+    if (!c || c.n !== g.pieces.length) {
+      c = { n: g.pieces.length, full: this._calcBox(g, true), core: this._calcBox(g, false) };
+      if (!this._boxCache) this._boxCache = new WeakMap();
+      this._boxCache.set(g, c);
+    }
+    return full ? c.full : c.core;
+  }
+  _calcBox(g, full) {
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const p of g.pieces) {
       const b = full ? this.geo.pieces[p].bbox : this.geo.pieces[p].core;

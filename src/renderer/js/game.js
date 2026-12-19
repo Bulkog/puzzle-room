@@ -11,6 +11,7 @@ import { SidePanel, TableWindow, PreviewWindow } from './panels.js';
 import { ChatBox, openInvite, openStats, openRoomSettings, openHelp, showComplete, openTableEditor, openSettings } from './dialogs.js';
 import { planSort, planSpread, planGrid, relaxApart } from './sorting.js';
 import { BoxOverlay } from './box.js';
+import { iconSvg } from './icons.js';
 
 const DRAG_SEND_MS = 45;
 const CURSOR_SEND_MS = 60;
@@ -67,19 +68,22 @@ export class Game {
 
   makeSprites(onProgress) {
     const S = getSettings();
-    return buildSprites(this.client.geo, this.client.image, {
+    const C = this.client;
+    const backs = !!C.state.options.flip || Object.values(C.state.groups).some((g) => g.flipped);
+    return buildSprites(C.geo, C.image, {
       pieceShadow: S.pieceShadow, pieceBevel: S.pieceBevel, lightAngle: S.lightAngle, outline: S.outline, quality: S.quality, mipmaps: S.mipmaps,
+      backs, backColor: S.backColor, backPattern: S.backPattern,
     }, onProgress);
   }
 
   onSettingsChanged(patch) {
-    this.dirty();
+    this.sceneChanged();
     if (Object.keys(patch).some((k) => SPRITE_KEYS.includes(k))) {
       clearTimeout(this.spriteTimer);
       this.spriteTimer = setTimeout(async () => {
         const v = ++this.spriteVersion;
         const art = await this.makeSprites();
-        if (v === this.spriteVersion) { this.art = art; this.box?.redrawBag(); this.dirty(); }
+        if (v === this.spriteVersion) { this.art = art; this.box?.redrawBag(); this.sceneChanged(); }
       }, 450);
     }
     if ('showUserList' in patch || 'showChat' in patch) this.updatePlayers();
@@ -102,13 +106,13 @@ export class Game {
   // ======================= DOM =======================
   buildDom() {
     const C = this.client;
-    this.topbar = el('div', { class: 'topbar' });
     this.workspace = el('div', { class: 'workspace' });
     this.mainHost = el('div', { class: 'main-view' });
     this.windowLayer = el('div', { class: 'window-layer' });
     this.box = new BoxOverlay(this);
-    this.workspace.append(this.mainHost, this.box.root, this.windowLayer);
-    this.root.append(this.topbar, this.workspace);
+    this.topbar = el('div', { class: 'hud' });
+    this.workspace.append(this.mainHost, this.box.root, this.windowLayer, this.topbar);
+    this.root.append(this.workspace);
 
     this.mainView = this.addView(new View(this, this.mainHost, MAIN_TABLE, { main: true }));
     this.mainView.fitBoard();
@@ -122,37 +126,68 @@ export class Game {
     this.hint = el('div', { class: 'hold-hint hidden' });
     this.workspace.append(this.hint);
 
-    const btn = (label, title, onclick, cls = '') => el('button', { class: 'tb-btn ' + cls, title, onclick }, label);
+    const b = (ic, tip, onclick, cls = '') => el('button', { class: 'hud-btn ' + cls, 'data-tip': tip, onclick, html: iconSvg(ic, 19) });
     this.crumbs = el('div', { class: 'crumbs' });
-    this.progressEl = el('div', { class: 'tb-progress' });
-    this.timeEl = el('div', { class: 'tb-time', title: 'Время сборки' });
-    this.playersEl = el('div', { class: 'tb-players' });
-    this.btnEdges = btn('▦ Края', 'Подсветить только краевые кусочки (B)', () => this.toggleEdges());
-    this.btnGhost = btn('🌓 Подложка', 'Полупрозрачная картинка под самой большой собранной частью (O)', () => this.toggleGhost());
-    this.btnPreview = btn('🖼 Картинка', 'Картинка-образец (R)', () => this.togglePreview());
+    this.progressEl = el('div', { class: 'hud-progress' });
+    this.timeEl = el('div', { class: 'hud-time' });
+    this.playersEl = el('div', { class: 'hud-players' });
+    this.btnEdges = b('edges', 'Только края (B)', () => this.toggleEdges());
+    this.btnGhost = b('ghost', 'Подложка под собранной частью (O)', () => this.toggleGhost());
+    this.btnPreview = b('image', 'Картинка-образец (R)', () => this.togglePreview());
+    this.btnPanel = b('menu', 'Столы (Tab)', () => this.panel.toggle());
+
     this.topbar.append(
-      btn('☰', 'Панель столов (Tab)', () => this.panel.toggle(), 'tb-icon'),
-      el('div', { class: 'tb-room' },
-        el('div', { class: 'tb-room-name', title: 'Переименовать', onclick: () => this.renameRoom() }, C.state.name),
-        this.crumbs),
-      el('div', { class: 'tb-spacer' }),
-      this.progressEl, this.timeEl,
-      el('div', { class: 'tb-sep' }),
-      this.btnPreview, this.btnEdges, this.btnGhost,
-      btn('⇅ Раскладка', 'Сортировка и раскладка', (e) => this.sortMenu(e.currentTarget)),
-      el('div', { class: 'tb-sep' }),
-      this.playersEl,
-      btn(C.isHost ? '📡 Пригласить' : '📡 Сеть', 'Игра по сети', () => openInvite(this)),
-      btn('📊', 'Статистика', () => openStats(this), 'tb-icon'),
-      btn('🎨', 'Внешний вид и настройки', () => openSettings(this), 'tb-icon'),
-      btn('⚙', 'Правила комнаты', () => openRoomSettings(this), 'tb-icon'),
-      btn('?', 'Управление (F1)', () => openHelp(), 'tb-icon'),
-      btn('⛶', 'Полный экран (F11)', () => window.api.toggleFullscreen(), 'tb-icon'),
-      btn('⟵ Выйти', 'В список комнат', () => this.exit(), 'tb-exit'),
+      el('div', { class: 'hud-pill hud-left' },
+        this.btnPanel,
+        el('div', { class: 'hud-room' },
+          el('div', { class: 'tb-room-name', 'data-tip': 'Переименовать', onclick: () => this.renameRoom() }, C.state.name),
+          this.crumbs)),
+      el('div', { class: 'hud-pill hud-center' }, this.progressEl, this.timeEl),
+      el('div', { class: 'hud-pill hud-right' },
+        this.btnPreview, this.btnEdges, this.btnGhost,
+        b('layout', 'Раскладка и сортировка', (e) => this.sortMenu(e.currentTarget)),
+        el('span', { class: 'hud-sep' }),
+        this.playersEl,
+        b('wifi', C.isHost ? 'Пригласить друга' : 'Сеть', () => openInvite(this)),
+        b('chart', 'Статистика', () => openStats(this)),
+        b('palette', 'Внешний вид и настройки', () => openSettings(this)),
+        b('sliders', 'Правила комнаты', () => openRoomSettings(this)),
+        b('help', 'Управление (F1)', () => openHelp()),
+        el('span', { class: 'hud-sep' }),
+        b('expand', 'Полный экран (F11)', () => window.api.toggleFullscreen()),
+        b('exit', 'Выйти в список комнат', () => this.exit(), 'exit')),
     );
+
+    // зум внизу слева
+    this.zoomEl = el('span', { class: 'zoom-val', 'data-tip': 'Весь стол (Home)', onclick: () => this.mainView.fitBoard() }, '100%');
+    const zb = (ic, tip, fn) => el('button', { class: 'hud-btn small', 'data-tip': tip, onclick: fn, html: iconSvg(ic, 17) });
+    this.workspace.append(el('div', { class: 'hud-pill hud-zoom' },
+      zb('minus', 'Отдалить (−)', () => this.zoomBy(0.8)),
+      this.zoomEl,
+      zb('plus', 'Приблизить (+)', () => this.zoomBy(1.25)),
+      el('span', { class: 'hud-sep' }),
+      zb('home', 'Весь стол (Home)', () => this.mainView.fitBoard()),
+      zb('focus', 'Все кусочки (End)', () => this.mainView.fitAll()),
+      zb('undo', 'Отменить (Ctrl+Z)', () => this.undo())));
+
     this.updateCrumbs();
     this.updatePlayers();
     this.btnEdges.classList.toggle('on', this.edgesOnly);
+  }
+
+  zoomBy(f) {
+    const v = this.mainView;
+    v.updateBounds();
+    v.zoomAt(v.bounds.left + v.w / 2, v.bounds.top + v.h / 2, f);
+  }
+
+  updateZoomLabel() {
+    const v = this.mainView;
+    if (!v || !this.zoomEl) return;
+    const B = this.client.board;
+    const fit = Math.min(v.w / (B.x1 - B.x0), v.h / (B.y1 - B.y0)) * 0.96;
+    const t = Math.round((v.cam.zoom / fit) * 100) + '%';
+    if (this.zoomEl.textContent !== t) this.zoomEl.textContent = t;
   }
 
   applyRestrictions() {
@@ -190,6 +225,7 @@ export class Game {
         });
       }
       sfx.pour(m.upd.length);
+      this.sceneChanged();
     });
     on('grabbed', (m) => {
       if (m.denied?.length && this.drag) {
@@ -197,7 +233,7 @@ export class Game {
         this.drag.ids = new Set(this.drag.items.map((i) => i.gid));
         if (!this.drag.items.length) this.endDrag(false);
         toast('Этот кусочек сейчас держит другой игрок', 'warn', 1800);
-        this.dirty();
+        this.sceneChanged();
       }
     });
     on('snap', () => sfx.snap());
@@ -211,7 +247,10 @@ export class Game {
       this.updateCrumbs();
       for (const w of this.windows.values()) w.updateHeader();
     });
-    on('options', () => { this.dirty(); this.applyRestrictions(); this.updateBox(); });
+    on('options', async () => {
+      this.sceneChanged(); this.applyRestrictions(); this.updateBox();
+      if (this.client.state.options.flip && !this.art.backLevels) { this.art = await this.makeSprites(); this.sceneChanged(); }
+    });
     on('players', () => this.updatePlayers());
     on('stats', () => this.updateTopbar());
     on('roomName', () => { this.topbar.querySelector('.tb-room-name').textContent = C.state.name; });
@@ -227,7 +266,7 @@ export class Game {
   groupsChanged() {
     this.sortedCache.clear();
     this.panel?.scheduleRender();
-    this.dirty();
+    this.sceneChanged();
   }
 
   sortedGroups(table) {
@@ -246,7 +285,10 @@ export class Game {
   }
 
   // ======================= цикл отрисовки =======================
+  // dirty — перерисовать только верхний слой (курсор, выделение, перенос)
+  // sceneChanged — изменилось само расположение кусочков, нужно перерисовать и нижний слой
   dirty() { this.isDirty = true; }
+  sceneChanged() { this.sceneVersion = (this.sceneVersion || 0) + 1; this.isDirty = true; }
 
   loop(now) {
     this.raf = requestAnimationFrame(this.loop);
@@ -254,8 +296,9 @@ export class Game {
     const animating = this.anims.size > 0 || this.client.remoteDrags.size > 0 || (S.selectPulse && this.selection.size > 0);
     if (!this.isDirty && !animating) return;
     this.isDirty = false;
-    for (const [gid, a] of this.anims) if (now > a.t0 + a.dur) this.anims.delete(gid);
+    for (const [gid, a] of this.anims) if (now > a.t0 + a.dur) { this.anims.delete(gid); this.sceneVersion++; }
     for (const v of this.views) v.render(now);
+    this.updateZoomLabel();
   }
 
   poseOf(g, now = performance.now()) {
@@ -407,7 +450,7 @@ export class Game {
     C.request({ t: 'grab', gids: items.map((i) => i.gid) }, 'grabbed');
     v.canvas.style.cursor = 'grabbing';
     sfx.pick();
-    this.dirty();
+    this.sceneChanged();
   }
 
   onMove(e) {
@@ -505,7 +548,7 @@ export class Game {
     else if (D.overPanel) this.sendToTable(gids, D.overPanel, D.items);
     else C.send({ t: 'release', gids });
     sfx.drop();
-    this.dirty();
+    this.sceneChanged();
   }
 
   // отменить перенос: кусочки остаются, где были
@@ -516,7 +559,7 @@ export class Game {
     this.hideHint();
     this.panel.highlightDrop(null);
     if (release) this.client.send({ t: 'release', gids: D.items.map((i) => i.gid) });
-    this.dirty();
+    this.sceneChanged();
   }
 
   commitDrag(D, view) {
@@ -632,7 +675,7 @@ export class Game {
     this.pushUndo({ kind: 'flip', gids: singles });
     C.send({ t: 'flip', gids: singles });
     sfx.flip();
-    this.dirty();
+    this.sceneChanged();
   }
 
   toggleLock(ids) {
@@ -667,6 +710,7 @@ export class Game {
         if (!gids.length) continue;
         for (const id of gids) C.group(id).flipped = !C.group(id).flipped;
         C.send({ t: 'flip', gids });
+        this.sceneChanged();
       } else if (u.kind === 'lock') {
         const gids = u.gids.filter((id) => C.group(id));
         if (!gids.length) continue;
@@ -838,16 +882,16 @@ export class Game {
   sortItems() {
     const t = this.targets();
     return [
-      { icon: '▦', label: 'Разложить ровно все отдельные кусочки', action: () => this.spreadAllLoose() },
-      { icon: '⇲', label: 'Разложить выделенные ровно', key: 'Пробел', action: () => this.spread(t), disabled: !t.length },
-      { icon: '⤧', label: 'Раздвинуть выделенные', key: 'Alt+Пробел', action: () => this.spreadApart(t), disabled: t.length < 2 },
-      { icon: '◎', label: 'Собрать выделенные в кучку', key: 'Shift+Пробел', action: () => this.gather(t), disabled: !t.length },
+      { icon: 'grid', label: 'Разложить ровно все отдельные кусочки', action: () => this.spreadAllLoose() },
+      { icon: 'layout', label: 'Разложить выделенные ровно', key: 'Пробел', action: () => this.spread(t), disabled: !t.length },
+      { icon: 'spread', label: 'Раздвинуть выделенные', key: 'Alt+Пробел', action: () => this.spreadApart(t), disabled: t.length < 2 },
+      { icon: 'gather', label: 'Собрать выделенные в кучку', key: 'Shift+Пробел', action: () => this.gather(t), disabled: !t.length },
       '-',
-      { icon: '▭', label: 'Авто: края и середина', action: () => this.autoSort('edges') },
-      { icon: '🎨', label: 'Авто: по цвету', sub: [3, 4, 5, 6, 8].map((k) => ({ label: `${k} групп`, action: () => this.autoSort('color', k) })) },
-      { icon: '✣', label: 'Авто: по форме (кол-во ушек)', action: () => this.autoSort('shape') },
+      { icon: 'frame', label: 'Авто: края и середина', action: () => this.autoSort('edges') },
+      { icon: 'color', label: 'Авто: по цвету', sub: [3, 4, 5, 6, 8].map((k) => ({ label: `${k} групп`, action: () => this.autoSort('color', k) })) },
+      { icon: 'shape', label: 'Авто: по форме (кол-во ушек)', action: () => this.autoSort('shape') },
       '-',
-      { icon: '⟲', label: 'Перевернуть все лицом вверх', action: () => this.client.send({ t: 'options', patch: { flipAllUp: true } }), disabled: !Object.values(this.client.state.groups).some((g) => g.flipped) },
+      { icon: 'flip', label: 'Перевернуть все лицом вверх', action: () => this.client.send({ t: 'options', patch: { flipAllUp: true } }), disabled: !Object.values(this.client.state.groups).some((g) => g.flipped) },
     ];
   }
 
@@ -865,30 +909,30 @@ export class Game {
       const ids = this.targets();
       const n = ids.length;
       contextMenu(e.clientX, e.clientY, [
-        this.opt.rotation ? { icon: '↻', label: 'Повернуть по часовой', key: '→', action: () => this.rotate(ids, 1), disabled: hit.g.locked } : null,
-        this.opt.rotation ? { icon: '↺', label: 'Повернуть против', key: '←', action: () => this.rotate(ids, -1), disabled: hit.g.locked } : null,
-        (this.opt.flip || hit.g.flipped) ? { icon: '⇋', label: hit.g.flipped ? 'Перевернуть лицом вверх' : 'Перевернуть', key: 'F', action: () => this.flip(ids.length ? ids : [hit.g.id]), disabled: hit.g.pieces.length > 1 || hit.g.locked } : null,
-        !this.opt.noLock ? { icon: hit.g.locked ? '🔓' : '🔒', label: hit.g.locked ? 'Открепить' : 'Закрепить на месте', key: 'Ctrl+клик', action: () => this.toggleLock(hit.g.locked ? [hit.g.id] : ids) } : null,
+        this.opt.rotation ? { icon: 'rotcw', label: 'Повернуть по часовой', key: '→', action: () => this.rotate(ids, 1), disabled: hit.g.locked } : null,
+        this.opt.rotation ? { icon: 'rotccw', label: 'Повернуть против', key: '←', action: () => this.rotate(ids, -1), disabled: hit.g.locked } : null,
+        (this.opt.flip || hit.g.flipped) ? { icon: 'flip', label: hit.g.flipped ? 'Перевернуть лицом вверх' : 'Перевернуть', key: 'F', action: () => this.flip(ids.length ? ids : [hit.g.id]), disabled: hit.g.pieces.length > 1 || hit.g.locked } : null,
+        !this.opt.noLock ? { icon: hit.g.locked ? 'unlock' : 'lock', label: hit.g.locked ? 'Открепить' : 'Закрепить на месте', key: 'Ctrl+клик', action: () => this.toggleLock(hit.g.locked ? [hit.g.id] : ids) } : null,
         '-',
-        { icon: '➜', label: `Отправить на стол (${n})`, sub: tablesSub.length ? tablesSub : [{ label: 'Нет других столов', disabled: true }], disabled: !n },
-        { icon: '＋', label: 'Новый мини-стол из выделенного', key: 'N', action: () => this.newTableFromSelection(), disabled: !n },
+        { icon: 'send', label: `Отправить на стол (${n})`, sub: tablesSub.length ? tablesSub : [{ label: 'Нет других столов', disabled: true }], disabled: !n },
+        { icon: 'add', label: 'Новый мини-стол из выделенного', key: 'N', action: () => this.newTableFromSelection(), disabled: !n },
         '-',
-        { icon: '⇲', label: 'Разложить ровно', key: 'Пробел', action: () => this.spread(ids), disabled: n < 2 },
-        { icon: '⤧', label: 'Раздвинуть', key: 'Alt+Пробел', action: () => this.spreadApart(ids), disabled: n < 2 },
-        { icon: '◎', label: 'Собрать в кучку', key: 'Shift+Пробел', action: () => this.gather(ids), disabled: n < 2 },
+        { icon: 'layout', label: 'Разложить ровно', key: 'Пробел', action: () => this.spread(ids), disabled: n < 2 },
+        { icon: 'spread', label: 'Раздвинуть', key: 'Alt+Пробел', action: () => this.spreadApart(ids), disabled: n < 2 },
+        { icon: 'gather', label: 'Собрать в кучку', key: 'Shift+Пробел', action: () => this.gather(ids), disabled: n < 2 },
       ]);
     } else {
       const box = C.boxCount();
       const handful = getSettings().handful;
       contextMenu(e.clientX, e.clientY, [
-        box ? { icon: '📦', label: `Высыпать горсть сюда (${Math.min(handful, box)})`, action: () => C.send({ t: 'pour', count: handful, table: v.table, x: w.x, y: w.y }) } : null,
-        box ? { icon: '📦', label: `Высыпать всё сюда (${box})`, action: () => C.send({ t: 'pour', count: box, table: v.table, x: w.x, y: w.y }) } : null,
+        box ? { icon: 'box', label: `Высыпать горсть сюда (${Math.min(handful, box)})`, action: () => C.send({ t: 'pour', count: handful, table: v.table, x: w.x, y: w.y }) } : null,
+        box ? { icon: 'box', label: `Высыпать всё сюда (${box})`, action: () => C.send({ t: 'pour', count: box, table: v.table, x: w.x, y: w.y }) } : null,
         box ? '-' : null,
-        !this.opt.noMultiSelect ? { icon: '⬚', label: 'Выделить всё на столе', key: 'Ctrl+A', action: () => this.selectAll(v) } : null,
-        { icon: '＋', label: 'Новый мини-стол', key: 'N', action: () => this.newTableFromSelection(v.table) },
-        { icon: '⌂', label: 'Весь стол', key: 'Home', action: () => v.fitBoard() },
-        { icon: '⤢', label: 'Показать все кусочки', key: 'End', action: () => v.fitAll() },
-        { icon: '↶', label: 'Отменить', key: 'Ctrl+Z', action: () => this.undo(), disabled: !this.undoStack.length },
+        !this.opt.noMultiSelect ? { icon: 'select', label: 'Выделить всё на столе', key: 'Ctrl+A', action: () => this.selectAll(v) } : null,
+        { icon: 'add', label: 'Новый мини-стол', key: 'N', action: () => this.newTableFromSelection(v.table) },
+        { icon: 'home', label: 'Весь стол', key: 'Home', action: () => v.fitBoard() },
+        { icon: 'focus', label: 'Показать все кусочки', key: 'End', action: () => v.fitAll() },
+        { icon: 'undo', label: 'Отменить', key: 'Ctrl+Z', action: () => this.undo(), disabled: !this.undoStack.length },
         '-',
         ...this.sortItems(),
       ]);
@@ -968,14 +1012,14 @@ export class Game {
     this.edgesOnly = !this.edgesOnly;
     setSettings({ edgeHighlight: this.edgesOnly });
     this.btnEdges.classList.toggle('on', this.edgesOnly);
-    this.dirty();
+    this.sceneChanged();
   }
 
   toggleGhost() {
     this.ghost = !this.ghost;
     this.btnGhost.classList.toggle('on', this.ghost);
     if (this.ghost && !this.largestGroup(this.mainView.table)) toast('Подложка появится, когда соберёшь хотя бы 2 кусочка вместе', 'info', 2500);
-    this.dirty();
+    this.sceneChanged();
   }
 
   // ======================= столы и окна =======================
@@ -1028,9 +1072,9 @@ export class Game {
   updatePlayers() {
     const C = this.client, S = getSettings();
     this.playersEl.innerHTML = '';
-    this.playersEl.style.display = S.showUserList ? '' : 'none';
+    this.playersEl.style.display = S.showUserList && C.players.length > 1 ? '' : 'none';
     for (const p of C.players) {
-      this.playersEl.append(el('div', { class: 'avatar', style: { background: p.color }, title: p.name + (p.host ? ' (хозяин)' : '') + (p.id === C.you ? ' — это ты' : '') }, p.name.slice(0, 1).toUpperCase()));
+      this.playersEl.append(el('div', { class: 'avatar', style: { background: p.color }, 'data-tip': p.name + (p.host ? ' · хозяин' : '') + (p.id === C.you ? ' · ты' : '') }, p.name.slice(0, 1).toUpperCase()));
     }
     this.chat.root.classList.toggle('solo', C.players.length < 2 || !S.showChat);
   }
@@ -1045,10 +1089,11 @@ export class Game {
     this.progressEl.innerHTML = '';
     this.progressEl.append(
       el('div', { class: 'pbar' }, el('div', { class: 'pbar-fill', style: { width: (p * 100).toFixed(1) + '%' } })),
-      el('span', {}, `${(p * 100).toFixed(1)}%  ·  ${C.geo.count} шт.`),
+      el('span', { class: 'hud-pct' }, `${Math.floor(p * 100)}%`),
+      el('span', { class: 'hud-count' }, `${C.geo.count} шт.`),
     );
-    this.progressEl.title = `Соединений: ${placed} из ${C.geo.count - 1}`;
-    this.timeEl.textContent = '⏱ ' + fmtTime(C.state.stats.activeMs || 0);
+    this.progressEl.dataset.tip = `Соединено ${placed} из ${C.geo.count - 1}`;
+    this.timeEl.innerHTML = iconSvg('clock', 15) + '<span>' + fmtTime(C.state.stats.activeMs || 0) + '</span>';
   }
 
   updateBox() {

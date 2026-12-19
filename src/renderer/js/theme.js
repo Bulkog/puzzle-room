@@ -50,7 +50,7 @@ export function applyTheme() {
   r.setProperty('--radius-s', Math.max(4, S.radius * 0.66) + 'px');
   r.setProperty('--font', FONTS[S.font] || FONTS.system);
   r.setProperty('--glass', S.glass ? '0.86' : '1');
-  r.setProperty('--blur', S.glass ? '14px' : '0px');
+  r.setProperty('--blur', S.glass && S.glassBlur ? '12px' : '0px');
   document.documentElement.classList.toggle('light', luminance(ui.bg) > 0.5);
   document.documentElement.classList.toggle('no-anim', !S.animations);
   document.documentElement.classList.toggle('hide-toasts', !S.showToasts);

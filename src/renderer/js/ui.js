@@ -1,4 +1,5 @@
 // Небольшие помощники для интерфейса
+import { iconSvg, ICON_NAMES } from './icons.js';
 
 export function el(tag, attrs = {}, ...children) {
   const e = document.createElement(tag);
@@ -32,13 +33,21 @@ export function toast(text, kind = 'info', ms = 3200) {
 export function modal({ title, body, buttons = [], width = 520, onClose, cls = '' }) {
   const back = el('div', { class: 'modal-back' });
   const box = el('div', { class: 'modal ' + cls, style: { width: width + 'px' } });
-  const close = (v) => { back.remove(); document.removeEventListener('keydown', onKey, true); onClose?.(v); };
+  let closed = false;
+  const close = (v) => {
+    if (closed) return;
+    closed = true;
+    document.removeEventListener('keydown', onKey, true);
+    back.classList.add('closing');
+    setTimeout(() => back.remove(), 170);
+    onClose?.(v);
+  };
   const onKey = (e) => {
     if (e.key === 'Escape') { e.stopPropagation(); close(null); }
   };
   document.addEventListener('keydown', onKey, true);
   const head = el('div', { class: 'modal-head' }, el('div', { class: 'modal-title' }, title || ''),
-    el('button', { class: 'icon-btn', title: 'Закрыть (Esc)', onclick: () => close(null) }, '✕'));
+    el('button', { class: 'icon-btn', 'data-tip': 'Закрыть (Esc)', onclick: () => close(null), html: iconSvg('close', 18) }));
   const content = el('div', { class: 'modal-body' });
   if (body) content.append(body);
   const foot = el('div', { class: 'modal-foot' });
@@ -87,9 +96,9 @@ export function contextMenu(x, y, items) {
       if (!it) continue;
       if (it === '-') { into.append(el('div', { class: 'ctx-sep' })); continue; }
       const row = el('div', { class: 'ctx-item' + (it.disabled ? ' disabled' : '') + (it.sub ? ' has-sub' : '') },
-        el('span', { class: 'ctx-icon' }, it.icon || ''),
+        ICON_NAMES.includes(it.icon) ? el('span', { class: 'ctx-icon', html: iconSvg(it.icon, 16) }) : el('span', { class: 'ctx-icon' }, it.icon || ''),
         el('span', { class: 'ctx-label' }, it.label),
-        el('span', { class: 'ctx-key' }, it.key || (it.sub ? '›' : '')));
+        it.sub ? el('span', { class: 'ctx-key', html: iconSvg('chevron', 14) }) : el('span', { class: 'ctx-key' }, it.key || ''));
       if (it.sub) {
         const sub = el('div', { class: 'ctx-menu sub' });
         build(it.sub, sub);
@@ -144,3 +153,25 @@ export const MARKERS = {
   leaf: '❦',
   water: '≈',
 };
+
+// Мягкие всплывающие подсказки для элементов с data-tip
+let tipEl = null, tipTimer = null, tipTarget = null;
+function hideTip() { clearTimeout(tipTimer); tipTarget = null; tipEl?.classList.remove('show'); }
+document.addEventListener('pointerover', (e) => {
+  const t = e.target.closest?.('[data-tip]');
+  if (!t || t === tipTarget) { if (!t) hideTip(); return; }
+  hideTip();
+  tipTarget = t;
+  tipTimer = setTimeout(() => {
+    if (!tipEl) { tipEl = el('div', { class: 'tip' }); document.body.append(tipEl); }
+    tipEl.textContent = t.dataset.tip;
+    const r = t.getBoundingClientRect();
+    tipEl.classList.add('show');
+    const tr = tipEl.getBoundingClientRect();
+    let x = r.left + r.width / 2 - tr.width / 2, y = r.bottom + 8;
+    if (y + tr.height > innerHeight - 6) y = r.top - tr.height - 8;
+    x = Math.max(6, Math.min(innerWidth - tr.width - 6, x));
+    tipEl.style.left = x + 'px'; tipEl.style.top = y + 'px';
+  }, 380);
+});
+document.addEventListener('pointerdown', hideTip, true);
