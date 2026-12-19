@@ -72,14 +72,14 @@ export class BoxOverlay {
   fillActions(actions) {
     const G = this.game, C = G.client;
     const h = getSettings().handful;
-    actions.append(
+    actions.append(...[
       el('button', { class: 'btn primary big', onclick: () => G.pour(C.boxCount()) }, 'Высыпать пакет на стол'),
       el('button', { class: 'btn big', onclick: () => G.pour(h) }, `Горсть (${Math.min(h, C.boxCount())})`),
-      el('button', {
+      C.state.options.noSpreadAll ? null : el('button', {
         class: 'btn big', title: 'Высыпать и сразу аккуратно разложить вокруг зоны сборки',
         onclick: () => { G.pour(C.boxCount()); setTimeout(() => G.spreadAllLoose(G.mainView), 1300); },
       }, 'Высыпать и разложить'),
-    );
+    ].filter(Boolean));
   }
 
   // точка на столе, откуда «летят» кусочки при высыпании

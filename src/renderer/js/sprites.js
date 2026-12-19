@@ -27,6 +27,8 @@ export async function buildSprites(geo, image, opts, onProgress) {
   const a = ((opts.lightAngle ?? 315) * Math.PI) / 180;
   const lx = Math.sin(a), ly = -Math.cos(a);
   const bevel = opts.pieceBevel ?? 0.6, shadow = opts.pieceShadow ?? 0.55, outline = opts.outline ?? 0.35;
+  // «честный свет»: объём без направления — при повороте кусочка по блику не понять, как он повёрнут
+  const fair = !!opts.fairLight;
 
   const atlases = [], backAtlases = [];
   const wantBacks = !!opts.backs;
@@ -58,15 +60,24 @@ export async function buildSprites(geo, image, opts, onProgress) {
       g.save();
       g.shadowColor = `rgba(0,0,0,${0.55 * shadow})`;
       g.shadowBlur = Math.max(1.5, size * 0.04) * scale;
-      g.shadowOffsetX = -lx * size * 0.022 * scale;
-      g.shadowOffsetY = -ly * size * 0.022 * scale;
+      g.shadowOffsetX = fair ? 0 : -lx * size * 0.022 * scale;
+      g.shadowOffsetY = fair ? 0 : -ly * size * 0.022 * scale;
       g.fillStyle = '#000';
       g.fill(path);
       g.restore();
     }
     g.save();
     g.clip(path);
-    if (back) {
+    if (back && opts.backImage) {
+      // двусторонний пазл: на обороте вторая картинка, зеркально (как у настоящего кусочка)
+      const W = geo.width;
+      const x0 = Math.max(0, Math.floor(p.bbox.x0) - 1), y0 = Math.max(0, Math.floor(p.bbox.y0) - 1);
+      const x1 = Math.min(W, Math.ceil(p.bbox.x1) + 1), y1 = Math.min(geo.height, Math.ceil(p.bbox.y1) + 1);
+      g.save();
+      g.translate(W, 0); g.scale(-1, 1);
+      g.drawImage(opts.backImage, W - x1, y0, x1 - x0, y1 - y0, W - x1, y0, x1 - x0, y1 - y0);
+      g.restore();
+    } else if (back) {
       g.fillStyle = backFill(g, opts.backColor || '#cdb48c', opts.backPattern || 'cardboard');
       g.fillRect(p.bbox.x0 - 2, p.bbox.y0 - 2, p.bbox.x1 - p.bbox.x0 + 4, p.bbox.y1 - p.bbox.y0 + 4);
     } else {
@@ -74,7 +85,14 @@ export async function buildSprites(geo, image, opts, onProgress) {
       const x1 = Math.min(geo.width, Math.ceil(p.bbox.x1) + 1), y1 = Math.min(geo.height, Math.ceil(p.bbox.y1) + 1);
       g.drawImage(image, x0, y0, x1 - x0, y1 - y0, x0, y0, x1 - x0, y1 - y0);
     }
-    if (bevel > 0) {
+    if (bevel > 0 && fair) {
+      g.lineWidth = lw * 3.2;
+      g.strokeStyle = `rgba(0,0,0,${0.38 * bevel})`;
+      g.stroke(path);
+      g.lineWidth = lw * 1.3;
+      g.strokeStyle = `rgba(255,255,255,${0.3 * bevel})`;
+      g.stroke(path);
+    } else if (bevel > 0) {
       g.lineWidth = lw * 2.4;
       g.translate(-lx * lw, -ly * lw);
       g.strokeStyle = `rgba(255,255,255,${0.5 * bevel})`;
@@ -86,7 +104,7 @@ export async function buildSprites(geo, image, opts, onProgress) {
     g.restore();
     if (outline > 0 || back) {
       g.lineWidth = lw * 0.6;
-      g.strokeStyle = back ? 'rgba(60,45,25,0.55)' : `rgba(0,0,0,${0.8 * outline})`;
+      g.strokeStyle = back && !opts.backImage ? 'rgba(60,45,25,0.55)' : `rgba(0,0,0,${0.8 * outline})`;
       g.stroke(path);
     }
     g.restore();

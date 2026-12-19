@@ -54,7 +54,7 @@ export class View {
 
   resize() {
     const r = this.host.getBoundingClientRect();
-    this.dpr = window.devicePixelRatio || 1;
+    this.dpr = (window.devicePixelRatio || 1) * (getSettings().renderScale || 1);
     this.w = Math.max(1, r.width); this.h = Math.max(1, r.height);
     this.canvas.width = Math.round(this.w * this.dpr);
     this.canvas.height = Math.round(this.h * this.dpr);
@@ -63,6 +63,7 @@ export class View {
     this.bounds = this.canvas.getBoundingClientRect();
     if (this.pendingFit && this.w > 20 && this.h > 20) { const f = this.pendingFit; this.pendingFit = null; this.fit(f.box, f.margin); }
     this.game.dirty();
+    this.onResized?.();
   }
 
   updateBounds() { this.bounds = this.canvas.getBoundingClientRect(); }
@@ -88,6 +89,7 @@ export class View {
   }
 
   clampCam() {
+    if (this.free) return;
     const B = this.game.client.board;
     const lim = this.zoomLimits();
     this.cam.zoom = Math.max(lim.min, Math.min(lim.max, this.cam.zoom));
@@ -230,14 +232,14 @@ export class View {
 
     // выделение, подсветка, чужие захваты
     const sel = G.selection;
-    const pulse = S.selectPulse ? 0.55 + 0.45 * Math.sin(now / 240) : 1;
+    const pulse = S.selectPulse ? 0.55 + 0.45 * Math.sin((now / 240) * (S.pulseSpeed || 1)) : 1;
     const hover = S.hoverHighlight && G.hover && G.hover.view === this ? G.hover.g : null;
     for (const g of list) {
       const isSel = sel.has(g.id), held = g.heldBy && g.heldBy !== C.you;
       if (!isSel && !held && g !== hover) continue;
       if (G.isDraggingLocal(g.id)) continue;
       const pose = remotePose.get(g.id) || G.poseOf(g, now);
-      if (isSel) outline(g, pose, S.selectColor, 3, pulse);
+      if (isSel) outline(g, pose, S.selectColor, S.selectWidth || 3, pulse);
       else if (held && !remotePose.has(g.id)) outline(g, pose, C.playerColor(g.heldBy), 3);
       else if (g === hover && !g.locked) outline(g, pose, 'rgba(255,255,255,0.55)', 2);
     }
@@ -248,11 +250,34 @@ export class View {
       for (const it of D.items) {
         const g = C.group(it.gid);
         if (!g) continue;
-        const pose = G.dragPose(it, this);
-        this.drawGroup(ctx, g, pose, vis, k, offx, offy);
-        outline(g, pose, D.items.length > 1 || sel.has(g.id) ? S.selectColor : 'rgba(255,255,255,0.75)', 2.5);
+        let pose = G.dragPose(it, this);
+        const lift = S.dragLift || 1;
+        if (lift !== 1) {
+          // кусочек в руке чуть крупнее — будто приподнят над столом
+          const pw = this.toWorld(D.cx, D.cy);
+          pose = { ...pose, x: pw.x + (pose.x - pw.x) * lift, y: pw.y + (pose.y - pw.y) * lift };
+          const kk = k * lift;
+          const m = ROT[pose.rot];
+          const ox = offx, oy = offy;
+          this.drawGroup(ctx, g, pose, vis, kk, ox, oy, lift);
+        } else this.drawGroup(ctx, g, pose, vis, k, offx, offy);
+        if (lift === 1) outline(g, pose, D.items.length > 1 || sel.has(g.id) ? S.selectColor : 'rgba(255,255,255,0.75)', 2.5);
       }
     }
+
+    // вспышки соединений
+    if (G.flashes.length) {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      G.flashes = G.flashes.filter((f) => now - f.t0 < 600);
+      for (const f of G.flashes) {
+        if (f.table !== this.table) continue;
+        const t = (now - f.t0) / 600, s = this.toScreen(f.x, f.y);
+        ctx.strokeStyle = `rgba(255,255,255,${0.6 * (1 - t)})`;
+        ctx.lineWidth = 3 * (1 - t) + 0.5;
+        ctx.beginPath(); ctx.arc(s.x, s.y, 10 + t * size * z * 0.9, 0, Math.PI * 2); ctx.stroke();
+      }
+    }
+    if (G.celebrate && this.isMain) this.drawCelebrate(ctx, now, k, offx, offy);
 
     // рамка выделения
     if (this.rect) {
@@ -291,6 +316,30 @@ export class View {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
   }
 
+  // блик по собранной картине
+  drawCelebrate(ctx, now, k, offx, offy) {
+    const G = this.game, C = G.client, c = G.celebrate;
+    const g = C.group(c.gid);
+    const t = (now - c.t0) / 2200;
+    if (!g || t > 1) { G.celebrate = null; G.sceneChanged(); return; }
+    const m = ROT[g.rot], dpr = this.dpr, z = this.cam.zoom;
+    ctx.setTransform(k * m[0], k * m[1], k * m[2], k * m[3], dpr * (z * g.x + offx), dpr * (z * g.y + offy));
+    const W = C.geo.width, H = C.geo.height;
+    ctx.save();
+    ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.clip();
+    const x = -W * 0.6 + t * W * 2.2;
+    const gr = ctx.createLinearGradient(x, 0, x + W * 0.35, H * 0.35);
+    gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(0.5, `rgba(255,255,255,${0.45 * Math.sin(Math.PI * Math.min(1, t * 1.4))})`); gr.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.fillStyle = gr; ctx.fillRect(0, 0, W, H);
+    // «пресс»: короткая светлая волна по краю картины
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.lineWidth = Math.max(2 / z, Math.min(C.geo.pw, C.geo.ph) * 0.12 * (1 - t));
+    ctx.strokeStyle = `rgba(255,240,200,${0.6 * (1 - t)})`;
+    ctx.strokeRect(0, 0, W, H);
+    ctx.restore();
+  }
+
   visibleRect() {
     const z = this.cam.zoom;
     const offx = this.w / 2 - this.cam.x * z, offy = this.h / 2 - this.cam.y * z;
@@ -304,10 +353,11 @@ export class View {
     return Math.max(0, Math.min(levels.length - 1, Math.floor(Math.log2(Math.max(1, ratio)))));
   }
 
-  drawGroup(ctx, g, pose, vis, k, offx, offy) {
+  drawGroup(ctx, g, pose, vis, k, offx, offy, lift = 1) {
     const G = this.game, C = G.client, art = G.art;
+    const S = getSettings();
     const b = C.groupWorldBox(g, pose);
-    if (b.x1 < vis.x0 || b.x0 > vis.x1 || b.y1 < vis.y0 || b.y0 > vis.y1) return false;
+    if (lift === 1 && (b.x1 < vis.x0 || b.x0 > vis.x1 || b.y1 < vis.y0 || b.y0 > vis.y1)) return false;
     const m = ROT[pose.rot], dpr = this.dpr, z = this.cam.zoom;
     ctx.setTransform(k * m[0], k * m[1], k * m[2], k * m[3], dpr * (z * pose.x + offx), dpr * (z * pose.y + offy));
     const useBack = g.flipped && art.backLevels;
@@ -322,12 +372,15 @@ export class View {
       return true;
     }
     const dim = G.edgesOnly && g.pieces.length === 1 && !g.flipped;
+    const lockA = g.locked && S.lockedDim > 0 ? 1 - S.lockedDim : 1;
+    ctx.globalAlpha = lockA;
     for (const pid of pcs) {
       const sp = art.sprites[pid];
-      if (dim && !C.geo.pieces[pid].border) ctx.globalAlpha = 0.16;
+      if (dim && !C.geo.pieces[pid].border) ctx.globalAlpha = S.edgeDim ?? 0.16;
       ctx.drawImage(atl[sp.atlas], sp.sx * ls, sp.sy * ls, sp.sw * ls, sp.sh * ls, sp.ox, sp.oy, sp.w, sp.h);
-      if (dim) ctx.globalAlpha = 1;
+      if (dim) ctx.globalAlpha = lockA;
     }
+    ctx.globalAlpha = 1;
     return true;
   }
 
@@ -352,7 +405,7 @@ export class View {
 
     // стол и мягкая тень (без shadowBlur — он очень медленный)
     ctx.setTransform(k, 0, 0, k, offx * dpr, offy * dpr);
-    const br = size * 0.6;
+    const br = size * (S.boardRadius ?? 0.6);
     if (S.boardShadow) {
       const step = Math.max(2 / z, size * 0.06);
       for (let i = 6; i >= 1; i--) {
@@ -375,16 +428,44 @@ export class View {
     ctx.strokeStyle = 'rgba(0,0,0,0.22)';
     ctx.stroke();
 
-    if (this.table === 'main' && S.showAssembly && C.assembly) {
+    if (S.tableGrid) {
+      ctx.save();
+      roundRect(ctx, B.x0, B.y0, B.x1 - B.x0, B.y1 - B.y0, br); ctx.clip();
+      ctx.strokeStyle = 'rgba(255,255,255,0.05)';
+      ctx.lineWidth = Math.max(1 / z, size * 0.015);
+      ctx.beginPath();
+      for (let x = Math.ceil(B.x0 / size) * size; x < B.x1; x += size) { ctx.moveTo(x, B.y0); ctx.lineTo(x, B.y1); }
+      for (let y = Math.ceil(B.y0 / size) * size; y < B.y1; y += size) { ctx.moveTo(B.x0, y); ctx.lineTo(B.x1, y); }
+      ctx.stroke();
+      ctx.restore();
+    }
+    if (S.vignette > 0) {
+      const cx = (B.x0 + B.x1) / 2, cy = (B.y0 + B.y1) / 2, rr = Math.hypot(B.x1 - B.x0, B.y1 - B.y0) / 2;
+      const vg = ctx.createRadialGradient(cx, cy, rr * 0.35, cx, cy, rr);
+      vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, `rgba(0,0,0,${0.5 * S.vignette})`);
+      roundRect(ctx, B.x0, B.y0, B.x1 - B.x0, B.y1 - B.y0, br);
+      ctx.fillStyle = vg; ctx.fill();
+    }
+    if (this.table === 'main' && S.showAssembly && S.assemblyStyle !== 'none' && C.assembly) {
       const A = C.assembly, pad = size * 0.15;
-      roundRect(ctx, A.x0 - pad, A.y0 - pad, A.x1 - A.x0 + pad * 2, A.y1 - A.y0 + pad * 2, size * 0.3);
-      ctx.fillStyle = `rgba(255,255,255,${0.04 * S.assemblyOpacity})`;
-      ctx.fill();
-      ctx.setLineDash([size * 0.25, size * 0.18]);
+      const x0 = A.x0 - pad, y0 = A.y0 - pad, w = A.x1 - A.x0 + pad * 2, h = A.y1 - A.y0 + pad * 2;
       ctx.lineWidth = Math.max(1.2 / z, size * 0.03);
       ctx.strokeStyle = `rgba(255,255,255,${0.3 * S.assemblyOpacity})`;
-      ctx.stroke();
-      ctx.setLineDash([]);
+      if (S.assemblyStyle === 'corners') {
+        const L = Math.min(w, h) * 0.08;
+        ctx.beginPath();
+        for (const [cx, cy, sx, sy] of [[x0, y0, 1, 1], [x0 + w, y0, -1, 1], [x0, y0 + h, 1, -1], [x0 + w, y0 + h, -1, -1]]) {
+          ctx.moveTo(cx + sx * L, cy); ctx.lineTo(cx, cy); ctx.lineTo(cx, cy + sy * L);
+        }
+        ctx.lineWidth *= 2; ctx.stroke();
+      } else {
+        roundRect(ctx, x0, y0, w, h, size * 0.3);
+        ctx.fillStyle = `rgba(255,255,255,${0.04 * S.assemblyOpacity})`;
+        ctx.fill();
+        if (S.assemblyStyle === 'dashed') ctx.setLineDash([size * 0.25, size * 0.18]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
     }
 
     if (G.ghost) {

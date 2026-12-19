@@ -82,18 +82,23 @@ export class Client extends Emitter {
     this.isHost = !!m.host;
     this.players = m.players || [];
     this.setState(m.state);
-    // картинка
-    const bin = atob(m.image.data);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    const blob = new Blob([bytes], { type: m.image.mime });
-    this.imageUrl = URL.createObjectURL(blob);
-    this.image = await new Promise((res, rej) => {
-      const img = new Image();
-      img.onload = () => res(img);
-      img.onerror = () => rej(new Error('Не удалось загрузить картинку комнаты'));
-      img.src = this.imageUrl;
-    });
+    // картинка (и вторая — на обороте, если пазл двусторонний)
+    const load = async (b64, mime) => {
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+      const img = await new Promise((res, rej) => {
+        const im = new Image();
+        im.onload = () => res(im);
+        im.onerror = () => rej(new Error('Не удалось загрузить картинку комнаты'));
+        im.src = url;
+      });
+      return { url, img };
+    };
+    const front = await load(m.image.data, m.image.mime);
+    this.imageUrl = front.url; this.image = front.img;
+    if (m.image.back) { const b = await load(m.image.back, 'image/jpeg'); this.backImage = b.img; this.backImageUrl = b.url; }
   }
 
   setState(state) {
@@ -158,6 +163,7 @@ export class Client extends Emitter {
       case 'roomName': this.state.name = m.name; this.emit('roomName'); break;
       case 'resync': this.setState(m.state); this.emit('resync'); break;
       case 'kicked': this.emit('kicked', m); break;
+      case 'denied': this.emit('denied', m); break;
       case 'error': this.emit('error', m); break;
     }
   }
@@ -240,12 +246,15 @@ export class Client extends Emitter {
       const t = this.table(id);
       if (!t) return;
       out.push({ t, depth });
-      for (const c of this.childTables(id)) walk(c.id, depth + 1);
+      for (const c of this.childTables(id)) if (!c.pocket) walk(c.id, depth + 1);
     };
     walk(MAIN_TABLE, 0);
     return out;
   }
   // Кусочки, которые ещё «в коробке», учитываются как не разложенные
+  pocketTable(name) { return this.state.tables.find((t) => t.pocket === name); }
+  get me() { return this.players.find((p) => p.id === this.you); }
+  can(right) { const me = this.me; return this.isHost || !me || !me.rights || me.rights[right] !== false; }
   playerColor(id) { return this.players.find((p) => p.id === id)?.color || '#888'; }
   playerName(id) { return this.players.find((p) => p.id === id)?.name || '?'; }
 }

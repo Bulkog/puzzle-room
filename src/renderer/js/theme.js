@@ -51,6 +51,10 @@ export function applyTheme() {
   r.setProperty('--font', FONTS[S.font] || FONTS.system);
   r.setProperty('--glass', S.glass ? '0.86' : '1');
   r.setProperty('--blur', S.glass && S.glassBlur ? '12px' : '0px');
+  r.setProperty('--hud-opacity', String(S.hudOpacity ?? 1));
+  r.setProperty('--hud-btn', ({ compact: 30, normal: 36, large: 44 })[S.hudSize] + 'px');
+  r.setProperty('--panel-w', (S.panelWidth || 300) + 'px');
+  r.setProperty('--chat-w', (S.chatWidth || 320) + 'px');
   document.documentElement.classList.toggle('light', luminance(ui.bg) > 0.5);
   document.documentElement.classList.toggle('no-anim', !S.animations);
   document.documentElement.classList.toggle('hide-toasts', !S.showToasts);

@@ -54,10 +54,11 @@ export class Storage {
     const ext = o.mime === 'image/png' ? 'png' : o.mime === 'image/webp' ? 'webp' : 'jpg';
     fs.writeFileSync(path.join(dir, 'image.' + ext), Buffer.from(o.image));
     if (o.thumb) fs.writeFileSync(path.join(dir, 'thumb.jpg'), Buffer.from(o.thumb));
+    if (o.backImage) fs.writeFileSync(path.join(dir, 'back.jpg'), Buffer.from(o.backImage));
     const state = createRoomState({
       id,
       name: String(o.name || 'Пазл').slice(0, 80),
-      image: { file: 'image.' + ext, width: o.width | 0, height: o.height | 0, mime: o.mime },
+      image: { file: 'image.' + ext, width: o.width | 0, height: o.height | 0, mime: o.mime, back: o.backImage ? 'back.jpg' : undefined },
       cols: o.cols | 0, rows: o.rows | 0,
       chaos: o.chaos | 0, style: o.style === 'square' ? 'square' : 'classic',
       seed: crypto.randomBytes(8).toString('hex'),
@@ -72,8 +73,12 @@ export class Storage {
   }
 
   loadImage(state) {
-    return { mime: state.image.mime || 'image/jpeg', data: fs.readFileSync(path.join(this.roomDir(state.id), state.image.file)) };
+    const dir = this.roomDir(state.id);
+    const back = state.image.back && fs.existsSync(path.join(dir, state.image.back)) ? fs.readFileSync(path.join(dir, state.image.back)) : null;
+    return { mime: state.image.mime || 'image/jpeg', data: fs.readFileSync(path.join(dir, state.image.file)), back };
   }
+
+  timelinePath(id) { return path.join(this.roomDir(id), 'timeline.jsonl'); }
 
   saveState(state) {
     const dir = this.roomDir(state.id);

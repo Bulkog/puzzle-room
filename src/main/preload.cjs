@@ -14,6 +14,9 @@ contextBridge.exposeInMainWorld('api', {
   toggleFullscreen: () => ipcRenderer.invoke('win:fullscreen'),
   setZoom: (f) => ipcRenderer.invoke('win:zoom', f),
   copy: (text) => ipcRenderer.invoke('clipboard:write', text),
+  timeline: () => ipcRenderer.invoke('room:timeline'),
+  saveFile: (o) => ipcRenderer.invoke('file:save', o),
+  showFile: (p) => ipcRenderer.invoke('file:show', p),
   info: () => ipcRenderer.invoke('app:info'),
   openDataDir: () => ipcRenderer.invoke('app:openDataDir'),
 });

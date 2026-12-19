@@ -3,8 +3,9 @@
 
 import http from 'node:http';
 import os from 'node:os';
+import fs from 'node:fs';
 import { WebSocketServer } from 'ws';
-import { Room, PROTOCOL_VERSION, MAIN_TABLE } from '../shared/room-logic.js';
+import { Room, PROTOCOL_VERSION, MAIN_TABLE, RIGHTS } from '../shared/room-logic.js';
 
 export const DEFAULT_PORT = 47800;
 
@@ -28,10 +29,20 @@ export function lanAddresses() {
 }
 
 export class RoomHost {
-  constructor({ state, image, onChange }) {
+  constructor({ state, image, onChange, timelinePath }) {
     this.room = new Room(state);
+    this.timelinePath = timelinePath || null;
+    this.tlBuf = [];
+    this.tlLen = new Map();
+    this.tlTimer = setInterval(() => this.flushTimeline(), 1500);
+    // начальная раскладка — первая строка записи (до любых ходов)
+    if (this.timelinePath && !fs.existsSync(this.timelinePath)) {
+      const snap = Object.values(this.room.s.groups).map((g) => this.tlEntry(g, true));
+      this.tlBuf.push(JSON.stringify({ t: Date.now(), snap }));
+    } else for (const g of Object.values(this.room.s.groups)) this.tlLen.set(g.id, g.pieces.length);
     this.image = image; // { mime, data: Buffer }
     this.imageB64 = image.data.toString('base64');
+    this.backB64 = image.back ? image.back.toString('base64') : null;
     this.onChange = onChange || (() => {});
     this.clients = new Map();
     this.nextClient = 1;
@@ -92,7 +103,40 @@ export class RoomHost {
     return this.servers.lan ? { open: true, port: this.servers.lan.port, addresses: lanAddresses() } : { open: false };
   }
 
+  // чужой карман — личный стол другого игрока: туда нельзя класть и оттуда нельзя брать
+  foreignPocket(tableId, name) {
+    if (!tableId) return false;
+    const t = this.room.s.tables.find((x) => x.id === tableId);
+    return !!(t && t.pocket && t.pocket !== name);
+  }
+
+  // ---------- запись ходов для видео (только когда кусочки двигаются) ----------
+  record(upd, del) {
+    if (!this.timelinePath || this.room.s.options.record === false) return;
+    if ((!upd || !upd.length) && (!del || !del.length)) return;
+    const u = (upd || []).map((g) => this.tlEntry(g));
+    this.tlBuf.push(JSON.stringify({ t: Date.now(), u, d: del && del.length ? del : undefined }));
+  }
+  tlEntry(g, full = false) {
+    const changed = full || this.tlLen.get(g.id) !== g.pieces.length;
+    this.tlLen.set(g.id, g.pieces.length);
+    const e = [g.id, g.table, Math.round(g.x), Math.round(g.y), g.rot, g.flipped ? 1 : 0];
+    if (changed) e.push(g.pieces);
+    return e;
+  }
+  flushTimeline() {
+    if (!this.tlBuf.length || !this.timelinePath) return;
+    try { fs.appendFileSync(this.timelinePath, this.tlBuf.join('\n') + '\n'); } catch (e) { console.error('timeline', e); }
+    this.tlBuf = [];
+  }
+  timelineText() {
+    this.flushTimeline();
+    try { return fs.readFileSync(this.timelinePath, 'utf8'); } catch { return ''; }
+  }
+
   close() {
+    this.flushTimeline();
+    clearInterval(this.tlTimer);
     clearInterval(this.statsTimer);
     clearInterval(this.pingTimer);
     for (const c of this.clients.values()) {
@@ -129,7 +173,7 @@ export class RoomHost {
   }
 
   players() {
-    return [...this.clients.values()].filter((c) => c.ready).map((c) => ({ id: c.id, name: c.name, color: c.color, host: c.local }));
+    return [...this.clients.values()].filter((c) => c.ready).map((c) => ({ id: c.id, name: c.name, color: c.color, host: c.local, rights: this.room.rightsOf(c.name, c.local) }));
   }
 
   send(c, msg) {
@@ -162,7 +206,7 @@ export class RoomHost {
       this.send(c, {
         t: 'welcome', you: c.id, host: c.local,
         state: this.room.snapshot(),
-        image: { mime: this.image.mime, data: this.imageB64 },
+        image: { mime: this.image.mime, data: this.imageB64, back: this.backB64 },
         players: this.players(),
       });
       this.broadcast({ t: 'players', players: this.players() });
@@ -171,9 +215,25 @@ export class RoomHost {
     }
     if (!c.ready) return;
     const R = this.room;
+    // права: какое действие требует какого разрешения
+    const NEED = { grab: 'move', drag: 'move', place: 'move', release: null, flip: 'flip', lock: 'lock', pour: 'pour', batch: 'tables',
+      tableCreate: 'tables', tableUpdate: 'tables', tableDelete: 'tables', options: 'rules', rename: 'rules', chat: 'chat', perms: 'host', kick: 'host' };
+    const need = NEED[m.t];
+    if (need) {
+      const ok = need === 'host' ? c.local : R.rightsOf(c.name, c.local)[need];
+      if (!ok) {
+        this.send(c, { t: 'denied', op: m.t, right: need, text: need === 'host' ? 'Это может только хозяин комнаты' : `Хозяин запретил: ${RIGHTS[need]?.toLowerCase()}` });
+        if (m.t === 'grab') this.send(c, { t: 'grabbed', ok: [], denied: arr(m.gids), req: m.req });
+        if (m.t === 'place' || m.t === 'batch' || m.t === 'flip' || m.t === 'lock') this.send(c, { t: 'resync', state: R.snapshot() });
+        return;
+      }
+    }
     switch (m.t) {
       case 'grab': {
-        const res = R.grab(c.id, arr(m.gids));
+        const gids = arr(m.gids);
+        const mine = gids.filter((id) => !this.foreignPocket(R.s.groups[id]?.table, c.name));
+        const res = R.grab(c.id, mine);
+        for (const id of gids) if (!mine.includes(id)) res.denied.push(id);
         this.send(c, { t: 'grabbed', ok: res.ok, denied: res.denied, req: m.req });
         if (res.upd.length) this.broadcast({ t: 'groups', upd: res.upd, del: [] });
         break;
@@ -187,9 +247,11 @@ export class RoomHost {
         break;
       }
       case 'place': {
-        const res = R.place(c.id, c.name, arr(m.items), { snap: !!m.snap, release: !!m.release });
+        const items = arr(m.items).filter((it) => !this.foreignPocket(it.table, c.name) && !this.foreignPocket(R.s.groups[it.gid]?.table, c.name));
+        const res = R.place(c.id, c.name, items, { snap: !!m.snap, release: !!m.release });
         this.broadcast({ t: 'groups', upd: res.upd, del: res.del, by: c.id });
-        if (res.snaps) this.broadcast({ t: 'snap', by: c.id, n: res.snaps });
+        this.record(res.upd, res.del);
+        if (res.snaps) this.broadcast({ t: 'snap', by: c.id, n: res.snaps, big: res.upd.some((g) => g.pieces.length >= 25) });
         if (res.completed) this.broadcast({ t: 'complete', stats: R.s.stats });
         this.changed();
         break;
@@ -197,6 +259,7 @@ export class RoomHost {
       case 'flip': {
         const upd = R.flip(c.id, arr(m.gids));
         if (upd.length) this.broadcast({ t: 'groups', upd, del: [], by: c.id, flip: true });
+        this.record(upd);
         this.changed();
         break;
       }
@@ -210,6 +273,7 @@ export class RoomHost {
         const table = R.s.tables.some((t) => t.id === m.table) ? m.table : MAIN_TABLE;
         const res = R.pour(Math.max(1, m.count | 0), table, +m.x || 0, +m.y || 0);
         this.broadcast({ t: 'groups', upd: res.upd, del: [], poured: res.gids, by: c.id, from: { x: +m.x || 0, y: +m.y || 0 } });
+        this.record(res.upd);
         this.changed();
         break;
       }
@@ -225,6 +289,7 @@ export class RoomHost {
         const items = arr(m.items).map((it) => ({ ...it, table: map[it.table] || it.table }));
         const res = R.place(c.id, c.name, items, { snap: !!m.snap, release: true });
         this.broadcast({ t: 'groups', upd: res.upd, del: res.del, by: c.id });
+        this.record(res.upd, res.del);
         this.send(c, { t: 'batchDone', req: m.req, map });
         this.changed();
         break;
@@ -244,7 +309,7 @@ export class RoomHost {
         const upd = R.tableDelete(m.id);
         if (upd) {
           this.broadcast({ t: 'tables', tables: R.s.tables });
-          if (upd.length) this.broadcast({ t: 'groups', upd, del: [] });
+          if (upd.length) { this.broadcast({ t: 'groups', upd, del: [] }); this.record(upd); }
         }
         this.changed();
         break;
@@ -252,7 +317,7 @@ export class RoomHost {
       case 'options': {
         const upd = R.setOptions(m.patch || {});
         this.broadcast({ t: 'options', options: R.s.options });
-        if (upd.length) this.broadcast({ t: 'groups', upd, del: [] });
+        if (upd.length) { this.broadcast({ t: 'groups', upd, del: [] }); this.record(upd); }
         this.changed();
         break;
       }
@@ -267,6 +332,20 @@ export class RoomHost {
       case 'chat': {
         const text = String(m.text || '').trim().slice(0, 500);
         if (text) this.broadcast({ t: 'chat', from: c.name, color: c.color, text, ts: Date.now() });
+        break;
+      }
+      case 'perms': {
+        R.setRights(String(m.name || ''), m.rights || {});
+        this.broadcast({ t: 'players', players: this.players() });
+        this.changed();
+        break;
+      }
+      case 'kick': {
+        const target = this.clients.get(m.id);
+        if (target && !target.local) {
+          this.send(target, { t: 'kicked', reason: 'Хозяин выгнал тебя из комнаты' });
+          setTimeout(() => { try { target.ws.close(); } catch {} }, 100);
+        }
         break;
       }
       case 'profile':

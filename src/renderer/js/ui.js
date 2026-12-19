@@ -21,7 +21,9 @@ export function el(tag, attrs = {}, ...children) {
 export function $(sel, root = document) { return root.querySelector(sel); }
 
 let toastBox = null;
+import { getSettings } from './settings.js';
 export function toast(text, kind = 'info', ms = 3200) {
+  ms *= getSettings().toastTime || 1;
   if (!toastBox) { toastBox = el('div', { class: 'toasts' }); document.body.append(toastBox); }
   const t = el('div', { class: 'toast ' + kind }, text);
   toastBox.append(t);
@@ -103,6 +105,17 @@ export function contextMenu(x, y, items) {
         const sub = el('div', { class: 'ctx-menu sub' });
         build(it.sub, sub);
         row.append(sub);
+        // подменю открываем туда, где есть место (у правого края — влево)
+        row.addEventListener('mouseenter', () => {
+          sub.classList.remove('left');
+          sub.style.top = '';
+          requestAnimationFrame(() => {
+            const r = row.getBoundingClientRect(), sr = sub.getBoundingClientRect();
+            if (r.right + sr.width > innerWidth - 6) sub.classList.add('left');
+            const over = r.top + sr.height - (innerHeight - 6);
+            if (over > 0) sub.style.top = (-6 - over) + 'px';
+          });
+        });
       } else if (!it.disabled) {
         row.addEventListener('click', () => { closeMenu(); it.action?.(); });
       }
@@ -172,6 +185,6 @@ document.addEventListener('pointerover', (e) => {
     if (y + tr.height > innerHeight - 6) y = r.top - tr.height - 8;
     x = Math.max(6, Math.min(innerWidth - tr.width - 6, x));
     tipEl.style.left = x + 'px'; tipEl.style.top = y + 'px';
-  }, 380);
+  }, getSettings().tipDelay ?? 380);
 });
 document.addEventListener('pointerdown', hideTip, true);

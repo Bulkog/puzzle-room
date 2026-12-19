@@ -113,6 +113,56 @@ export const DEFAULTS = {
   // качество
   quality: 'high',       // high | medium | low
   mipmaps: true,
+  renderScale: 1,        // чёткость отрисовки стола (меньше — быстрее)
+  fpsCap: 0,             // 0 — без ограничения
+  // ещё интерфейс
+  hudPos: {},
+  hudOpacity: 1,
+  hudSize: 'normal',     // compact | normal | large
+  showZoomPill: true,
+  tipDelay: 380,
+  toastTime: 1,
+  panelWidth: 300,
+  chatWidth: 320,
+  chatFade: 12,
+  // ещё стол
+  assemblyStyle: 'dashed', // dashed | solid | corners | none
+  boardRadius: 0.6,
+  vignette: 0.25,
+  tableGrid: false,
+  // ещё кусочки
+  selectWidth: 3,
+  pulseSpeed: 1,
+  dragLift: 1.03,
+  snapFlash: true,
+  lockedDim: 0.15,
+  edgeDim: 0.16,
+  // ещё управление
+  dragThreshold: 3,
+  wheelDuringDrag: 'zoom', // zoom | rotate
+  keymap: {},
+  // мини-карта, лупа, карман
+  showMinimap: false,
+  minimapSize: 220,
+  magnifierZoom: 2.5,
+  magnifierSize: 260,
+  pocketOpen: false,
+  pocketHeight: 150,
+  // ещё звук
+  reverb: 0.5,
+  pitchVar: 0.5,
+  stereo: true,
+  snapChime: true,
+  remoteSounds: true,
+  // видео
+  videoSeconds: 30,
+  videoRes: 1080,
+  videoFps: 30,
+  videoFormat: 'mp4',
+  videoOverlay: true,
+  videoHold: 3,
+  videoSmooth: true,
+  videoCamera: 'board',
   // прочее
   handful: 50,
   lastPort: 47800,

@@ -76,7 +76,29 @@ export function openCreateDialog(onCreated, initialFile) {
   const boxHint = el('div', { class: 'set-hint hidden' }, 'В режиме коробки раскладка не нужна: кусочки высыпаются кучей, а потом их можно разложить кнопкой.');
 
   const rotation = check('Случайно повернуть кусочки', st.rotation, (v) => { st.rotation = v; }, 'Кусочки лежат повёрнутыми на 90/180/270° — крути ← → или ПКМ, пока держишь');
-  const flip = check('Часть кусочков рубашкой вверх', st.flip, (v) => { st.flip = v; }, 'Случайно, примерно половина — переворачиваются кликом или F');
+  const flip = check('Часть кусочков рубашкой вверх', st.flip, (v) => { st.flip = v; if (!v && st.backFile) { st.backFile = null; renderBack(); } }, 'Случайно, примерно половина — переворачиваются кликом или F');
+
+  // двусторонний пазл: вторая картинка на обороте
+  const backInput = el('input', { type: 'file', accept: 'image/*', style: { display: 'none' } });
+  const backBox = el('div', { class: 'back-pick' });
+  const renderBack = () => {
+    backBox.innerHTML = '';
+    if (st.backFile) {
+      backBox.append(el('img', { src: URL.createObjectURL(st.backFile) }),
+        el('div', {}, el('div', {}, 'На обороте — вторая картинка'), el('div', { class: 'set-hint' }, 'Перевёрнутые кусочки показывают её зеркально. Чтобы понять, где лицо, придётся присматриваться.')),
+        el('button', { class: 'btn small', onclick: () => { st.backFile = null; renderBack(); } }, 'Убрать'));
+    } else {
+      backBox.append(el('button', { class: 'btn small', onclick: () => backInput.click() }, 'Двусторонний пазл: выбрать картинку для оборота'),
+        el('span', { class: 'set-hint' }, 'Включит переворот рубашкой'));
+    }
+  };
+  backInput.addEventListener('change', () => {
+    if (!backInput.files[0]) return;
+    st.backFile = backInput.files[0];
+    if (!st.flip) { st.flip = true; flip.querySelector('input').checked = true; }
+    renderBack();
+  });
+  renderBack();
 
   const restr = el('details', { class: 'restr' }, el('summary', {}, 'Ограничения'),
     check('Запретить сборку в куче', st.noStacking, (v) => { st.noStacking = v; }, 'Кусочек не прилипает, если лежит поверх других или накрыт другим'),
@@ -256,6 +278,17 @@ export function openCreateDialog(onCreated, initialFile) {
       tc.width = Math.round(out.w * ts); tc.height = Math.round(out.h * ts);
       tc.getContext('2d').drawImage(c, 0, 0, tc.width, tc.height);
       const tblob = await new Promise((res) => tc.toBlob(res, 'image/jpeg', 0.85));
+      // оборот: подгоняем вторую картинку под размер (обрезка «по заполнению»)
+      let backBuf = null;
+      if (st.backFile) {
+        const bb = await createImageBitmap(st.backFile);
+        const bc = document.createElement('canvas'); bc.width = out.w; bc.height = out.h;
+        const bg = bc.getContext('2d');
+        const sc = Math.max(out.w / bb.width, out.h / bb.height);
+        bg.imageSmoothingQuality = 'high';
+        bg.drawImage(bb, (out.w - bb.width * sc) / 2, (out.h - bb.height * sc) / 2, bb.width * sc, bb.height * sc);
+        backBuf = await (await new Promise((res) => bc.toBlob(res, 'image/jpeg', 0.92))).arrayBuffer();
+      }
       const options = { ...DEFAULT_OPTIONS };
       Object.assign(options, {
         rotation: st.rotation, flip: st.flip, boxMode: st.box, order: st.order / 100,
@@ -266,7 +299,7 @@ export function openCreateDialog(onCreated, initialFile) {
         image: await blob.arrayBuffer(), thumb: await tblob.arrayBuffer(), mime: 'image/jpeg',
         width: out.w, height: out.h,
         cols: st.grid.cols, rows: st.grid.rows, chaos: st.chaos, style: st.square ? 'square' : 'classic',
-        options,
+        options, backImage: backBuf,
       });
       m.close();
       onCreated(id);
@@ -289,7 +322,7 @@ export function openCreateDialog(onCreated, initialFile) {
         block('Количество кусочков', el('div', { class: 'row' }, countIn, presets), countInfo),
         block('Резьба: от ровной к хаотичной', chaos.root, chaosDesc, square),
         block('Раскладка на столе', order.root, el('div', { class: 'set-hint' }, 'Кусочки стоят вокруг зоны сборки в центре стола. Чем правее — тем ровнее, как в «режиме аутиста».'), box, boxHint),
-        block('Режим игры', rotation, flip),
+        block('Режим игры', rotation, flip, backBox, backInput),
         restr,
         createBtn)),
   });

@@ -8,6 +8,7 @@ import { sfx } from './sound.js';
 import { generatePuzzle } from '../../shared/geometry.js';
 import { piecePath, backFill } from './sprites.js';
 import { iconSvg } from './icons.js';
+import { ACTIONS, bindingsOf, setBinding, resetKeymap, prettyKey, comboOf } from './keys.js';
 
 const TABLE_COLORS = ['#5a4535', '#6b4a33', '#8a6a4a', '#2f5a3c', '#517151', '#8fbc8f', '#2c4a66', '#4682b4', '#7592ac', '#4d4170', '#896262', '#593e3e', '#a68836', '#222222', '#3b3f45', '#666666', '#bbbbbb', '#e8c9cf', '#d8cdb8'];
 const OUTSIDE_COLORS = ['#15110d', '#0a0d17', '#101712', '#131019', '#101113', '#000000', '#2a2520', '#cdaab1', '#cfc3b0', '#ffffff'];
@@ -23,6 +24,8 @@ export function openSettings(game = null, startTab = 'theme') {
     ['controls', 'mouse', 'Управление'],
     ['sound', 'sound', 'Звук'],
     ['ui', 'eye', 'Интерфейс'],
+    ['keys', 'keyboard', 'Клавиши'],
+    ['perf', 'sparkle', 'Качество'],
   ];
   const nav = el('div', { class: 'set-nav' });
   const pane = el('div', { class: 'set-pane' });
@@ -136,6 +139,12 @@ const BUILD = {
         row('Размытие под панелями', toggle('glassBlur'), 'Красиво, но заметно нагружает видеокарту'),
         row('Анимации интерфейса', toggle('animations')),
       ),
+      section('Плавающие панели',
+        row('Размер кнопок', segmented('hudSize', [['compact', 'Компактные'], ['normal', 'Обычные'], ['large', 'Крупные']])),
+        row('Прозрачность панелей в покое', slider('hudOpacity', 0.25, 1, 0.05, pct), 'Под курсором панель всегда непрозрачная'),
+        row('Панель зума внизу', toggle('showZoomPill')),
+        row('Положение панелей', el('button', { class: 'btn small', onclick: () => { setSettings({ hudPos: {} }); toast('Панели вернулись на места', 'info', 1200); } }, 'Вернуть все на место'), 'Панели можно таскать за точечную ручку слева'),
+      ),
     );
   },
 
@@ -165,8 +174,14 @@ const BUILD = {
         row('Тень от стола', toggle('boardShadow')),
       ),
       section('Зона сборки',
-        row('Показывать зону сборки', toggle('showAssembly'), 'Пунктирная рамка в центре главного стола — место под картинку. Кусочки к ней не липнут, это просто подсказка.'),
+        row('Показывать зону сборки', toggle('showAssembly'), 'Рамка в центре главного стола — место под картинку. Кусочки к ней не липнут, это просто подсказка.'),
+        row('Вид рамки', segmented('assemblyStyle', [['dashed', 'Пунктир'], ['solid', 'Линия'], ['corners', 'Уголки'], ['none', 'Нет']])),
         row('Яркость рамки', slider('assemblyOpacity', 0.1, 2, 0.05, pct)),
+      ),
+      section('Форма и свет',
+        row('Скругление углов стола', slider('boardRadius', 0, 3, 0.05, pct)),
+        row('Затемнение по краям', slider('vignette', 0, 1, 0.05, pct)),
+        row('Сетка на столе', toggle('tableGrid'), 'Тонкие линии размером с кусочек'),
       ),
     );
   },
@@ -192,11 +207,15 @@ const BUILD = {
         row('Цвет выделения', colors('selectColor', SELECT_COLORS, redraw)),
         row('Переливание выделенных', toggle('selectPulse')),
         row('Подсветка под курсором', toggle('hoverHighlight')),
-        row('Значок замка на закреплённых', toggle('showLockBadges')),
+        row('Толщина обводки', slider('selectWidth', 1, 6, 0.5, (v) => v + ' px')),
+        row('Скорость переливания', slider('pulseSpeed', 0.3, 3, 0.1, (v) => '×' + v.toFixed(1))),
       ),
-      section('Качество',
-        row('Чёткость кусочков', segmented('quality', [['high', 'Высокая'], ['medium', 'Средняя'], ['low', 'Низкая']]), 'Ниже — меньше памяти на огромных пазлах'),
-        row('Сглаживание при отдалении', toggle('mipmaps'), 'Уменьшенные копии кусочков: без ряби при сильном отдалении'),
+      section('Поведение',
+        row('Кусочек в руке крупнее', slider('dragLift', 1, 1.15, 0.01, (v) => '+' + Math.round((v - 1) * 100) + '%'), 'Будто приподнят над столом'),
+        row('Вспышка при соединении', toggle('snapFlash')),
+        row('Значок замка на закреплённых', toggle('showLockBadges')),
+        row('Приглушать закреплённые', slider('lockedDim', 0, 0.6, 0.05, pct)),
+        row('Яркость не-краёв при подсветке краёв', slider('edgeDim', 0.03, 0.6, 0.01, pct)),
       ),
     );
   },
@@ -210,6 +229,15 @@ const BUILD = {
         row('Скорость зума', slider('zoomSpeed', 0.3, 3, 0.1, (v) => '×' + v.toFixed(1))),
         row('Инвертировать колесо', toggle('invertZoom')),
         row('Максимальное приближение', segmented('maxZoom', [[2, 'Обычное'], [4, 'Сильное'], [8, 'Очень сильное']])),
+        row('Колесо, пока держишь кусочек', segmented('wheelDuringDrag', [['zoom', 'Зум'], ['rotate', 'Поворот']])),
+        row('Порог начала перетаскивания', slider('dragThreshold', 1, 12, 1, (v) => v + ' px'), 'Насколько сдвинуть мышь, чтобы клик стал переносом'),
+      ),
+      section('Мини-карта и лупа',
+        row('Мини-карта', toggle('showMinimap'), 'Включается и клавишей M'),
+        row('Размер мини-карты', slider('minimapSize', 140, 400, 10, (v) => v + ' px')),
+        row('Увеличение лупы', slider('magnifierZoom', 1.5, 6, 0.1, (v) => '×' + v.toFixed(1)), 'Лупа — держи V'),
+        row('Размер лупы', slider('magnifierSize', 140, 480, 10, (v) => v + ' px')),
+        row('Высота кармана', slider('pocketHeight', 100, 320, 10, (v) => v + ' px'), 'Карман — K'),
       ),
       section('Клавиатура',
         row('Q W E / A S D / Z X C — прыжки по столу', toggle('boardKeys'), 'Стол делится на 9 частей, клавиши как на сайте jiggie'),
@@ -230,6 +258,11 @@ const BUILD = {
         row('Звуки', toggle('sound')),
         row('Общая громкость', slider('volume', 0, 1, 0.05, pct)),
         row('Характер звука', segmented('soundStyle', [['wood', 'Дерево'], ['soft', 'Мягкий'], ['click', 'Щелчки']], () => sfx.snap())),
+        row('Эхо комнаты', slider('reverb', 0, 1.5, 0.05, pct, () => { clearTimeout(this._s); this._s = setTimeout(() => sfx.snap(true), 150); })),
+        row('Разный тон щелчков', slider('pitchVar', 0, 1.5, 0.05, pct), 'Чтобы звуки не повторялись один в один'),
+        row('Стерео', toggle('stereo'), 'Звук высыпания разлетается по сторонам'),
+        row('Колокольчик при соединении больших частей', toggle('snapChime')),
+        row('Звуки действий других игроков', toggle('remoteSounds')),
       ),
       section('Громкость по событиям',
         row('Взять кусочек', el('div', { class: 'row' }, slider('volPick', 0, 2, 0.05, pct), test(() => sfx.pick()))),
@@ -258,7 +291,67 @@ const BUILD = {
         row('Имена у курсоров', toggle('showNames')),
         row('Таймер', toggle('showTimer')),
         row('Прогресс сборки', toggle('showProgress')),
-        row('Всплывающие подсказки', toggle('showToasts')),
+        row('Всплывающие сообщения', toggle('showToasts')),
+      ),
+      section('Размеры и время',
+        row('Ширина панели столов', slider('panelWidth', 240, 480, 10, (v) => v + ' px')),
+        row('Ширина чата', slider('chatWidth', 240, 560, 10, (v) => v + ' px')),
+        row('Сообщения чата исчезают через', slider('chatFade', 3, 60, 1, (v) => v + ' с')),
+        row('Сообщения показываются', slider('toastTime', 0.4, 3, 0.1, (v) => '×' + v.toFixed(1))),
+        row('Задержка подсказок у кнопок', slider('tipDelay', 0, 1500, 50, (v) => v + ' мс')),
+      ),
+    );
+  },
+
+  keys() {
+    const wrap = el('div', {});
+    const render = () => {
+      wrap.innerHTML = '';
+      wrap.append(el('div', { class: 'row' }, el('div', { class: 'set-hint', style: { flex: 1 } }, 'Нажми на сочетание и затем новую клавишу (можно с Ctrl / Alt / Shift). Esc — отмена, Backspace — убрать.'),
+        el('button', { class: 'btn small', onclick: () => { resetKeymap(); render(); } }, 'Как было')));
+      for (const [group, list] of ACTIONS) {
+        const sec = section(group);
+        for (const [id, label] of list) {
+          const keys = bindingsOf(id);
+          const btns = el('div', { class: 'key-btns' });
+          for (let i = 0; i < Math.max(2, keys.length); i++) {
+            const b = el('button', { class: 'key-btn' + (keys[i] ? '' : ' empty') }, keys[i] ? prettyKey(keys[i]) : '+');
+            b.addEventListener('click', () => {
+              b.textContent = 'нажми клавишу…'; b.classList.add('wait');
+              const onKey = (e) => {
+                if (['ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight'].includes(e.code)) return;
+                e.preventDefault(); e.stopPropagation();
+                window.removeEventListener('keydown', onKey, true);
+                if (e.code === 'Escape') { render(); return; }
+                setBinding(id, i, e.code === 'Backspace' && !e.ctrlKey && !e.altKey && !e.shiftKey ? null : comboOf(e));
+                render();
+              };
+              window.addEventListener('keydown', onKey, true);
+            });
+            btns.append(b);
+          }
+          sec.append(row(label, btns));
+        }
+        wrap.append(sec);
+      }
+      wrap.append(section('Не меняются',
+        row('Q W E / A S D / Z X C', el('span', { class: 'set-hint' }, '9 частей стола (вкл/выкл во вкладке «Управление»)')),
+        row('0…9, Shift+1…9, Alt+0…9', el('span', { class: 'set-hint' }, 'Перейти на стол / окном / отправить туда'))));
+    };
+    render();
+    return wrap;
+  },
+
+  perf() {
+    return el('div', {},
+      section('Качество кусочков',
+        row('Чёткость кусочков', segmented('quality', [['high', 'Высокая'], ['medium', 'Средняя'], ['low', 'Низкая']]), 'Ниже — меньше памяти на огромных пазлах'),
+        row('Сглаживание при отдалении', toggle('mipmaps'), 'Уменьшенные копии кусочков: без ряби при сильном отдалении'),
+      ),
+      section('Скорость',
+        row('Чёткость отрисовки стола', slider('renderScale', 0.5, 1, 0.05, pct), 'Меньше — быстрее на слабых компьютерах'),
+        row('Ограничение кадров', segmented('fpsCap', [[0, 'Нет'], [30, '30'], [60, '60'], [120, '120']])),
+        row('Размытие под панелями', toggle('glassBlur'), 'Заметно нагружает видеокарту'),
       ),
     );
   },

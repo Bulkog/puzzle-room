@@ -18,7 +18,35 @@ export const DEFAULT_OPTIONS = {
   noRectSelect: false,  // запрет рамки выделения
   boxMode: false,       // начать с коробки
   order: 0.85,          // порядок начальной раскладки 0..1
+  // «читы» — каждый можно выключить
+  noAutoEdges: false,   // авто-сортировка: края и середина
+  noAutoColor: false,   // авто-сортировка: по цвету
+  noAutoShape: false,   // авто-сортировка: по форме
+  noSpreadAll: false,   // «Разложить ровно все кусочки» и «Высыпать и разложить»
+  noAlign: false,       // разложить выделенные ровно (Пробел)
+  noEdgeHighlight: false, // подсветка только краёв
+  noGhost: false,       // подложка под собранной частью
+  noMinimap: false,     // мини-карта
+  noMagnifier: false,   // лупа
+  fairLight: true,      // объём без направления света — по блику не понять поворот
+  snap: 0.22,           // сила прилипания (доля размера кусочка)
+  record: true,         // записывать ходы для видео сборки
 };
+
+export const CHEAT_KEYS = ['noPreview', 'noAutoEdges', 'noAutoColor', 'noAutoShape', 'noSpreadAll', 'noAlign', 'noEdgeHighlight', 'noGhost', 'noMinimap', 'noMagnifier'];
+export const BOOL_OPTION_KEYS = ['flip', 'noStacking', 'noLock', 'noMultiSelect', 'noRectSelect', 'fairLight', 'record', ...CHEAT_KEYS];
+
+// Права игроков (хозяин может всё)
+export const RIGHTS = {
+  move: 'Двигать кусочки',
+  lock: 'Закреплять',
+  flip: 'Переворачивать',
+  tables: 'Создавать и менять мини-столы',
+  pour: 'Высыпать из коробки',
+  rules: 'Менять правила комнаты',
+  chat: 'Писать в чат',
+};
+export const DEFAULT_RIGHTS = { move: true, lock: true, flip: true, tables: true, pour: true, rules: false, chat: true };
 
 // Стол: в 2 раза больше картинки по каждой стороне, центр (0,0) — зона сборки
 export function boardFor(width, height, scale = 2) {
@@ -124,6 +152,7 @@ export function createRoomState(o) {
     image,
     puzzle,
     options,
+    perms: { default: { ...DEFAULT_RIGHTS }, byName: {} },
     board: boardFor(image.width, image.height),
     assembly: assemblyFor(image.width, image.height),
     tables: [{ id: MAIN_TABLE, name: 'Главный стол', parent: null, color: '#8a6a4a', marker: 'none' }],
@@ -146,6 +175,7 @@ export function migrateState(s) {
     s.board = b;
   }
   if (!s.assembly) s.assembly = assemblyFor(s.image.width, s.image.height);
+  if (!s.perms) s.perms = { default: { ...DEFAULT_RIGHTS }, byName: {} };
   if (!s.version || s.version < 2) {
     // в v1 главный стол был бесконечным — если старая комната ещё «в коробке», режим коробки
     const inBox = Object.values(s.groups).filter((g) => g.table === BOX).length;
@@ -162,9 +192,20 @@ export class Room {
     this.pieceGroup = new Map();
     for (const g of Object.values(state.groups)) for (const p of g.pieces) this.pieceGroup.set(p, g.id);
     this.held = new Map(); // gid -> clientId
-    this.snapTol = Math.min(this.geo.pw, this.geo.ph) * 0.22;
+    this.snapTol = Math.min(this.geo.pw, this.geo.ph) * (this.s.options.snap || 0.22);
     this.lastActivity = 0;
     this.lastTick = Date.now();
+  }
+
+  // ---------- права ----------
+  rightsOf(name, isHost) {
+    if (isHost) return Object.fromEntries(Object.keys(RIGHTS).map((k) => [k, true]));
+    return { ...DEFAULT_RIGHTS, ...this.s.perms.default, ...(this.s.perms.byName[name] || {}) };
+  }
+  setRights(name, patch) {
+    const cur = this.s.perms.byName[name] || {};
+    for (const k of Object.keys(RIGHTS)) if (typeof patch[k] === 'boolean') cur[k] = patch[k];
+    this.s.perms.byName[name] = cur;
   }
 
   // ---------- сериализация ----------
@@ -423,6 +464,7 @@ export class Room {
       color: /^#[0-9a-f]{6}$/i.test(t.color || '') ? t.color : '#4a7bd0',
       marker: String(t.marker || 'none').slice(0, 20),
     };
+    if (t.pocket) table.pocket = String(t.pocket).slice(0, 24);
     this.s.tables.push(table);
     return table;
   }
@@ -470,8 +512,12 @@ export class Room {
         }
       }
     }
-    for (const k of ['flip', 'noStacking', 'noPreview', 'noLock', 'noMultiSelect', 'noRectSelect']) {
+    for (const k of BOOL_OPTION_KEYS) {
       if (typeof patch[k] === 'boolean') this.s.options[k] = patch[k];
+    }
+    if (Number.isFinite(patch.snap)) {
+      this.s.options.snap = Math.max(0.08, Math.min(0.45, patch.snap));
+      this.snapTol = Math.min(this.geo.pw, this.geo.ph) * this.s.options.snap;
     }
     if (patch.flipAllUp) {
       for (const g of Object.values(this.s.groups)) {

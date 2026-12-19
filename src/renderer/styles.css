@@ -379,13 +379,18 @@ summary { cursor: pointer; }
 
 /* игра: плавающие панели поверх стола */
 .workspace { flex: 1; position: relative; overflow: hidden; }
-.hud { position: absolute; left: 12px; right: 12px; top: 12px; display: flex; align-items: flex-start; gap: 10px; z-index: 40; pointer-events: none; }
+.hud { position: absolute; inset: 0; z-index: 40; pointer-events: none; }
 .hud > * { pointer-events: auto; }
 .hud-pill { display: flex; align-items: center; gap: 2px; padding: 5px; background: color-mix(in srgb, var(--bg2) calc(var(--glass) * 100%), transparent); backdrop-filter: blur(var(--blur)); border: 1px solid color-mix(in srgb, var(--line) 80%, transparent); border-radius: 16px; box-shadow: 0 8px 26px rgba(0,0,0,.28); }
 .hud-left { padding-right: 14px; min-width: 0; }
-.hud-center { margin: 0 auto; padding: 8px 16px; gap: 14px; }
-.hud-right { flex-wrap: wrap; justify-content: flex-end; }
-.hud-btn { width: 36px; height: 36px; display: inline-flex; align-items: center; justify-content: center; background: none; border: 0; color: var(--muted); border-radius: 11px; cursor: pointer; transition: background .15s, color .15s, transform .1s; }
+.hud-pill { position: absolute; opacity: var(--hud-opacity, 1); transition: opacity .2s, box-shadow .2s; }
+.hud-pill:hover { opacity: 1; }
+.hud-pill.dragging { box-shadow: 0 16px 40px rgba(0,0,0,.45), 0 0 0 2px var(--accent-soft); transition: none; }
+.hud-center { padding: 5px 16px 5px 5px; gap: 14px; }
+.hud-grip { width: 10px; align-self: stretch; margin: 2px 2px 2px 0; border-radius: 6px; cursor: grab; background-image: radial-gradient(circle, color-mix(in srgb, var(--muted) 70%, transparent) 1.2px, transparent 1.4px); background-size: 5px 5px; background-position: center; opacity: .5; transition: opacity .15s; }
+.hud-grip:hover { opacity: 1; }
+.hud-grip:active { cursor: grabbing; }
+.hud-btn { width: var(--hud-btn, 36px); height: var(--hud-btn, 36px); display: inline-flex; align-items: center; justify-content: center; background: none; border: 0; color: var(--muted); border-radius: 11px; cursor: pointer; transition: background .15s, color .15s, transform .1s; }
 .hud-btn:hover { background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text); }
 .hud-btn:active { transform: scale(.94); }
 .hud-btn.on { background: var(--accent-soft); color: var(--accent2); }
@@ -404,13 +409,13 @@ summary { cursor: pointer; }
 .hud-pct { color: var(--text); font-weight: 650; font-variant-numeric: tabular-nums; min-width: 32px; }
 .hud-time { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .hud-players { display: flex; gap: 4px; padding: 0 4px; }
-.hud-zoom { position: absolute; left: 50%; transform: translateX(-50%); bottom: 14px; z-index: 35; }
+
 .zoom-val { min-width: 52px; text-align: center; font-size: 12px; color: var(--muted); cursor: pointer; font-variant-numeric: tabular-nums; }
 .zoom-val:hover { color: var(--text); }
 .hold-hint { bottom: 66px; border-color: color-mix(in srgb, var(--accent) 60%, transparent); }
 
 /* боковая панель — плавающая карточка */
-.side-panel { top: 70px; bottom: 70px; left: 12px; width: 300px; transform: translateX(calc(-100% - 14px)); transition: transform .28s cubic-bezier(.2,.9,.3,1); }
+.side-panel { top: 70px; bottom: 70px; left: 12px; width: var(--panel-w, 300px); transform: translateX(calc(-100% - 14px)); transition: transform .28s cubic-bezier(.2,.9,.3,1); }
 .side-content { border: 1px solid color-mix(in srgb, var(--line) 80%, transparent); border-radius: 18px; box-shadow: 0 16px 40px rgba(0,0,0,.35); }
 .side-tab { right: -38px; width: 26px; height: 54px; border: 1px solid color-mix(in srgb, var(--line) 80%, transparent); border-radius: 12px; display: flex; align-items: center; justify-content: center; box-shadow: 0 6px 16px rgba(0,0,0,.25); }
 .side-panel.open .side-tab { right: -34px; }
@@ -454,3 +459,38 @@ summary { cursor: pointer; }
 .set-tab span { display: inline-flex; color: var(--muted); }
 .set-tab.on span { color: var(--accent2); }
 .toasts { bottom: 78px; }
+.ctx-menu.sub.left { left: auto; right: 100%; }
+.rules-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.rules-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
+.rules .check.big { margin: 1px -8px; }
+.player-card { background: color-mix(in srgb, var(--bg) 50%, transparent); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+.player { gap: 10px; }
+.player-name { flex: 1; font-weight: 600; }
+.rights { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 14px; margin-top: 8px; }
+.check.small { font-size: 12px; margin: 2px 0; }
+.check.small.no { color: var(--muted); }
+.chat { width: var(--chat-w, 320px); }
+.key-btns { display: flex; gap: 6px; }
+.key-btn { min-width: 74px; padding: 5px 10px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); border-bottom-width: 2px; color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
+.key-btn:hover { border-color: var(--accent); }
+.key-btn.empty { color: var(--muted); }
+.key-btn.wait { border-color: var(--accent); color: var(--accent2); }
+.back-pick { display: flex; align-items: center; gap: 10px; margin: 6px 0 2px 26px; flex-wrap: wrap; }
+.back-pick img { width: 64px; height: 44px; object-fit: cover; border-radius: 6px; box-shadow: 0 2px 8px rgba(0,0,0,.4); transform: scaleX(-1); }
+/* карман */
+.pocket { position: absolute; left: 50%; transform: translateX(-50%); bottom: 64px; width: min(1100px, calc(100% - 340px)); z-index: 32; background: color-mix(in srgb, var(--bg2) calc(var(--glass) * 100%), transparent); border: 1px solid color-mix(in srgb, #a68836 50%, var(--line)); border-radius: 18px; box-shadow: 0 16px 40px rgba(0,0,0,.4); display: flex; flex-direction: column; animation: rise .22s ease; }
+.pocket-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px 4px 14px; }
+.pocket-title { display: flex; align-items: center; gap: 8px; font-weight: 650; font-size: 13px; }
+.pocket-title .set-hint { font-weight: 400; margin: 0; }
+.pocket-body { flex: 1; position: relative; margin: 0 6px 6px; border-radius: 12px; overflow: hidden; }
+.pocket-grip { position: absolute; top: -5px; left: 30%; right: 30%; height: 10px; cursor: ns-resize; }
+.pocket-grip::after { content: ''; position: absolute; left: 50%; top: 3px; width: 40px; height: 4px; margin-left: -20px; border-radius: 2px; background: var(--line); }
+/* мини-карта */
+.minimap { padding: 5px; }
+.minimap-body { position: relative; border-radius: 10px; overflow: hidden; }
+.minimap-vp { position: absolute; border: 1.5px solid var(--accent2); border-radius: 3px; background: var(--accent-soft); pointer-events: none; }
+/* лупа */
+.magnifier { position: absolute; z-index: 60; border-radius: 50%; overflow: hidden; pointer-events: none; box-shadow: 0 0 0 3px rgba(255,255,255,.85), 0 0 0 5px rgba(0,0,0,.35), 0 18px 40px rgba(0,0,0,.5); }
+.magnifier canvas { pointer-events: none; }
+.video-status { min-height: 20px; margin: 12px 0 6px; color: var(--muted); }
+.video-dlg .bar { width: 100%; margin-bottom: 12px; }

@@ -1,6 +1,9 @@
 // Диалоги и чат игрового экрана
 
-import { el, modal, toast, fmtTime, fmtDate, PALETTE, MARKERS } from './ui.js';
+import { el, modal, toast, fmtTime, fmtDate, PALETTE, MARKERS, confirmBox } from './ui.js';
+import { iconSvg } from './icons.js';
+import { RIGHTS } from '../../shared/room-logic.js';
+import { ACTIONS, bindingsOf, prettyKey } from './keys.js';
 import { getSettings, setSettings } from './settings.js';
 export { openSettings } from './settings-ui.js';
 import { sfx } from './sound.js';
@@ -31,7 +34,7 @@ export class ChatBox {
     this.list.append(node);
     while (this.list.children.length > 60) this.list.firstChild.remove();
     this.list.scrollTop = this.list.scrollHeight;
-    setTimeout(() => node.classList.add('old'), 12000);
+    setTimeout(() => node.classList.add('old'), (getSettings().chatFade || 12) * 1000);
   }
   add(m) {
     this.push(el('div', { class: 'chat-msg' }, el('b', { style: { color: m.color } }, m.from + ': '), m.text));
@@ -48,11 +51,23 @@ export async function openInvite(game) {
   modal({ title: C.isHost ? 'Игра по сети' : 'Сеть', body, width: 600, onClose: () => off?.() });
   const render = async () => {
     body.innerHTML = '';
-    const players = el('div', { class: 'player-list' }, ...C.players.map((p) => el('div', { class: 'player' },
-      el('span', { class: 'avatar', style: { background: p.color } }, p.name[0]?.toUpperCase()),
-      el('span', {}, p.name), p.host ? el('span', { class: 'tag' }, 'хозяин') : null, p.id === C.you ? el('span', { class: 'tag' }, 'ты') : null)));
+    const players = el('div', { class: 'player-list' }, ...C.players.map((p) => {
+      const row = el('div', { class: 'player' },
+        el('span', { class: 'avatar', style: { background: p.color } }, p.name[0]?.toUpperCase()),
+        el('span', { class: 'player-name' }, p.name), p.host ? el('span', { class: 'tag' }, 'хозяин') : null, p.id === C.you ? el('span', { class: 'tag' }, 'ты') : null);
+      if (!C.isHost || p.host) return row;
+      row.append(el('button', { class: 'btn small danger', onclick: async () => { if (await confirmBox(`Выгнать ${p.name} из комнаты?`, 'Выгнать')) C.send({ t: 'kick', id: p.id }); }, html: iconSvg('kick', 14) + '<span>Выгнать</span>' }));
+      const rights = el('div', { class: 'rights' }, ...Object.entries(RIGHTS).map(([k, label]) => {
+        const i = el('input', { type: 'checkbox', checked: p.rights?.[k] !== false });
+        i.addEventListener('change', () => C.send({ t: 'perms', name: p.name, rights: { [k]: i.checked } }));
+        return el('label', { class: 'check small' }, i, label);
+      }));
+      return el('div', { class: 'player-card' }, row, rights);
+    }));
     if (!C.isHost) {
-      body.append(el('p', {}, 'Ты подключён к комнате друга. Всё, что вы делаете, видно обоим.'), el('h4', {}, 'В комнате'), players);
+      const me = C.me;
+      body.append(el('p', {}, 'Ты подключён к комнате друга. Всё, что вы делаете, видно обоим.'), el('h4', {}, 'В комнате'), players,
+        me?.rights ? el('div', {}, el('h4', {}, 'Что тебе разрешено'), el('div', { class: 'rights' }, ...Object.entries(RIGHTS).map(([k, label]) => el('div', { class: 'check small' + (me.rights[k] ? '' : ' no') }, me.rights[k] ? '✓ ' : '✗ ', label)))) : null);
       return;
     }
     const st = await window.api.lanStatus();
@@ -137,32 +152,67 @@ export function openStats(game) {
 }
 
 // ---------------- правила комнаты ----------------
+const CHEATS = [
+  ['noPreview', 'Картинка-образец', 'Окно с картинкой (R)'],
+  ['noGhost', 'Подложка', 'Полупрозрачная картинка под собранной частью (O)'],
+  ['noEdgeHighlight', 'Подсветка краёв', 'Затемнить всё, кроме краевых кусочков (B)'],
+  ['noAutoEdges', 'Авто-сортировка: края и середина', ''],
+  ['noAutoColor', 'Авто-сортировка: по цвету', ''],
+  ['noAutoShape', 'Авто-сортировка: по форме', ''],
+  ['noSpreadAll', 'Разложить ровно все кусочки', 'И «Высыпать и разложить» у коробки'],
+  ['noAlign', 'Разложить выделенные ровно', 'Пробел и пункт в меню'],
+  ['noMinimap', 'Мини-карта', ''],
+  ['noMagnifier', 'Лупа', ''],
+];
+
 export function openRoomSettings(game) {
   const C = game.client;
   const o = C.state.options;
-  const opt = (key, label, hint) => {
-    const i = el('input', { type: 'checkbox', checked: !!o[key] });
-    i.addEventListener('change', () => C.send({ t: 'options', patch: { [key]: i.checked } }));
+  const can = C.can('rules');
+  const send = (patch) => C.send({ t: 'options', patch });
+  const inputs = {};
+  const opt = (key, label, hint, invert = false) => {
+    const i = el('input', { type: 'checkbox', checked: invert ? !o[key] : !!o[key], disabled: !can });
+    i.addEventListener('change', () => send({ [key]: invert ? !i.checked : i.checked }));
+    inputs[key] = { i, invert };
     return el('label', { class: 'check big' }, i, el('span', {}, label, hint ? el('div', { class: 'set-hint' }, hint) : null));
   };
+  const snapVal = el('span', { class: 'set-val' }, Math.round((o.snap ?? 0.22) * 100) + '%');
+  const snap = el('input', { type: 'range', min: 0.08, max: 0.45, step: 0.01, value: o.snap ?? 0.22, disabled: !can });
+  snap.addEventListener('input', () => { snapVal.textContent = Math.round(snap.value * 100) + '%'; });
+  snap.addEventListener('change', () => send({ snap: +snap.value }));
+  const setAll = (v) => {
+    const patch = {};
+    for (const [k] of CHEATS) { patch[k] = v; inputs[k].i.checked = !v; }
+    send(patch);
+  };
   modal({
-    title: 'Правила комнаты', width: 560,
-    body: el('div', {},
-      el('p', { class: 'sp-muted' }, 'Эти правила общие для всех игроков в комнате.'),
+    title: 'Правила комнаты', width: 620,
+    body: el('div', { class: 'rules' },
+      el('p', { class: 'sp-muted' }, can ? 'Правила общие для всех игроков в комнате.' : 'Менять правила может только хозяин (или тот, кому он разрешил).'),
       el('h4', {}, 'Режим игры'),
       opt('rotation', 'Поворот кусочков', 'Выключение выровняет все кусочки'),
-      opt('flip', 'Переворот рубашкой', 'Можно переворачивать кусочки (F, клик по рубашке, Alt+клик)'),
-      el('h4', {}, 'Ограничения'),
+      opt('flip', 'Переворот рубашкой', 'F, клик по рубашке, Alt+клик'),
+      opt('fairLight', 'Честный свет', 'Объём кусочков без направления света — по блику нельзя понять, как повёрнут кусочек'),
+      el('h4', {}, 'Прилипание'),
       opt('noStacking', 'Запретить сборку в куче', 'Кусочек не прилипает, если лежит поверх других или накрыт другим'),
-      opt('noPreview', 'Без картинки-образца'),
+      el('div', { class: 'set-row' }, el('div', { class: 'set-label' }, 'Сила прилипания', el('div', { class: 'set-hint' }, 'Насколько близко нужно поднести кусочек к соседу')),
+        el('div', { class: 'set-slider' }, snap, snapVal)),
+      el('div', { class: 'rules-head' }, el('h4', {}, 'Помощники (можно выключить каждый)'),
+        el('div', { class: 'row' },
+          el('button', { class: 'btn small', disabled: !can, onclick: () => setAll(true), html: iconSvg('trophy', 14) + '<span>Честная игра</span>' }),
+          el('button', { class: 'btn small', disabled: !can, onclick: () => setAll(false) }, 'Разрешить всё'))),
+      el('div', { class: 'rules-grid' }, ...CHEATS.map(([k, label, hint]) => opt(k, label, hint, true))),
+      el('h4', {}, 'Управление'),
       opt('noLock', 'Запретить закрепление'),
       opt('noMultiSelect', 'Запретить выделять несколько кусочков'),
       opt('noRectSelect', 'Запретить рамку выделения'),
+      el('h4', {}, 'Видео сборки'),
+      opt('record', 'Записывать ходы', 'Записываются только моменты, когда кусочки двигаются — из них потом делается видео'),
       el('h4', {}, 'Действия'),
       el('div', { class: 'row' },
-        el('button', { class: 'btn', onclick: () => { C.send({ t: 'options', patch: { flipAllUp: true } }); toast('Все кусочки лицом вверх', 'info'); } }, 'Перевернуть все лицом вверх'),
-        el('button', { class: 'btn', onclick: () => game.renameRoom() }, 'Переименовать'),
-        el('button', { class: 'btn', onclick: () => { game.spreadAllLoose(game.mainView); } }, 'Разложить кусочки ровно')),
+        el('button', { class: 'btn', onclick: () => { send({ flipAllUp: true }); toast('Все кусочки лицом вверх', 'info'); } }, 'Перевернуть все лицом вверх'),
+        el('button', { class: 'btn', onclick: () => game.renameRoom() }, 'Переименовать')),
     ),
   });
 }
@@ -215,14 +265,39 @@ export const HOTKEYS = [
   ['F11', 'Полный экран'],
 ];
 
+const MOUSE_HELP = [
+  ['ЛКМ по кусочку + тянуть', 'Перенести кусочек / собранную часть'],
+  ['ЛКМ по пустому + тянуть', 'Рамка выделения (Shift — добавить)'],
+  ['ПКМ или колёсико + тянуть', 'Двигать стол'],
+  ['ПКМ (клик)', 'Меню действий'],
+  ['Shift + клик', 'Добавить / убрать из выделения'],
+  ['Ctrl + клик', 'Закрепить / открепить'],
+  ['Клик по рубашке, Alt + клик', 'Перевернуть'],
+  ['Колесо', 'Зум (и пока держишь кусочек)'],
+  ['ПКМ, пока держишь кусочек', 'Повернуть (Shift+ПКМ — назад)'],
+  ['Shift + колесо', 'Распластать выделенную кучу / собрать плотнее'],
+  ['Ctrl + колесо', 'Раздвинуть / сдвинуть выделенные'],
+  ['Клик по мини-карте', 'Перейти в это место'],
+];
+
 export function openHelp() {
+  const rows = [el('tr', { class: 'hk-head' }, el('td', { colspan: 2 }, 'Мышь')),
+    ...MOUSE_HELP.map(([k, v]) => el('tr', {}, el('td', {}, el('kbd', {}, k)), el('td', {}, v)))];
+  for (const [group, list] of ACTIONS) {
+    rows.push(el('tr', { class: 'hk-head' }, el('td', { colspan: 2 }, group)));
+    for (const [id, label] of list) {
+      const keys = bindingsOf(id);
+      rows.push(el('tr', {}, el('td', {}, ...keys.map((k) => el('kbd', {}, prettyKey(k)))), el('td', {}, label)));
+    }
+  }
+  rows.push(el('tr', { class: 'hk-head' }, el('td', { colspan: 2 }, 'Стол')),
+    el('tr', {}, el('td', {}, el('kbd', {}, 'Q W E / A S D / Z X C')), el('td', {}, '9 частей стола')),
+    el('tr', {}, el('td', {}, el('kbd', {}, '0…9')), el('td', {}, 'Перейти на стол (Shift — окном, Alt — отправить выделенное)')));
   modal({
-    title: 'Управление', width: 640, cls: 'help',
+    title: 'Управление', width: 660, cls: 'help',
     body: el('div', {},
-      el('table', { class: 'hotkeys' }, ...HOTKEYS.map(([k, v]) => v
-        ? el('tr', {}, el('td', {}, el('kbd', {}, k)), el('td', {}, v))
-        : el('tr', { class: 'hk-head' }, el('td', { colspan: 2 }, k)))),
-      el('p', { class: 'sp-muted' }, 'Кусочки прилипают только к своим соседям и никогда — к «месту на столе». В куче (если кусочек накрыт другим или лежит поверх других) прилипания нет.'),
+      el('table', { class: 'hotkeys' }, ...rows),
+      el('p', { class: 'sp-muted' }, 'Клавиши можно переназначить: Внешний вид и настройки → Клавиши. Кусочки прилипают только к соседям, никогда к «месту на столе».'),
     ),
   });
 }

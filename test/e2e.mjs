@@ -234,6 +234,69 @@ await sleep(1500);
 await shot(win, '10-theme-forest');
 await js(win, `(() => { const s = JSON.parse(localStorage.getItem('puzzleroom.settings.v2')); return s.theme; })()`).then((t) => check(t === 'forest', 'тема применилась и сохранилась'));
 
+// ---- панели, правила, карман, мини-карта, лупа, клавиши ----
+{
+  const grip = await js(win, `(() => { const g=document.querySelector('.hud-right .hud-grip'); const r=g.getBoundingClientRect(); return {x:r.left+r.width/2, y:r.top+r.height/2, left: g.parentElement.getBoundingClientRect().left}; })()`);
+  await drag(win, grip, { x: grip.x - 300, y: grip.y + 200 }, 10);
+  const moved = await js(win, `(() => { const p=document.querySelector('.hud-right').getBoundingClientRect(); return { left: p.left, saved: !!__pr.getSettings().hudPos.right }; })()`);
+  check(moved.saved && moved.left < grip.left - 200, 'правую панель перетащили, положение сохранилось');
+  await shot(win, '10b-hud-moved');
+  await js(win, `__pr.setSettings({ hudPos: {} })`);
+}
+await js(win, `__pr.client.send({t:'options', patch:{ noEdgeHighlight: true, noAutoColor: true }})`);
+await sleep(500);
+check(await js(win, `__pr.game.btnEdges.style.display === 'none' && !__pr.game.sortItems().some(i => i && i.label && i.label.includes('по цвету'))`), 'читы выключаются правилами: кнопка краёв скрыта, сортировки по цвету нет в меню');
+await js(win, `__pr.client.send({t:'options', patch:{ noEdgeHighlight: false, noAutoColor: false }})`);
+await js(win, `__pr.game.pocket.toggle(true)`);
+await sleep(800);
+const pocketOk = await js(win, `(() => { const G=__pr.game, C=__pr.client; const t=C.pocketTable(__pr.getSettings().nickname); return !!t && !document.querySelector('.pocket').classList.contains('hidden') && !G.panel.content.textContent.includes('Карман ·'); })()`);
+check(pocketOk, 'карман открыт, это личный стол, в списке столов его нет');
+{
+  await js(win, `(() => { const G=__pr.game, C=__pr.client; const ids = Object.values(C.state.groups).filter(g => g.table!=='main' && !g.flipped && g.pieces.length===1 && !C.table(g.table)?.pocket).slice(0, 6); const A=C.assembly; C.send({t:'place', items: ids.map((g,i)=>({gid:g.id, table:'main', x: A.x0 - C.geo.pw*(1.5+i*1.3) - C.groupImageBox(g).x0 + C.board.x0*0 , y: A.y0 + C.geo.ph*2 - C.groupImageBox(g).y0 })), snap:false}); })()`);
+  await sleep(600);
+  const r = await js(win, `(() => { const G=__pr.game, C=__pr.client, v=G.mainView; v.fitBoard(); v.render(performance.now()); v.updateBounds();
+    let g, s;
+    for (const x of G.sortedGroups('main')) { if (x.pieces.length!==1 || x.locked || x.flipped) continue;
+      const c = C.groupCenter(x); const q = v.toScreen(c.x, c.y);
+      if (document.elementFromPoint(q.x+v.bounds.left, q.y+v.bounds.top) === v.canvas) { g = x; s = q; break; } }
+    if (!g) { const c = G.sortedGroups('main')[0]; const cc=C.groupCenter(c); const q=v.toScreen(cc.x,cc.y); const e=document.elementFromPoint(q.x+v.bounds.left,q.y+v.bounds.top); return { err: (e && (e.className||e.tagName)) + ' ' + JSON.stringify(q) + ' ' + JSON.stringify(v.bounds) + ' n=' + G.sortedGroups('main').length }; }
+    const pv = G.pocket.view; pv.updateBounds();
+    return { gid: g.id, from: {x:s.x+v.bounds.left, y:s.y+v.bounds.top}, to: {x: pv.bounds.left + pv.w/2, y: pv.bounds.top + pv.h/2} }; })()`);
+  if (r.err) log('DBG ' + r.err);
+  await drag(win, r.from, r.to, 16);
+  await sleep(400);
+  check(await js(win, `__pr.client.group('${r.gid}')?.table === __pr.client.pocketTable(__pr.getSettings().nickname).id`), 'кусочек перенесён в карман перетаскиванием');
+}
+await js(win, `__pr.setSettings({ showMinimap: true })`);
+await sleep(600);
+check(await js(win, `getComputedStyle(document.querySelector('.minimap')).display !== 'none' && document.querySelector('.minimap canvas').width > 50`), 'мини-карта показана');
+await js(win, `(() => { const G=__pr.game; G.lastPointer = {x: 800, y: 500}; G.magnifier.show(); })()`);
+await sleep(300);
+await shot(win, '10c-pocket-minimap-lens');
+check(await js(win, `!document.querySelector('.magnifier').classList.contains('hidden')`), 'лупа показывается');
+await js(win, `__pr.game.magnifier.hide(); __pr.game.pocket.toggle(false); __pr.setSettings({ showMinimap: false })`);
+{
+  const keys = await import('../src/renderer/js/keys.js').catch(() => null);
+  await js(win, `(async () => { const k = await import('./js/keys.js'); k.setBinding('preview', 0, 'KeyY'); })()`);
+  const before = await js(win, `__pr.game.preview.isOpen()`);
+  key(win, 'Y');
+  await sleep(200);
+  check(await js(win, `__pr.game.preview.isOpen()`) !== before, 'переназначенная клавиша (Y → картинка) работает');
+  await js(win, `(async () => { const k = await import('./js/keys.js'); k.resetKeymap(); if (__pr.game.preview.isOpen()) __pr.game.preview.toggle(); })()`);
+}
+// видео сборки
+{
+  const v = await js(win, `(async () => {
+    const m = await import('./js/video.js');
+    const text = await window.api.timeline();
+    const lines = text.split('\\n').filter(Boolean).map(JSON.parse);
+    const S = { ...__pr.getSettings(), videoSeconds: 2, videoHold: 1, videoRes: 720, videoFps: 24, videoFormat: 'mp4', videoCamera: 'follow' };
+    const r = await m.renderVideo(__pr.game, lines, S, () => {}, { v: false });
+    return { lines: lines.length, bytes: r.buffer.byteLength, ext: r.ext };
+  })()`);
+  check(v.lines > 3 && v.bytes > 10000, `видео сборки собрано: ${v.ext}, ${(v.bytes / 1024).toFixed(0)} КБ, записей ходов ${v.lines}`);
+}
+
 // ---- сеть: открываем для LAN, второй игрок заходит из другого окна ----
 const lan = await js(win, `window.api.lanStart(47811)`);
 check(lan.port === 47811, 'комната открыта для сети на порту 47811, адресов: ' + lan.addresses.length);
@@ -255,7 +318,7 @@ check(await js(win, `__pr.client.players.length`) === 2, 'у хозяина 2 и
 check(await js(guest, `__pr.client.geo.count === ${st1.n} && !__pr.client.isHost`), 'гость получил ту же комнату');
 
 // гость двигает кусочек — хозяин видит
-const gMove = await js(guest, `(() => { const C=__pr.client; const g=Object.values(C.state.groups).find(g=>g.pieces.length===1 && !g.locked && g.table!=='box'); C.send({t:'place', items:[{gid:g.id, x:g.x+333, y:g.y+111}], snap:false}); return {gid:g.id, x:g.x+333}; })()`);
+const gMove = await js(guest, `(() => { const C=__pr.client; const g=Object.values(C.state.groups).find(g=>g.pieces.length===1 && !g.locked && g.table==='main'); C.send({t:'place', items:[{gid:g.id, x:g.x+33, y:g.y+11}], snap:false}); return {gid:g.id, x:g.x+33}; })()`);
 await sleep(500);
 check(Math.abs(await js(win, `__pr.client.group('${gMove.gid}').x`) - gMove.x) < 0.01, 'движение гостя видно у хозяина');
 // курсор гостя
@@ -266,6 +329,15 @@ await sleep(500);
 await shot(win, '11-host-with-guest');
 await shot(guest, '12-guest-view');
 
+// права: хозяин запрещает гостю двигать кусочки
+{
+  await js(win, `__pr.client.send({ t: 'perms', name: 'Друг', rights: { move: false } })`);
+  await sleep(500);
+  const r = await js(guest, `(async () => { const C=__pr.client; const g=Object.values(C.state.groups).find(g=>g.pieces.length===1 && g.table==='main' && !g.locked); const x0 = g.x; const res = await C.request({t:'grab', gids:[g.id]}, 'grabbed'); return { denied: res.denied.length, can: C.can('move') }; })()`);
+  check(r.denied === 1 && r.can === false, 'хозяин запретил гостю двигать кусочки — сервер не даёт');
+  await js(win, `__pr.client.send({ t: 'perms', name: 'Друг', rights: { move: true } })`);
+  await sleep(300);
+}
 // гость не может взять кусочек, который держит хозяин
 const holdRes = await js(win, `(async()=>{ const C=__pr.client; const g=Object.values(C.state.groups).find(g=>g.pieces.length===1 && g.table!=='box'); const r=await C.request({t:'grab', gids:[g.id]}, 'grabbed'); return g.id; })()`);
 const gDenied = await js(guest, `(async()=>{ const r=await __pr.client.request({t:'grab', gids:['${holdRes}']}, 'grabbed'); return r.denied.length; })()`);

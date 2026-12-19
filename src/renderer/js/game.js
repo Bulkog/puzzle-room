@@ -12,6 +12,10 @@ import { ChatBox, openInvite, openStats, openRoomSettings, openHelp, showComplet
 import { planSort, planSpread, planGrid, relaxApart } from './sorting.js';
 import { BoxOverlay } from './box.js';
 import { iconSvg } from './icons.js';
+import { Hud } from './hud.js';
+import { actionFor } from './keys.js';
+import { openVideo } from './video.js';
+import { Pocket, Minimap, Magnifier } from './extras.js';
 
 const DRAG_SEND_MS = 45;
 const CURSOR_SEND_MS = 60;
@@ -34,6 +38,7 @@ export class Game {
     this.cams = new Map();
     this.sortedCache = new Map();
     this.undoStack = [];
+    this.flashes = [];
     this.isDirty = true;
     this.lastPointer = { x: 0, y: 0 };
     this.activeView = null;
@@ -51,6 +56,7 @@ export class Game {
     root.innerHTML = '';
     const loading = el('div', { class: 'loading' }, el('div', { class: 'loading-title' }, 'Нарезаю кусочки…'), el('div', { class: 'bar' }, el('div', { class: 'bar-fill' })));
     root.append(loading);
+    { const o = this.client.state.options; this.lightKey = [o.flip, o.rotation, o.fairLight].join(); }
     this.art = await this.makeSprites((p) => { loading.querySelector('.bar-fill').style.width = Math.round(p * 100) + '%'; });
     loading.remove();
     this.buildDom();
@@ -73,6 +79,8 @@ export class Game {
     return buildSprites(C.geo, C.image, {
       pieceShadow: S.pieceShadow, pieceBevel: S.pieceBevel, lightAngle: S.lightAngle, outline: S.outline, quality: S.quality, mipmaps: S.mipmaps,
       backs, backColor: S.backColor, backPattern: S.backPattern,
+      fairLight: !!C.state.options.rotation && C.state.options.fairLight !== false,
+      backImage: C.backImage || null,
     }, onProgress);
   }
 
@@ -86,6 +94,8 @@ export class Game {
         if (v === this.spriteVersion) { this.art = art; this.box?.redrawBag(); this.sceneChanged(); }
       }, 450);
     }
+    if ('renderScale' in patch) for (const v of this.views) v.resize();
+    if ('hudPos' in patch || 'hudSize' in patch || 'showZoomPill' in patch) { this.zoomPill && (this.zoomPill.style.display = getSettings().showZoomPill ? '' : 'none'); this.hud?.layout(); }
     if ('showUserList' in patch || 'showChat' in patch) this.updatePlayers();
     if ('showTimer' in patch || 'showProgress' in patch) this.updateTopbar();
   }
@@ -99,6 +109,9 @@ export class Game {
     window.removeEventListener('pointermove', this.onWinMove, true);
     window.removeEventListener('pointerup', this.onWinUp, true);
     for (const v of this.views) v.destroy();
+    this.hud?.destroy();
+    this.minimap?.destroy();
+    this.magnifier?.destroy();
     closeMenu();
     this.root.innerHTML = '';
   }
@@ -125,6 +138,10 @@ export class Game {
     this.windowLayer.append(this.preview.root);
     this.hint = el('div', { class: 'hold-hint hidden' });
     this.workspace.append(this.hint);
+    this.pocket = new Pocket(this);
+    this.workspace.append(this.pocket.root);
+    this.magnifier = new Magnifier(this);
+    this.workspace.append(this.magnifier.root);
 
     const b = (ic, tip, onclick, cls = '') => el('button', { class: 'hud-btn ' + cls, 'data-tip': tip, onclick, html: iconSvg(ic, 19) });
     this.crumbs = el('div', { class: 'crumbs' });
@@ -136,32 +153,35 @@ export class Game {
     this.btnPreview = b('image', 'Картинка-образец (R)', () => this.togglePreview());
     this.btnPanel = b('menu', 'Столы (Tab)', () => this.panel.toggle());
 
-    this.topbar.append(
-      el('div', { class: 'hud-pill hud-left' },
-        this.btnPanel,
-        el('div', { class: 'hud-room' },
-          el('div', { class: 'tb-room-name', 'data-tip': 'Переименовать', onclick: () => this.renameRoom() }, C.state.name),
-          this.crumbs)),
-      el('div', { class: 'hud-pill hud-center' }, this.progressEl, this.timeEl),
-      el('div', { class: 'hud-pill hud-right' },
-        this.btnPreview, this.btnEdges, this.btnGhost,
-        b('layout', 'Раскладка и сортировка', (e) => this.sortMenu(e.currentTarget)),
-        el('span', { class: 'hud-sep' }),
-        this.playersEl,
-        b('wifi', C.isHost ? 'Пригласить друга' : 'Сеть', () => openInvite(this)),
-        b('chart', 'Статистика', () => openStats(this)),
-        b('palette', 'Внешний вид и настройки', () => openSettings(this)),
-        b('sliders', 'Правила комнаты', () => openRoomSettings(this)),
-        b('help', 'Управление (F1)', () => openHelp()),
-        el('span', { class: 'hud-sep' }),
-        b('expand', 'Полный экран (F11)', () => window.api.toggleFullscreen()),
-        b('exit', 'Выйти в список комнат', () => this.exit(), 'exit')),
-    );
+    this.hud = new Hud(this.topbar);
+    this.hud.add('left', el('div', { class: 'hud-pill hud-left' },
+      this.btnPanel,
+      el('div', { class: 'hud-room' },
+        el('div', { class: 'tb-room-name', 'data-tip': 'Переименовать', onclick: () => this.renameRoom() }, C.state.name),
+        this.crumbs)));
+    this.hud.add('center', el('div', { class: 'hud-pill hud-center' }, this.progressEl, this.timeEl));
+    this.btnLayout = b('layout', 'Раскладка и сортировка', (e) => this.sortMenu(e.currentTarget));
+    this.btnVideo = b('film', 'Видео сборки', () => openVideo(this));
+    this.hud.add('right', el('div', { class: 'hud-pill hud-right' },
+      this.btnPreview, this.btnEdges, this.btnGhost, this.btnLayout,
+      b('pocket', 'Карман (K)', () => this.pocket.toggle()),
+      b('map', 'Мини-карта (M)', () => this.minimap.toggle()),
+      el('span', { class: 'hud-sep' }),
+      this.playersEl,
+      b('wifi', C.isHost ? 'Пригласить друга и права игроков' : 'Сеть', () => openInvite(this)),
+      b('chart', 'Статистика', () => openStats(this)),
+      this.btnVideo,
+      b('palette', 'Внешний вид и настройки', () => openSettings(this)),
+      b('sliders', 'Правила комнаты', () => openRoomSettings(this)),
+      b('help', 'Управление (F1)', () => openHelp()),
+      el('span', { class: 'hud-sep' }),
+      b('expand', 'Полный экран (F11)', () => window.api.toggleFullscreen()),
+      b('exit', 'Выйти в список комнат', () => this.exit(), 'exit')));
 
-    // зум внизу слева
+    // зум
     this.zoomEl = el('span', { class: 'zoom-val', 'data-tip': 'Весь стол (Home)', onclick: () => this.mainView.fitBoard() }, '100%');
     const zb = (ic, tip, fn) => el('button', { class: 'hud-btn small', 'data-tip': tip, onclick: fn, html: iconSvg(ic, 17) });
-    this.workspace.append(el('div', { class: 'hud-pill hud-zoom' },
+    this.zoomPill = this.hud.add('zoom', el('div', { class: 'hud-pill hud-zoom' },
       zb('minus', 'Отдалить (−)', () => this.zoomBy(0.8)),
       this.zoomEl,
       zb('plus', 'Приблизить (+)', () => this.zoomBy(1.25)),
@@ -169,6 +189,11 @@ export class Game {
       zb('home', 'Весь стол (Home)', () => this.mainView.fitBoard()),
       zb('focus', 'Все кусочки (End)', () => this.mainView.fitAll()),
       zb('undo', 'Отменить (Ctrl+Z)', () => this.undo())));
+    this.zoomPill.style.display = getSettings().showZoomPill ? '' : 'none';
+    this.minimap = new Minimap(this);
+    this.hud.add('minimap', this.minimap.root);
+    this.minimap.applyRules();
+    if (getSettings().pocketOpen) setTimeout(() => this.pocket.toggle(true), 300);
 
     this.updateCrumbs();
     this.updatePlayers();
@@ -191,8 +216,16 @@ export class Game {
   }
 
   applyRestrictions() {
-    this.btnPreview.style.display = this.opt.noPreview ? 'none' : '';
-    if (this.opt.noPreview && this.preview.isOpen()) this.preview.toggle();
+    const o = this.opt;
+    this.btnPreview.style.display = o.noPreview ? 'none' : '';
+    if (o.noPreview && this.preview.isOpen()) this.preview.toggle();
+    this.btnEdges.style.display = o.noEdgeHighlight ? 'none' : '';
+    if (o.noEdgeHighlight && this.edgesOnly) { this.edgesOnly = false; this.btnEdges.classList.remove('on'); }
+    this.btnGhost.style.display = o.noGhost ? 'none' : '';
+    if (o.noGhost && this.ghost) { this.ghost = false; this.btnGhost.classList.remove('on'); }
+    this.minimap?.applyRules();
+    this.hud?.layout();
+    this.sceneChanged();
   }
 
   addView(v) { this.views.push(v); this.attachInput(v); return v; }
@@ -208,8 +241,9 @@ export class Game {
     const on = (ev, fn) => this.unsub.push(C.on(ev, fn));
     on('groups', (m) => {
       this.groupsChanged();
+      this.pocket?.update();
       for (const id of m.del || []) this.selection.delete(id);
-      if (m.flip && m.by !== C.you) sfx.flip();
+      if (m.flip && m.by !== C.you && getSettings().remoteSounds) sfx.flip();
       this.updateBox();
       this.updateTopbar();
     });
@@ -236,7 +270,11 @@ export class Game {
         this.sceneChanged();
       }
     });
-    on('snap', () => sfx.snap());
+    on('snap', (m) => {
+      if (m.by !== C.you && !getSettings().remoteSounds) return;
+      sfx.snap(m.big);
+      if (getSettings().snapFlash) this.flashSnap(m);
+    });
     on('drag', () => this.dirty());
     on('cursor', () => this.dirty());
     on('tables', () => {
@@ -249,18 +287,35 @@ export class Game {
     });
     on('options', async () => {
       this.sceneChanged(); this.applyRestrictions(); this.updateBox();
-      if (this.client.state.options.flip && !this.art.backLevels) { this.art = await this.makeSprites(); this.sceneChanged(); }
+      const o = this.client.state.options;
+      const key = [o.flip, o.rotation, o.fairLight].join();
+      if (key !== this.lightKey) {
+        const first = this.lightKey === undefined;
+        this.lightKey = key;
+        if (!first) { this.art = await this.makeSprites(); this.sceneChanged(); }
+      }
     });
     on('players', () => this.updatePlayers());
     on('stats', () => this.updateTopbar());
     on('roomName', () => { this.topbar.querySelector('.tb-room-name').textContent = C.state.name; });
-    on('complete', () => { this.updateTopbar(); sfx.complete(); setTimeout(() => showComplete(this), 500); });
+    on('complete', () => {
+      this.updateTopbar();
+      const g = Object.values(C.state.groups)[0];
+      if (g) {
+        if (g.table !== this.mainView.table) this.showTable(g.table);
+        this.mainView.fit(C.groupWorldBox(g), 0.08);
+        this.celebrate = { gid: g.id, t0: performance.now() + 250 };
+      }
+      sfx.complete();
+      setTimeout(() => showComplete(this), 2600);
+    });
     on('resync', () => { this.selection.clear(); this.groupsChanged(); this.panel.render(); this.updateBox(); });
     on('chat', (m) => this.chat.add(m));
     on('system', (m) => this.chat.system(m.text));
     on('kicked', (m) => { toast(m.reason || 'Комната закрыта', 'warn', 5000); this.exit(true); });
     on('close', () => { toast('Соединение с комнатой потеряно', 'error', 5000); this.exit(true); });
     on('error', (m) => toast(m.text || 'Ошибка', 'error'));
+    on('denied', (m) => { toast(m.text, 'warn', 2200); if (this.drag) this.endDrag(false); });
   }
 
   groupsChanged() {
@@ -293,11 +348,14 @@ export class Game {
   loop(now) {
     this.raf = requestAnimationFrame(this.loop);
     const S = getSettings();
-    const animating = this.anims.size > 0 || this.client.remoteDrags.size > 0 || (S.selectPulse && this.selection.size > 0);
+    if (S.fpsCap > 0 && now - (this.lastFrame || 0) < 1000 / S.fpsCap - 1) return;
+    this.lastFrame = now;
+    const animating = this.anims.size > 0 || this.client.remoteDrags.size > 0 || (S.selectPulse && this.selection.size > 0) || this.flashes.length > 0 || !!this.celebrate;
     if (!this.isDirty && !animating) return;
     this.isDirty = false;
     for (const [gid, a] of this.anims) if (now > a.t0 + a.dur) { this.anims.delete(gid); this.sceneVersion++; }
     for (const v of this.views) v.render(now);
+    this.minimap?.tick(now);
     this.updateZoomLabel();
   }
 
@@ -352,6 +410,7 @@ export class Game {
   onHoverMove(v, e) {
     this.activeView = v;
     this.lastPointer = { x: e.clientX, y: e.clientY };
+    if (this.magnifier?.on) this.magnifier.place();
     if (this.drag || this.pan || this.rectView) return;
     v.updateBounds();
     const w = v.toWorld(e.clientX, e.clientY);
@@ -455,6 +514,7 @@ export class Game {
 
   onMove(e) {
     this.lastPointer = { x: e.clientX, y: e.clientY };
+    if (this.magnifier?.on) requestAnimationFrame(() => this.magnifier.place());
     if (this.pan) {
       const p = this.pan, dx = e.clientX - p.sx, dy = e.clientY - p.sy;
       if (Math.abs(dx) + Math.abs(dy) > 3) p.moved = true;
@@ -475,7 +535,7 @@ export class Game {
     const D = this.drag;
     if (!D) return;
     D.cx = e.clientX; D.cy = e.clientY;
-    if (Math.abs(D.cx - D.sx) + Math.abs(D.cy - D.sy) > 3) D.moved = true;
+    if (Math.abs(D.cx - D.sx) + Math.abs(D.cy - D.sy) > getSettings().dragThreshold) D.moved = true;
     for (const v of this.views) v.updateBounds();
     const over = this.viewAt(e.clientX, e.clientY);
     D.overView = over;
@@ -564,6 +624,7 @@ export class Game {
 
   commitDrag(D, view) {
     const C = this.client;
+    { const w = view.toWorld(D.cx, D.cy); this.lastSnapPoint = { x: w.x, y: w.y, table: view.table }; }
     const items = D.items.map((it) => {
       const p = this.dragPose(it, view, D);
       const g = C.group(it.gid);
@@ -588,6 +649,7 @@ export class Game {
         return;
       }
     }
+    if (this.drag && S.wheelDuringDrag === 'rotate' && this.opt.rotation) { this.rotateDrag(d > 0 ? 1 : -1); return; }
     let factor = Math.pow(1.0018, -d * (e.deltaMode === 1 ? 30 : 1) * S.zoomSpeed);
     if (S.invertZoom) factor = 1 / factor;
     v.zoomAt(e.clientX, e.clientY, factor);
@@ -604,6 +666,16 @@ export class Game {
     sfx.rotate();
     this.dirty();
     this.sendDrag();
+  }
+
+  // вспышка-круг в месте соединения
+  flashSnap(m) {
+    const C = this.client;
+    const g = (m.gid && C.group(m.gid)) || null;
+    const p = this.lastSnapPoint;
+    if (!p) return;
+    this.flashes.push({ x: p.x, y: p.y, table: p.table, t0: performance.now() });
+    if (this.flashes.length > 12) this.flashes.shift();
   }
 
   showHint(text) { this.hint.textContent = text; this.hint.classList.remove('hidden'); }
@@ -769,7 +841,13 @@ export class Game {
     sfx.drop();
   }
 
+  cheat(key, what) {
+    if (this.opt[key]) { toast(`${what} выключено правилами комнаты`, 'info', 1600); return true; }
+    return false;
+  }
+
   spread(ids, view = this.activeView || this.mainView) {
+    if (this.cheat('noAlign', 'Ровная раскладка выделенных')) return;
     const C = this.client;
     const gs = ids.map((id) => C.group(id)).filter((g) => g && !g.locked && g.table === view.table);
     if (!gs.length) return;
@@ -786,6 +864,7 @@ export class Game {
   }
 
   spreadAllLoose(view = this.activeView || this.mainView) {
+    if (this.cheat('noSpreadAll', 'Авто-раскладка всех кусочков')) return;
     const C = this.client;
     const singles = this.sortedGroups(view.table).filter((g) => g.pieces.length === 1 && !g.locked && !(g.heldBy && g.heldBy !== C.you));
     if (!singles.length) { toast('На этом столе нет отдельных кусочков', 'info'); return; }
@@ -857,6 +936,8 @@ export class Game {
   }
 
   async autoSort(mode, param) {
+    if (this.cheat({ edges: 'noAutoEdges', color: 'noAutoColor', shape: 'noAutoShape' }[mode], 'Эта авто-сортировка')) return;
+    if (!this.client.can('tables')) { toast('Хозяин запретил создавать мини-столы', 'warn'); return; }
     const C = this.client;
     const v = this.activeView || this.mainView;
     const plan = await planSort(C, this, v.table, mode, param);
@@ -882,14 +963,14 @@ export class Game {
   sortItems() {
     const t = this.targets();
     return [
-      { icon: 'grid', label: 'Разложить ровно все отдельные кусочки', action: () => this.spreadAllLoose() },
-      { icon: 'layout', label: 'Разложить выделенные ровно', key: 'Пробел', action: () => this.spread(t), disabled: !t.length },
+      this.opt.noSpreadAll ? null : { icon: 'grid', label: 'Разложить ровно все отдельные кусочки', action: () => this.spreadAllLoose() },
+      this.opt.noAlign ? null : { icon: 'layout', label: 'Разложить выделенные ровно', key: 'Пробел', action: () => this.spread(t), disabled: !t.length },
       { icon: 'spread', label: 'Раздвинуть выделенные', key: 'Alt+Пробел', action: () => this.spreadApart(t), disabled: t.length < 2 },
       { icon: 'gather', label: 'Собрать выделенные в кучку', key: 'Shift+Пробел', action: () => this.gather(t), disabled: !t.length },
       '-',
-      { icon: 'frame', label: 'Авто: края и середина', action: () => this.autoSort('edges') },
-      { icon: 'color', label: 'Авто: по цвету', sub: [3, 4, 5, 6, 8].map((k) => ({ label: `${k} групп`, action: () => this.autoSort('color', k) })) },
-      { icon: 'shape', label: 'Авто: по форме (кол-во ушек)', action: () => this.autoSort('shape') },
+      this.opt.noAutoEdges ? null : { icon: 'frame', label: 'Авто: края и середина', action: () => this.autoSort('edges') },
+      this.opt.noAutoColor ? null : { icon: 'color', label: 'Авто: по цвету', sub: [3, 4, 5, 6, 8].map((k) => ({ label: `${k} групп`, action: () => this.autoSort('color', k) })) },
+      this.opt.noAutoShape ? null : { icon: 'shape', label: 'Авто: по форме (кол-во ушек)', action: () => this.autoSort('shape') },
       '-',
       { icon: 'flip', label: 'Перевернуть все лицом вверх', action: () => this.client.send({ t: 'options', patch: { flipAllUp: true } }), disabled: !Object.values(this.client.state.groups).some((g) => g.flipped) },
     ];
@@ -917,7 +998,7 @@ export class Game {
         { icon: 'send', label: `Отправить на стол (${n})`, sub: tablesSub.length ? tablesSub : [{ label: 'Нет других столов', disabled: true }], disabled: !n },
         { icon: 'add', label: 'Новый мини-стол из выделенного', key: 'N', action: () => this.newTableFromSelection(), disabled: !n },
         '-',
-        { icon: 'layout', label: 'Разложить ровно', key: 'Пробел', action: () => this.spread(ids), disabled: n < 2 },
+        this.opt.noAlign ? null : { icon: 'layout', label: 'Разложить ровно', key: 'Пробел', action: () => this.spread(ids), disabled: n < 2 },
         { icon: 'spread', label: 'Раздвинуть', key: 'Alt+Пробел', action: () => this.spreadApart(ids), disabled: n < 2 },
         { icon: 'gather', label: 'Собрать в кучку', key: 'Shift+Пробел', action: () => this.gather(ids), disabled: n < 2 },
       ]);
@@ -942,7 +1023,10 @@ export class Game {
   // ======================= клавиатура =======================
   bindKeys() {
     this.onKeyDown = (e) => this.keyDown(e);
+    this.onKeyUp = (e) => { if (this.magnifier && actionFor({ ...e, ctrlKey: false, altKey: false, shiftKey: false, code: e.code }) === 'magnifier') this.magnifier.hide(); };
     window.addEventListener('keydown', this.onKeyDown, true);
+    window.addEventListener('keyup', this.onKeyUp, true);
+    this.unsub.push(() => window.removeEventListener('keyup', this.onKeyUp, true));
   }
 
   keyDown(e) {
@@ -951,44 +1035,44 @@ export class Game {
     const C = this.client, S = getSettings();
     const v = this.activeView || this.mainView;
     const code = e.code;
-    const ctrl = e.ctrlKey || e.metaKey;
+    const action = actionFor(e);
+    const t = () => (this.drag ? [] : this.targets());
+    const run = {
+      undo: () => this.undo(),
+      selectAll: () => this.selectAll(v),
+      deselect: () => { if (this.drag?.clickMode) this.endDrag(true); this.selection.clear(); closeMenu(); this.dirty(); },
+      align: () => !e.repeat && this.spread(this.targets(), v),
+      gather: () => !e.repeat && this.gather(this.targets()),
+      spreadApart: () => !e.repeat && this.spreadApart(this.targets()),
+      rotL: () => this.rotate(t(), -1),
+      rotR: () => this.rotate(t(), 1),
+      panUp: () => { v.cam.y -= 120 / v.cam.zoom; this.dirty(); },
+      panDown: () => { v.cam.y += 120 / v.cam.zoom; this.dirty(); },
+      flip: () => this.flip(this.targets()),
+      lock: () => this.toggleLock(this.targets()),
+      preview: () => this.togglePreview(),
+      edges: () => this.toggleEdges(),
+      ghost: () => this.toggleGhost(),
+      newTable: () => this.newTableFromSelection(),
+      handful: () => this.pour(S.handful),
+      panel: () => this.panel.toggle(),
+      pocket: () => this.pocket?.toggle(),
+      minimap: () => this.minimap?.toggle(),
+      magnifier: () => this.magnifier?.show(),
+      fitBoard: () => v.fitBoard(),
+      fitAll: () => v.fitAll(),
+      parent: () => { const tb = C.table(this.mainView.table); if (tb?.parent) this.showTable(tb.parent); },
+      chat: () => this.chat.focus(),
+      clearChat: () => this.chat.clear(),
+      help: () => openHelp(),
+      fullscreen: () => window.api.toggleFullscreen(),
+      zoomIn: () => this.zoomBy(1.25),
+      zoomOut: () => this.zoomBy(0.8),
+    };
     let handled = true;
-    if (code === 'KeyZ' && ctrl) this.undo();
-    else if (code === 'KeyA' && ctrl) this.selectAll(v);
-    else if (code === 'Escape') {
-      if (this.drag?.clickMode) this.endDrag(true);
-      this.selection.clear(); closeMenu(); this.dirty();
-    }
-    else if (code === 'Space') {
-      if (!e.repeat) {
-        const t = this.targets();
-        if (e.shiftKey) this.gather(t);
-        else if (e.altKey) this.spreadApart(t);
-        else this.spread(t, v);
-      }
-    }
-    else if (code === 'ArrowLeft' && !ctrl) this.rotate(this.drag ? [] : this.targets(), -1);
-    else if (code === 'ArrowRight' && !ctrl) this.rotate(this.drag ? [] : this.targets(), 1);
-    else if (code === 'ArrowUp' || code === 'ArrowDown') {
-      v.cam.y += (code === 'ArrowUp' ? -1 : 1) * 120 / v.cam.zoom; this.dirty();
-    }
-    else if (code === 'KeyF' && !ctrl) this.flip(this.targets());
-    else if (code === 'KeyL' && !ctrl) this.toggleLock(this.targets());
-    else if ((code === 'KeyR' || code === 'KeyP') && !ctrl) this.togglePreview();
-    else if (code === 'KeyB' && !ctrl) this.toggleEdges();
-    else if (code === 'KeyO' && !ctrl) this.toggleGhost();
-    else if (code === 'KeyN' && !ctrl) this.newTableFromSelection();
-    else if (code === 'KeyH' && !ctrl) this.pour(S.handful);
-    else if (code === 'Tab') this.panel.toggle();
-    else if (code === 'Home') v.fitBoard();
-    else if (code === 'End') v.fitAll();
-    else if (code === 'Backspace') { const t = C.table(this.mainView.table); if (t?.parent) this.showTable(t.parent); }
-    else if (code === 'Enter') this.chat.focus();
-    else if (code === 'Delete') this.chat.clear();
-    else if (code === 'F1') openHelp();
-    else if (code === 'F11') window.api.toggleFullscreen();
-    else if (S.boardKeys && !ctrl && !e.altKey && !e.shiftKey && SECTION_KEYS.includes(code)) v.jumpSection(SECTION_KEYS.indexOf(code));
-    else if (/^Digit[0-9]$/.test(code)) {
+    if (action && run[action]) run[action]();
+    else if (S.boardKeys && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && SECTION_KEYS.includes(code)) v.jumpSection(SECTION_KEYS.indexOf(code));
+    else if (/^Digit[0-9]$/.test(code) && !e.ctrlKey) {
       const n = +code.slice(5);
       const entry = C.tableOrder()[n];
       if (entry) {
@@ -997,8 +1081,6 @@ export class Game {
         else this.showTable(entry.t.id);
       }
     }
-    else if (code === 'Equal' || code === 'NumpadAdd') v.zoomAt(v.bounds.left + v.w / 2, v.bounds.top + v.h / 2, 1.25);
-    else if (code === 'Minus' || code === 'NumpadSubtract') v.zoomAt(v.bounds.left + v.w / 2, v.bounds.top + v.h / 2, 0.8);
     else handled = false;
     if (handled) { e.preventDefault(); e.stopPropagation(); }
   }
@@ -1009,6 +1091,7 @@ export class Game {
   }
 
   toggleEdges() {
+    if (!this.edgesOnly && this.cheat('noEdgeHighlight', 'Подсветка краёв')) return;
     this.edgesOnly = !this.edgesOnly;
     setSettings({ edgeHighlight: this.edgesOnly });
     this.btnEdges.classList.toggle('on', this.edgesOnly);
@@ -1016,6 +1099,7 @@ export class Game {
   }
 
   toggleGhost() {
+    if (!this.ghost && this.cheat('noGhost', 'Подложка')) return;
     this.ghost = !this.ghost;
     this.btnGhost.classList.toggle('on', this.ghost);
     if (this.ghost && !this.largestGroup(this.mainView.table)) toast('Подложка появится, когда соберёшь хотя бы 2 кусочка вместе', 'info', 2500);

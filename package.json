@@ -1,6 +1,6 @@
 {
   "name": "puzzle-room",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Пазлы из своих картинок: комнаты, мини-столы, игра по локальной сети",
   "main": "src/main/main.js",
   "scripts": {
@@ -16,6 +16,8 @@
   "author": "Puzzle Room",
   "license": "MIT",
   "dependencies": {
+    "mp4-muxer": "^5.2.2",
+    "webm-muxer": "^5.1.4",
     "ws": "^8.23.4"
   },
   "devDependencies": {

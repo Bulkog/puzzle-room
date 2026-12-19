@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Menu, shell, clipboard } from 'electron';
+import { app, BrowserWindow, ipcMain, Menu, shell, clipboard, dialog } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -102,11 +102,19 @@ app.whenReady().then(() => {
     closeHost();
     const state = storage.loadState(id);
     const image = storage.loadImage(state);
-    host = new RoomHost({ state, image, onChange: scheduleSave });
+    host = new RoomHost({ state, image, onChange: scheduleSave, timelinePath: storage.timelinePath(id) });
     const port = await host.startLocal();
     return { url: `ws://127.0.0.1:${port}` };
   });
   ipcMain.handle('room:close', () => { closeHost(); return true; });
+  ipcMain.handle('room:timeline', () => (host ? host.timelineText() : ''));
+  ipcMain.handle('file:save', async (_e, { name, data, ext, label }) => {
+    const r = await dialog.showSaveDialog(win, { defaultPath: name, filters: [{ name: label || ext.toUpperCase(), extensions: [ext] }] });
+    if (r.canceled || !r.filePath) return null;
+    fs.writeFileSync(r.filePath, Buffer.from(data));
+    return r.filePath;
+  });
+  ipcMain.handle('file:show', (_e, p) => { shell.showItemInFolder(p); return true; });
 
   ipcMain.handle('lan:start', async (_e, port) => {
     if (!host) throw new Error('Комната не открыта');
