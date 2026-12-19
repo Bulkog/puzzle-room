@@ -147,7 +147,8 @@ export function openStats(game) {
       snaps.length ? el('div', { class: 'snap-bars' }, ...snaps.map(([name, n]) => el('div', { class: 'snap-bar' },
         el('span', { class: 'snap-name' }, name),
         el('div', { class: 'pbar' }, el('div', { class: 'pbar-fill', style: { width: (n / total * 100) + '%' } })),
-        el('span', { class: 'snap-n' }, n)))) : el('div', { class: 'sp-muted' }, 'Пока ни одного соединения'),
+        el('span', { class: 'snap-n' }, n),
+        el('span', { class: 'snap-n' }, '★ ' + ((C.state.stats.points || {})[name] || 0))))) : el('div', { class: 'sp-muted' }, 'Пока ни одного соединения'),
     ),
   });
 }
@@ -261,7 +262,7 @@ export function showComplete(game) {
         el('tr', {}, el('td', {}, 'Кусочков'), el('td', {}, C.geo.count)),
         el('tr', {}, el('td', {}, 'Время'), el('td', {}, fmtTime(s.activeMs || 0))),
         el('tr', {}, el('td', {}, 'Перемещений'), el('td', {}, s.moves || 0)),
-        ...snaps.map(([n, k]) => el('tr', {}, el('td', {}, n), el('td', {}, k + ' соединений'))))),
+        ...snaps.map(([n, k]) => el('tr', {}, el('td', { 'data-notr': '' }, n), el('td', {}, `${k} соединений · ★ ${(s.points || {})[n] || 0}`))))),
     buttons: [{ label: 'Полюбоваться', kind: 'primary' }, { label: 'В список комнат', onClick: () => game.exit(true) }],
     onClose: () => canvas.remove(),
   });

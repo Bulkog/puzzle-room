@@ -39,6 +39,7 @@ export class Game {
     this.sortedCache = new Map();
     this.undoStack = [];
     this.flashes = [];
+    this.floats = []; // всплывающие «+10» за соединения
     this.isDirty = true;
     this.lastPointer = { x: 0, y: 0 };
     this.activeView = null;
@@ -271,8 +272,14 @@ export class Game {
       }
     });
     on('snap', (m) => {
+      if (m.points) { C.state.stats.points = m.points; this.updateTopbar(); this.updatePlayers?.(); }
+      if (m.by === C.you && m.pts && getSettings().showPoints !== false && this.lastSnapPoint) {
+        this.floats.push({ ...this.lastSnapPoint, text: '+' + m.pts, combo: m.combo, t0: performance.now() });
+        if (this.floats.length > 10) this.floats.shift();
+        this.dirty();
+      }
       if (m.by !== C.you && !getSettings().remoteSounds) return;
-      sfx.snap(m.big);
+      sfx.snap(m.big, m.combo);
       if (getSettings().snapFlash) this.flashSnap(m);
     });
     on('drag', () => this.dirty());
@@ -351,7 +358,7 @@ export class Game {
     if (S.fpsCap > 0 && now - (this.lastFrame || 0) < 1000 / S.fpsCap - 1) return;
     this.lastFrame = now;
     const spreading = this.spreadStep(now);
-    const animating = spreading || this.anims.size > 0 || this.client.remoteDrags.size > 0 || (S.selectPulse && this.selection.size > 0) || this.flashes.length > 0 || !!this.celebrate;
+    const animating = spreading || this.floats.length > 0 || this.anims.size > 0 || this.client.remoteDrags.size > 0 || (S.selectPulse && this.selection.size > 0) || this.flashes.length > 0 || !!this.celebrate;
     if (!this.isDirty && !animating) return;
     this.isDirty = false;
     for (const [gid, a] of this.anims) if (now > a.t0 + a.dur) { this.anims.delete(gid); this.sceneVersion++; }
@@ -1284,7 +1291,7 @@ export class Game {
     this.playersEl.innerHTML = '';
     this.playersEl.style.display = S.showUserList && C.players.length > 1 ? '' : 'none';
     for (const p of C.players) {
-      this.playersEl.append(el('div', { class: 'avatar', style: { background: p.color }, 'data-tip': p.name + (p.host ? ' · хозяин' : '') + (p.id === C.you ? ' · ты' : '') }, p.name.slice(0, 1).toUpperCase()));
+      this.playersEl.append(el('div', { class: 'avatar', style: { background: p.color }, 'data-tip': p.name + (p.host ? ' · хозяин' : '') + (p.id === C.you ? ' · ты' : '') + ' · ★ ' + ((C.state.stats.points || {})[p.name] || 0) }, p.name.slice(0, 1).toUpperCase()));
     }
     this.chat.root.classList.toggle('solo', C.players.length < 2 || !S.showChat);
   }
@@ -1302,6 +1309,8 @@ export class Game {
       el('span', { class: 'hud-pct' }, `${Math.floor(p * 100)}%`),
       el('span', { class: 'hud-count' }, `${C.geo.count} шт.`),
     );
+    const myPts = (C.state.stats.points || {})[C.me?.name || getSettings().nickname] || 0;
+    if (S.showPoints !== false) this.progressEl.append(el('span', { class: 'hud-points', 'data-tip': 'Очки: 10 за соединение, серия соединений подряд — больше' }, '★ ' + myPts));
     this.progressEl.dataset.tip = `Соединено ${placed} из ${C.geo.count - 1}`;
     this.timeEl.innerHTML = iconSvg('clock', 15) + '<span>' + fmtTime(C.state.stats.activeMs || 0) + '</span>';
   }

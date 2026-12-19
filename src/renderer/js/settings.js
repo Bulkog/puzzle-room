@@ -72,7 +72,8 @@ export const DEFAULTS = {
   showCursors: true,
   showTimer: true,
   showProgress: true,
-  showLockBadges: true,
+  showLockBadges: false,
+  showPoints: true,
   showToasts: true,
   // стол
   tableTexture: 'wool',  // none | wool | sheer | leather | leather2 | jacquard | wood | felt | cork | marble
@@ -183,6 +184,8 @@ export function getSettings() {
     try { cur = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch {}
     cache = { ...DEFAULTS, ...(cur || { nickname: old.nickname || '', color: old.color || DEFAULTS.color, lastPort: old.lastPort || 47800, lastJoinAddress: old.lastJoinAddress || '' }) };
     if (!cache.nickname) cache.nickname = ({ ru: 'Игрок', uk: 'Гравець' }[cache.language] || 'Player') + Math.floor(Math.random() * 900 + 100);
+    // обновления значений по умолчанию для старых настроек
+    if ((cache.settingsRev || 0) < 1) { cache.showLockBadges = false; cache.settingsRev = 1; }
   }
   return cache;
 }

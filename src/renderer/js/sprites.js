@@ -1,7 +1,11 @@
 // Пути кусочков и готовые картинки-спрайты (упакованы в атласы, с уменьшенными копиями для отдаления)
 
 const ATLAS = 4096;
-const GAP = 8;
+// зазор между кусочками в атласе и выравнивание по 8 пикселей: на уменьшенных копиях (до 1/8)
+// соседние кусочки не «подтекают» друг в друга тонкими полосками по краю
+const GAP = 24;
+const ALIGN = 8;
+const up8 = (v) => Math.ceil(v / ALIGN) * ALIGN;
 const BUDGET = { high: 170e6, medium: 85e6, low: 36e6 };
 
 export function piecePath(p) {
@@ -112,12 +116,13 @@ export async function buildSprites(geo, image, opts, onProgress) {
   for (let i = 0; i < geo.pieces.length; i++) {
     const p = geo.pieces[i];
     const ox = p.bbox.x0 - pad, oy = p.bbox.y0 - pad;
-    const w = p.bbox.x1 - p.bbox.x0 + pad * 2, h = p.bbox.y1 - p.bbox.y0 + pad * 2;
-    const sw = Math.ceil(w * scale), sh = Math.ceil(h * scale);
-    if (cx + sw > ATLAS) { cx = 0; cy += rowH + GAP; rowH = 0; }
+    const w0 = p.bbox.x1 - p.bbox.x0 + pad * 2, h0 = p.bbox.y1 - p.bbox.y0 + pad * 2;
+    const sw = up8(Math.ceil(w0 * scale)), sh = up8(Math.ceil(h0 * scale));
+    const w = sw / scale, h = sh / scale; // мировой размер ровно под пиксели атласа — без растяжения
+    if (cx + sw > ATLAS) { cx = 0; cy = up8(cy + rowH + GAP); rowH = 0; }
     if (cy + sh > ATLAS) newAtlas();
     const sx = cx, sy = cy;
-    cx += sw + GAP; rowH = Math.max(rowH, sh);
+    cx = up8(cx + sw + GAP); rowH = Math.max(rowH, sh);
     paint(actx, p, paths[i], sx, sy, sw, sh, ox, oy, false);
     if (wantBacks) paint(bctx, p, paths[i], sx, sy, sw, sh, ox, oy, true);
     sprites[i] = { atlas: atlases.length - 1, sx, sy, sw, sh, ox, oy, w, h };

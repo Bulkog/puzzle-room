@@ -196,6 +196,7 @@ export class Room {
     this.pieceGroup = new Map();
     for (const g of Object.values(state.groups)) for (const p of g.pieces) this.pieceGroup.set(p, g.id);
     this.held = new Map(); // gid -> clientId
+    this.combo = new Map(); // игрок -> { n, t } — серия соединений подряд
     this.snapTol = Math.min(this.geo.pw, this.geo.ph) * (this.s.options.snap || 0.22);
     this.lastActivity = 0;
     this.lastTick = Date.now();
@@ -288,7 +289,7 @@ export class Room {
       touched.push(g.id);
     }
     if (touched.length) this.s.stats.moves++;
-    let snaps = 0;
+    let snaps = 0, points = 0, combo = 0;
     if (snap) {
       for (const gid of touched) {
         if (!this.s.groups[gid]) continue;
@@ -302,6 +303,16 @@ export class Room {
       if (snaps) {
         const key = playerName || 'Игрок';
         this.s.stats.snaps[key] = (this.s.stats.snaps[key] || 0) + snaps;
+        // очки: 10 за каждое соединение, серия соединений подряд (меньше 15 с между ними) даёт множитель до ×2
+        const now = Date.now();
+        const cs = this.combo.get(key) || { n: 0, t: 0 };
+        cs.n = now - cs.t < 15000 ? Math.min(cs.n + snaps, 10) : snaps - 1;
+        cs.t = now;
+        this.combo.set(key, cs);
+        points = Math.round(snaps * 10 * (1 + 0.1 * cs.n));
+        combo = cs.n;
+        this.s.stats.points ||= {};
+        this.s.stats.points[key] = (this.s.stats.points[key] || 0) + points;
       }
     }
     if (release) for (const gid of touched) if (this.held.get(gid) === clientId) this.held.delete(gid);
@@ -315,6 +326,8 @@ export class Room {
       upd: [...changed].filter((id) => this.s.groups[id]).map((id) => this.pub(this.s.groups[id])),
       del: [...removed],
       snaps,
+      points,
+      combo,
       completed,
     };
   }

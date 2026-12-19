@@ -282,7 +282,7 @@ export class RoomHost {
         const res = R.place(c.id, c.name, items, { snap: !!m.snap, release: !!m.release });
         this.broadcast({ t: 'groups', upd: res.upd, del: res.del, by: c.id });
         this.record(res.upd, res.del);
-        if (res.snaps) this.broadcast({ t: 'snap', by: c.id, n: res.snaps, big: res.upd.some((g) => g.pieces.length >= 25) });
+        if (res.snaps) this.broadcast({ t: 'snap', by: c.id, n: res.snaps, big: res.upd.some((g) => g.pieces.length >= 25), pts: res.points, combo: res.combo, points: R.s.stats.points });
         if (res.completed) this.broadcast({ t: 'complete', stats: R.s.stats });
         this.changed();
         break;

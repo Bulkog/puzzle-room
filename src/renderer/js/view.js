@@ -286,6 +286,30 @@ export class View {
         ctx.beginPath(); ctx.arc(s.x, s.y, 10 + t * size * z * 0.9, 0, Math.PI * 2); ctx.stroke();
       }
     }
+    // «+12» над местом соединения, поднимается и тает
+    if (G.floats.length) {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      G.floats = G.floats.filter((f) => now - f.t0 < 1300);
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      for (const f of G.floats) {
+        if (f.table !== this.table) continue;
+        const t = (now - f.t0) / 1300, s = this.toScreen(f.x, f.y);
+        const y = s.y - 18 - t * 46, a = t < 0.15 ? t / 0.15 : 1 - (t - 0.15) / 0.85;
+        const big = 1 + Math.min(10, f.combo || 0) * 0.06;
+        ctx.globalAlpha = Math.max(0, a);
+        ctx.font = `800 ${Math.round(20 * big)}px system-ui, 'Segoe UI', sans-serif`;
+        ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(0,0,0,.55)';
+        ctx.strokeText(f.text, s.x, y);
+        ctx.fillStyle = f.combo >= 3 ? '#ffd36b' : '#ffffff';
+        ctx.fillText(f.text, s.x, y);
+        if (f.combo >= 2) {
+          ctx.font = `700 12px system-ui, 'Segoe UI', sans-serif`;
+          ctx.strokeText('×' + (1 + 0.1 * f.combo).toFixed(1), s.x, y + 17);
+          ctx.fillText('×' + (1 + 0.1 * f.combo).toFixed(1), s.x, y + 17);
+        }
+      }
+      ctx.globalAlpha = 1; ctx.textAlign = 'start'; ctx.textBaseline = 'alphabetic';
+    }
     if (G.celebrate && this.isMain) this.drawCelebrate(ctx, now, k, offx, offy);
 
     // рамка выделения
