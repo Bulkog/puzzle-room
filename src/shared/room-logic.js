@@ -553,3 +553,24 @@ export class Room {
     return { x: (w.x0 + w.x1) / 2, y: (w.y0 + w.y1) / 2 };
   }
 }
+
+// Разбирает адрес подключения: IP[:порт] (ws://) или полную ссылку http(s):// / ws(s):// (например, для туннелей)
+export function parseJoinUrl(raw, defaultPort = 47800) {
+  const s = String(raw || '').trim();
+  if (!s || /\s/.test(s)) return null;
+  if (/^(wss?|https?):\/\//i.test(s)) {
+    let u;
+    try { u = new URL(s.replace(/^http/i, 'ws')); } catch { return null; }
+    if (!u.hostname) return null;
+    const out = u.toString();
+    return u.pathname === '/' && !u.search && !u.hash ? out.replace(/\/$/, '') : out;
+  }
+  let hostPort = s.replace(/\/.*$/, '');
+  if (!hostPort) return null;
+  const hasPort = /^\[[^\]]+\]:\d+$/.test(hostPort) || (!hostPort.startsWith('[') && /:\d+$/.test(hostPort));
+  if (!hasPort) hostPort += ':' + (defaultPort || 47800);
+  let u;
+  try { u = new URL('ws://' + hostPort); } catch { return null; }
+  if (!u.hostname || u.username || u.password) return null;
+  return u.toString().replace(/\/$/, '');
+}

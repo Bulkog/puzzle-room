@@ -1,6 +1,6 @@
 // Тесты логики прилипания: node test/logic.test.js
 import assert from 'node:assert/strict';
-import { createRoomState, Room } from '../src/shared/room-logic.js';
+import { createRoomState, Room, parseJoinUrl } from '../src/shared/room-logic.js';
 import { generatePuzzle, rotPoint, rotateGroupAround, chooseGrid } from '../src/shared/geometry.js';
 
 let passed = 0;
@@ -213,6 +213,30 @@ test('ровно N для обычных чисел', () => {
 test('простое число — ближайшее с подсказкой', () => {
   const g = chooseGrid(997, 1600, 1000);
   assert.ok(!g.exact && Math.abs(g.count - 997) <= 60 && g.loss <= 0.15);
+});
+
+console.log('Адреса подключения');
+test('IP и порт по умолчанию', () => {
+  assert.equal(parseJoinUrl('26.12.34.56:47800'), 'ws://26.12.34.56:47800');
+  assert.equal(parseJoinUrl('26.12.34.56', 47800), 'ws://26.12.34.56:47800');
+  assert.equal(parseJoinUrl('192.168.1.5', 48000), 'ws://192.168.1.5:48000');
+  assert.equal(parseJoinUrl('[::1]:47800'), 'ws://[::1]:47800');
+  assert.equal(parseJoinUrl('[::1]', 47800), 'ws://[::1]:47800');
+});
+test('https:// и wss:// ссылки (туннели)', () => {
+  assert.equal(parseJoinUrl('https://foo-bar.trycloudflare.com'), 'wss://foo-bar.trycloudflare.com');
+  assert.equal(parseJoinUrl('https://foo-bar.trycloudflare.com/'), 'wss://foo-bar.trycloudflare.com');
+  assert.equal(parseJoinUrl('wss://foo-bar.trycloudflare.com'), 'wss://foo-bar.trycloudflare.com');
+  assert.equal(parseJoinUrl('wss://example.com:8443/room?k=1'), 'wss://example.com:8443/room?k=1');
+  assert.equal(parseJoinUrl('http://example.com/ws'), 'ws://example.com/ws');
+  assert.equal(parseJoinUrl('ws://26.12.34.56:47800'), 'ws://26.12.34.56:47800');
+});
+test('некорректные адреса отклоняются', () => {
+  assert.equal(parseJoinUrl(''), null);
+  assert.equal(parseJoinUrl('   '), null);
+  assert.equal(parseJoinUrl('https://'), null);
+  assert.equal(parseJoinUrl('foo bar'), null);
+  assert.equal(parseJoinUrl('26.12.34.56:99999'), null);
 });
 
 console.log(`\nВсе тесты пройдены: ${passed}`);
