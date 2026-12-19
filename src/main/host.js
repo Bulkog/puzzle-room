@@ -205,6 +205,15 @@ export class RoomHost {
     if (c.name) this.broadcast({ t: 'system', text: `${c.name} вышел(а)` });
   }
 
+  // очки и права привязаны к имени — два игрока с одним ником не должны их делить
+  uniqueName(name, selfId) {
+    name = name.trim() || 'Игрок';
+    const taken = (n) => [...this.clients.values()].some((o) => o.id !== selfId && o.ready && o.name.toLowerCase() === n.toLowerCase());
+    if (!taken(name)) return name;
+    for (let i = 2; i < 100; i++) { const n = `${name.slice(0, 20)} ${i}`; if (!taken(n)) return n; }
+    return name.slice(0, 16) + ' ' + crypto.randomBytes(3).toString('hex');
+  }
+
   players() {
     return [...this.clients.values()].filter((c) => c.ready).map((c) => ({
       id: c.id, name: c.name, color: c.color, host: c.local,
@@ -236,7 +245,7 @@ export class RoomHost {
         c.ws.close();
         return;
       }
-      c.name = String(m.name || 'Игрок').slice(0, 24);
+      c.name = this.uniqueName(String(m.name || 'Игрок').slice(0, 24), c.id);
       c.color = /^#[0-9a-f]{6}$/i.test(m.color || '') ? m.color : '#e0a030';
       c.card = sanitizeCard(m.card, { name: c.name, color: c.color });
       c.ready = true;
@@ -396,7 +405,7 @@ export class RoomHost {
         break;
       }
       case 'profile':
-        c.name = String(m.name || c.name).slice(0, 24);
+        c.name = this.uniqueName(String(m.name || c.name).slice(0, 24), c.id);
         if (/^#[0-9a-f]{6}$/i.test(m.color || '')) c.color = m.color;
         if (m.card) c.card = sanitizeCard(m.card, { name: c.name, color: c.color });
         else if (c.card) c.card = { ...c.card, name: c.name, color: c.color };

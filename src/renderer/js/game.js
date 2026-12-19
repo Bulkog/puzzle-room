@@ -124,6 +124,8 @@ export class Game {
     window.removeEventListener('keydown', this.onKeyDown, true);
     window.removeEventListener('pointermove', this.onWinMove, true);
     window.removeEventListener('pointerup', this.onWinUp, true);
+    window.removeEventListener('mousedown', this.onChordDown, true);
+    window.removeEventListener('mouseup', this.onChordUp, true);
     for (const v of this.views) v.destroy();
     this.hud?.destroy();
     this.minimap?.destroy();
@@ -525,6 +527,10 @@ export class Game {
       this.onWinUp = (e) => this.onUp(e);
       window.addEventListener('pointermove', this.onWinMove, true);
       window.addEventListener('pointerup', this.onWinUp, true);
+      this.onChordDown = (e) => { if (this.drag && (e.button === 1 || e.button === 2)) { e.preventDefault(); this.chordDown(e); } };
+      this.onChordUp = (e) => { if (this.drag?.rpan && e.button === this.drag.rpan.button) this.chordUp(e); };
+      window.addEventListener('mousedown', this.onChordDown, true);
+      window.addEventListener('mouseup', this.onChordUp, true);
     }
   }
 
@@ -560,11 +566,8 @@ export class Game {
     const S = getSettings();
     const C = this.client;
 
-    // поворот кнопками мыши, пока кусочек в руке
-    if (this.drag && e.button === 2) {
-      if (this.opt.rotation && S.rotateWithClicks) this.rotateDrag(e.shiftKey ? -1 : 1);
-      return;
-    }
+    // кусочек в руке + ПКМ (или колёсико): тянешь — стол едет под кусочком, просто клик ПКМ — поворот
+    if (this.drag && (e.button === 2 || e.button === 1)) { this.chordDown(e); return; }
     if (this.drag && this.drag.clickMode && e.button === 0) {
       // режим «клик — взять, клик — положить»: этот клик кладёт
       this.drag.overView = this.viewAt(e.clientX, e.clientY) || v;
@@ -606,6 +609,32 @@ export class Game {
       if (this.selection.size) { this.selection.clear(); this.dirty(); }
       this.startPan(v, e);
     }
+  }
+
+  // Вторая кнопка мыши, пока кусочек в руке. Браузер не присылает pointerdown/pointerup для кнопки,
+  // нажатой поверх уже зажатой, поэтому слушаем ещё и mousedown/mouseup.
+  chordDown(e) {
+    const D = this.drag;
+    if (!D || D.rpan) return;
+    for (const v of this.views) v.updateBounds();
+    const pv = D.overView || this.viewAt(e.clientX, e.clientY) || D.sourceView;
+    D.rpan = { view: pv, button: e.button, shift: e.shiftKey, sx: e.clientX, sy: e.clientY, cam: { ...pv.cam }, moved: false, fx: D.cx, fy: D.cy };
+  }
+
+  chordUp(e) {
+    const D = this.drag, r = D?.rpan;
+    if (!r || e.button !== r.button) return;
+    D.rpan = null;
+    r.view.canvas.style.cursor = 'grabbing';
+    if (!r.moved) {
+      if (r.button === 2 && this.opt.rotation && getSettings().rotateWithClicks) this.rotateDrag(r.shift ? -1 : 1);
+      return;
+    }
+    // кусочек остался там, где был на экране; дальше он идёт за мышью без рывка
+    const w0 = r.view.toWorld(r.fx, r.fy), w1 = r.view.toWorld(e.clientX, e.clientY);
+    for (const it of D.items) { it.offX += w0.x - w1.x; it.offY += w0.y - w1.y; }
+    D.cx = e.clientX; D.cy = e.clientY;
+    this.dirty();
   }
 
   startPan(v, e) {
@@ -655,6 +684,20 @@ export class Game {
     }
     const D = this.drag;
     if (!D) return;
+    if (D.rpan) {
+      // кусочек замирает на экране, а стол едет за мышью — так кусочек переносится в любую часть стола
+      const r = D.rpan, dx = e.clientX - r.sx, dy = e.clientY - r.sy;
+      if (!r.moved && Math.abs(dx) + Math.abs(dy) > 4) { r.moved = true; r.view.canvas.style.cursor = 'move'; }
+      if (r.moved) {
+        r.view.cam.x = r.cam.x - dx / r.view.cam.zoom;
+        r.view.cam.y = r.cam.y - dy / r.view.cam.zoom;
+        r.view.clampCam();
+        D.moved = true;
+        this.dirty();
+        this.sendDrag();
+      }
+      return;
+    }
     D.cx = e.clientX; D.cy = e.clientY;
     if (Math.abs(D.cx - D.sx) + Math.abs(D.cy - D.sy) > getSettings().dragThreshold) D.moved = true;
     for (const v of this.views) v.updateBounds();
@@ -697,6 +740,7 @@ export class Game {
       return;
     }
     const D = this.drag;
+    if (D?.rpan && e.button === D.rpan.button) { this.chordUp(e); return; }
     if (!D || D.clickMode || e.button !== 0) return;
     if (!D.moved) {
       const g = D.pressed && this.client.group(D.pressed.id);

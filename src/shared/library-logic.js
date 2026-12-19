@@ -8,14 +8,14 @@ export const ROOM_STATUSES = [
   { id: 'completed', name: 'Закончен',            short: 'Закончен',   icon: 'checkCircle', color: '#52c480' },
   { id: 'dropped',   name: 'Брошен',              short: 'Брошен',     icon: 'xCircle',     color: '#e05555' },
 ];
-export const ROOM_STATUS_MAP = Object.fromEntries(ROOM_STATUSES.map((s) => [s.id, s]));
+export const ROOM_STATUS_MAP = Object.assign(Object.create(null), Object.fromEntries(ROOM_STATUSES.map((s) => [s.id, s])));
 
 export const CONTENT_RATINGS = [
   { id: 'sfw',  name: 'Обычный (SFW)', short: 'SFW',  color: '#52c480', desc: 'Подходит для всех, всегда видно открыто' },
   { id: 'nsfw', name: 'NSFW',          short: 'NSFW', color: '#e98b3c', desc: 'Откровенный контент — можно размывать или скрывать' },
   { id: 'nsfl', name: 'NSFL',          short: 'NSFL', color: '#e05555', desc: 'Шокирующий/жёсткий контент — можно размывать или скрывать' },
 ];
-export const CONTENT_RATING_MAP = Object.fromEntries(CONTENT_RATINGS.map((r) => [r.id, r]));
+export const CONTENT_RATING_MAP = Object.assign(Object.create(null), Object.fromEntries(CONTENT_RATINGS.map((r) => [r.id, r])));
 
 export const CONTENT_MODES = ['hide', 'blur', 'show'];
 
@@ -47,7 +47,7 @@ export const SIZE_BUCKETS = [
   { id: 'm',   name: '500–999 шт.',  min: 500,  max: 999 },
   { id: 'l',   name: '1000+ шт.',    min: 1000, max: Infinity },
 ];
-export const SIZE_BUCKET_MAP = Object.fromEntries(SIZE_BUCKETS.map((b) => [b.id, b]));
+export const SIZE_BUCKET_MAP = Object.assign(Object.create(null), Object.fromEntries(SIZE_BUCKETS.map((b) => [b.id, b])));
 
 export const MAX_TAGS_PER_ROOM = 30;
 export const MAX_TAG_LENGTH = 40;

@@ -225,10 +225,12 @@ export class Room {
   }
 
   // ---------- сериализация ----------
+  // то, что уходит игрокам по сети. Метаданные библиотеки хозяина (заметки, теги, папки) — личные, их не отдаём
   snapshot() {
     const groups = {};
     for (const g of Object.values(this.s.groups)) groups[g.id] = this.pub(g);
-    return { ...this.s, groups };
+    const { meta, ...pub } = this.s;
+    return { ...pub, groups };
   }
   pub(g) {
     return { ...g, heldBy: this.held.get(g.id) || null };

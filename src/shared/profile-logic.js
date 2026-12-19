@@ -102,7 +102,7 @@ export const AVATAR_PRESETS = [
   },
 ];
 
-export const AVATAR_MAP = Object.fromEntries(AVATAR_PRESETS.map((a) => [a.id, a]));
+export const AVATAR_MAP = Object.assign(Object.create(null), Object.fromEntries(AVATAR_PRESETS.map((a) => [a.id, a]))); // без прототипа: «__proto__» и «constructor» из чужих визиток не пройдут проверку
 
 // ---------- Рамки аватара (12 штук) ----------
 export const FRAMES = [
@@ -120,7 +120,7 @@ export const FRAMES = [
   { id: 'celestial', name: 'Небесная',        unlock: { type: 'level', value: 40 } },
 ];
 
-export const FRAME_MAP = Object.fromEntries(FRAMES.map((f) => [f.id, f]));
+export const FRAME_MAP = Object.assign(Object.create(null), Object.fromEntries(FRAMES.map((f) => [f.id, f]))); // без прототипа: «__proto__» и «constructor» из чужих визиток не пройдут проверку
 
 // ---------- Баннеры профиля (12 штук) ----------
 export const BANNERS = [
@@ -138,7 +138,7 @@ export const BANNERS = [
   { id: 'cosmos',      name: 'Космос',           css: 'linear-gradient(135deg,#0a0c1c 0%,#261857 42%,#0e4f6e 100%)', unlock: { type: 'level', value: 30 } },
 ];
 
-export const BANNER_MAP = Object.fromEntries(BANNERS.map((b) => [b.id, b]));
+export const BANNER_MAP = Object.assign(Object.create(null), Object.fromEntries(BANNERS.map((b) => [b.id, b]))); // без прототипа: «__proto__» и «constructor» из чужих визиток не пройдут проверку
 
 // ---------- Титулы (20 штук) ----------
 export const TITLES = [
@@ -164,7 +164,7 @@ export const TITLES = [
   { id: 'legend',       name: 'Легенда пазлов',       unlock: { type: 'ach',   value: 'ach_35' } },
 ];
 
-export const TITLE_MAP = Object.fromEntries(TITLES.map((t) => [t.id, t]));
+export const TITLE_MAP = Object.assign(Object.create(null), Object.fromEntries(TITLES.map((t) => [t.id, t]))); // без прототипа: «__proto__» и «constructor» из чужих визиток не пройдут проверку
 
 // ---------- Достижения (42 штуки) ----------
 const statProg = (key, target) => (p) => [Math.min(target, p.stats[key] || 0), target];
@@ -232,7 +232,7 @@ export const ACHIEVEMENTS = [
   { id: 'ach_35',        cat: 'secret',  rarity: 'legendary', icon: 'trophy',   secret: true, name: 'Абсолютный мастер', desc: 'Открой 35 достижений', target: 35, progress: achCountProg(35), check: (p) => Object.keys(p.achievements || {}).length >= 35 },
 ];
 
-export const ACH_MAP = Object.fromEntries(ACHIEVEMENTS.map((a) => [a.id, a]));
+export const ACH_MAP = Object.assign(Object.create(null), Object.fromEntries(ACHIEVEMENTS.map((a) => [a.id, a]))); // без прототипа: «__proto__» и «constructor» из чужих визиток не пройдут проверку
 
 // ---------- XP и уровни ----------
 export function xpToNextLevel(level) {

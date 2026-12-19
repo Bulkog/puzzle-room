@@ -29,6 +29,33 @@ async function waitFor(win, code, ms = 15000) {
 function mouse(win, type, x, y, button = 'left', extra = {}) {
   win.webContents.sendInputEvent({ type, x: Math.round(x), y: Math.round(y), button, clickCount: 1, ...extra });
 }
+
+// держим кусочек ЛКМ; по желанию — ПКМ-перетаскивание стола (dx) или клик ПКМ (dx = 0)
+async function holdPieceAndRmb(win, { dx = -220, finalMove = 12 } = {}) {
+  const r = await js(win, `(() => { const G=__pr.game, C=__pr.client, v=G.mainView; v.updateBounds();
+    for (const g of G.sortedGroups('main')) { if (g.pieces.length!==1 || g.locked || g.flipped) continue;
+      const c=C.groupCenter(g), q=v.toScreen(c.x,c.y), X=q.x+v.bounds.left, Y=q.y+v.bounds.top;
+      if (X < 420 || X > 1300 || Y < 200 || Y > 800) continue;
+      if (document.elementFromPoint(X, Y) === v.canvas) return { gid:g.id, x:X, y:Y, cx:c.x, cy:c.y, cam:{...v.cam}, rot:g.rot }; }
+    return null; })()`);
+  if (!r) return null;
+  const L = { modifiers: ['leftButtonDown'] }, LR = { modifiers: ['leftButtonDown', 'rightButtonDown'] };
+  mouse(win, 'mouseMove', r.x, r.y); await sleep(40);
+  mouse(win, 'mouseDown', r.x, r.y, 'left', L); await sleep(40);
+  for (let i = 1; i <= 4; i++) { mouse(win, 'mouseMove', r.x + i * 5, r.y, 'left', L); await sleep(20); }
+  const px = r.x + 20;
+  // в куче под курсором может оказаться другой кусочек — берём тот, что реально в руке
+  const held = await js(win, `(() => { const G=__pr.game, C=__pr.client; const it=G.drag?.items[0]; if (!it) return null; const g=C.group(it.gid); const c=C.groupCenter(g); return { gid: it.gid, rot: it.rot, cx: c.x, cy: c.y, n: G.drag.items.length }; })()`);
+  if (held) Object.assign(r, held);
+  mouse(win, 'mouseDown', px, r.y, 'right', LR); await sleep(60);
+  for (let i = 1; i <= 10; i++) { mouse(win, 'mouseMove', px + dx * i / 10, r.y, 'right', LR); await sleep(25); }
+  mouse(win, 'mouseUp', px + dx, r.y, 'right', L); await sleep(60);
+  mouse(win, 'mouseMove', px + dx + finalMove, r.y, 'left', L); await sleep(60);
+  const during = await js(win, `(() => { const G=__pr.game; return { cam: {...G.mainView.cam}, holding: !!G.drag }; })()`);
+  mouse(win, 'mouseUp', px + dx + finalMove, r.y); await sleep(500);
+  const after = await js(win, `(() => { const C=__pr.client, g=C.group('${r.gid}'); const c=C.groupCenter(g); return { cx:c.x, cy:c.y, rot:g.rot, cam:{...__pr.game.mainView.cam} }; })()`);
+  return { r, during, after };
+}
 async function drag(win, from, to, steps = 12) {
   mouse(win, 'mouseMove', from.x, from.y);
   mouse(win, 'mouseDown', from.x, from.y, 'left', { modifiers: ['leftButtonDown'] });
@@ -52,22 +79,22 @@ await sleep(500);
 let win = BrowserWindow.getAllWindows()[0]; for (let i=0;!win && i<50;i++){ await sleep(100); win = BrowserWindow.getAllWindows()[0]; } log("win", !!win);
 win.setSize(1600, 1000);
 win.webContents.on('console-message', (_e, level, msg) => { if (level >= 2) log('console:', msg); });
-await waitFor(win, `!!document.querySelector('.room-grid')`);
+await waitFor(win, `!!document.querySelector('.lib-toolbar')`);
 await sleep(300);
-check(await js(win, `__pr.getSettings().language === 'en' && document.body.textContent.includes('New room') && !document.body.textContent.includes('Новая комната')`), 'по умолчанию интерфейс на английском');
+check(await js(win, `__pr.getSettings().language === 'en' && document.body.textContent.includes('New puzzle') && !document.body.textContent.includes('Новый пазл')`), 'по умолчанию интерфейс на английском');
 await shot(win, '00-lobby-en');
 await js(win, `__pr.setSettings({ language: 'uk' })`);
 await sleep(200);
-check(await js(win, `document.body.textContent.includes('Нова кімната')`), 'украинский язык переключается на лету');
+check(await js(win, `document.body.textContent.includes('Новий пазл')`), 'украинский язык переключается на лету');
 await shot(win, '00-lobby-uk');
 await js(win, `__pr.setSettings({ language: 'ru' })`); // дальше тест проверяет русские подписи
 await sleep(200);
-check(await js(win, `document.body.textContent.includes('Новая комната')`), 'обратно на русский');
+check(await js(win, `document.body.textContent.includes('Новый пазл')`), 'обратно на русский');
 await shot(win, '01-lobby-empty');
 
 const b64 = fs.readFileSync(imgPath).toString('base64');
 async function createRoom({ count, box = false, flip = false, rotation = false, chaosIdx = 2, order = 85, name }) {
-  await js(win, `document.querySelector('.room-card.new').click()`);
+  await js(win, `__pr.lobby.openCreate()`);
   await sleep(300);
   await js(win, `(async () => {
     const bin = atob('${b64}'); const u = new Uint8Array(bin.length); for (let i=0;i<bin.length;i++) u[i]=bin.charCodeAt(i);
@@ -239,6 +266,20 @@ await shot(win, '05-rect-selection');
   check(inside && same && spreadKept, 'за краем стола кусочки прижимаются к краю и остаются там же после отпускания');
   await shot(win, '05b-edge');
 }
+// держим кусочек ЛКМ и тянем ПКМ — стол едет, кусочек переезжает вместе с видом
+{
+  await js(win, `__pr.game.selection.clear(); __pr.game.mainView.fitBoard()`);
+  await sleep(400);
+  const res = await holdPieceAndRmb(win, { dx: -220, finalMove: 12 });
+  if (!res) check(false, 'нашёлся кусочек для проверки ПКМ-перетаскивания');
+  else {
+    const z = res.r.cam.zoom, camShift = (res.after.cam.x - res.r.cam.x) * z, pieceShift = (res.after.cx - res.r.cx) * z;
+    // стол уехал на 220 px; кусочек: 20 px до ПКМ + 220 вместе со столом + 12 после = ~252 px по столу
+    check(res.during.holding && Math.abs(camShift - 220) < 25 && Math.abs(pieceShift - 252) < 30,
+      `ЛКМ держит кусочек, ПКМ тянет стол: стол уехал на ${camShift.toFixed(0)} px, кусочек перенёсся на ${pieceShift.toFixed(0)} px`);
+  }
+  await shot(win, '05c-rmb-pan');
+}
 // Ctrl+клик — закрепить
 {
   await js(win, `__pr.game.selection.clear()`);
@@ -396,10 +437,11 @@ const guest = new BrowserWindow({
   webPreferences: { preload: path.join(path.dirname(new URL(import.meta.url).pathname), '../src/main/preload.cjs'), contextIsolation: true, sandbox: false, partition: 'persist:guest' },
 });
 guest.loadFile(path.join(path.dirname(new URL(import.meta.url).pathname), '../src/renderer/index.html'));
-await waitFor(guest, `!!document.querySelector('.room-grid')`);
+await waitFor(guest, `!!document.querySelector('.lib-toolbar')`);
 await js(guest, `localStorage.setItem('puzzleroom.settings.v2', JSON.stringify({nickname:'Друг', color:'#3fa3d8', language:'ru'}))`);
 await guest.webContents.reload();
-await waitFor(guest, `!!document.querySelector('.room-grid')`);
+await waitFor(guest, `!!document.querySelector('.lib-toolbar')`);
+await js(guest, `(() => { const p = __pr.getProfile(); if (p) { p.name = 'Друг'; p.color = '#3fa3d8'; } })()`); // в тесте у гостя тот же профиль — даём ему своё имя
 await js(guest, `[...document.querySelectorAll('.lobby-head .btn')].find(b=>b.textContent.includes('К другу')).click()`);
 await sleep(200);
 await js(guest, `(() => { const i=document.querySelector('.modal input'); i.value='http://127.0.0.1:47811/'; i.dispatchEvent(new Event('input')); [...document.querySelectorAll('.modal .btn')].find(b=>b.textContent==='Подключиться').click(); })()`);
@@ -481,10 +523,10 @@ await sleep(300);
 guest.close();
 win.focus();
 await js(win, `__pr.game.exit(true)`);
-await waitFor(win, `document.querySelectorAll('.room-card:not(.new)').length === 1`);
+await waitFor(win, `document.querySelectorAll('.room-card').length === 1`);
 {
   await sleep(500);
-  const p = await js(win, `(() => { const b=document.querySelector('.room-card:not(.new) .room-menu'); const r=b.getBoundingClientRect(); return {x:r.left+r.width/2, y:r.top+r.height/2}; })()`);
+  const p = await js(win, `(() => { const b=document.querySelector('.room-card .room-qactions .room-qbtn:last-child'); const r=b.getBoundingClientRect(); return {x:r.left+r.width/2, y:r.top+r.height/2}; })()`);
   mouse(win, 'mouseMove', p.x, p.y); await sleep(300);
   mouse(win, 'mouseDown', p.x, p.y); await sleep(50); mouse(win, 'mouseUp', p.x, p.y);
   await sleep(300);
@@ -523,12 +565,19 @@ await clickAt('.bag');
 await sleep(2200);
 await shot(win, '17-poured');
 check(await js(win, `__pr.client.boxCount() === 0`), 'пакет высыпан кликом по пакету');
+{
+  await sleep(1500);
+  await js(win, `__pr.game.selection.clear(); __pr.game.mainView.fitAll()`);
+  await sleep(500);
+  const res = await holdPieceAndRmb(win, { dx: 0, finalMove: 0 });
+  check(res && res.after.rot === (res.r.rot + 1) % 4, 'клик ПКМ, пока держишь кусочек, поворачивает его на 90° (' + (res && res.r.rot) + ' → ' + (res && res.after.rot) + ')');
+}
 check(await js(win, `(() => { const C=__pr.client, B=C.board, A=C.assembly; return (B.x1-B.x0) >= (A.x1-A.x0)*3.5; })()`), 'стол больше зоны сборки в 3.5 раза');
 await js(win, `__pr.game.mainView.fit({x0:-300,y0:-220,x1:300,y1:220})`);
 await sleep(300);
 await shot(win, '18-poured-zoom');
 await js(win, `__pr.game.exit(true)`);
-await waitFor(win, `document.querySelectorAll('.room-card:not(.new)').length === 2`);
+await waitFor(win, `document.querySelectorAll('.room-card').length === 2`);
 await sleep(400);
 await shot(win, '19-lobby-after');
 
@@ -542,7 +591,7 @@ await shot(win, '20-lobby-en');
 }
 {
   const left = `(() => { const out=new Set(); const tw=document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT|NodeFilter.SHOW_ELEMENT); let n; while((n=tw.nextNode())) { if (n.nodeType===3) { if (/[А-Яа-яЁё]/.test(n.data) && !n.parentElement.closest('[data-notr]')) out.add(n.data.trim()); } else for (const a of ['data-tip','placeholder','title']) { const v=n.getAttribute(a); if (v && /[А-Яа-яЁё]/.test(v)) out.add('@'+v); } } return [...out]; })()`;
-  await js(win, `document.querySelector('.room-card:not(.new)').click()`);
+  await js(win, `document.querySelector('.room-card').click()`);
   await waitFor(win, `!!(__pr.game && document.querySelector('.hud'))`, 30000);
   await sleep(1500);
   const all = new Set(await js(win, left));
