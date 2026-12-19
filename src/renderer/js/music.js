@@ -42,7 +42,14 @@ class Music {
     });
   }
 
-  level() { const S = getSettings(); return (S.musicVolume ?? 0.35) * 0.5; }
+  level() { const S = getSettings(); return this.ducked ? 0.0001 : (S.musicVolume ?? 0.35) * 0.5; }
+
+  // пока играет проигрыватель комнаты — фоновая музыка затихает
+  duck(v) {
+    if (!!v === !!this.ducked) return;
+    this.ducked = !!v;
+    if (this.out) this.out.gain.setTargetAtTime(this.level(), this.out.context.currentTime, 0.6);
+  }
 
   apply() {
     const S = getSettings();

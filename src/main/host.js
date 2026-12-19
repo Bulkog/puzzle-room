@@ -5,6 +5,8 @@ import http from 'node:http';
 import os from 'node:os';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
+import path from 'node:path';
+import { Jukebox } from './jukebox.js';
 import { WebSocketServer } from 'ws';
 import { Room, PROTOCOL_VERSION, MAIN_TABLE, RIGHTS } from '../shared/room-logic.js';
 
@@ -30,8 +32,9 @@ export function lanAddresses() {
 }
 
 export class RoomHost {
-  constructor({ state, image, onChange, timelinePath }) {
+  constructor({ state, image, onChange, timelinePath, mediaDir }) {
     this.room = new Room(state);
+    this.jukebox = new Jukebox(this, mediaDir || path.join(os.tmpdir(), 'puzzleroom-media'));
     this.timelinePath = timelinePath || null;
     this.tlBuf = [];
     this.tlLen = new Map();
@@ -147,6 +150,7 @@ export class RoomHost {
   }
 
   close() {
+    this.jukebox.cleanup();
     this.flushTimeline();
     clearInterval(this.tlTimer);
     clearInterval(this.statsTimer);
@@ -192,6 +196,7 @@ export class RoomHost {
   drop(c) {
     if (!this.clients.has(c.id)) return;
     this.clients.delete(c.id);
+    this.jukebox.dropClient(c);
     const upd = this.room.release(c.id);
     if (upd.length) this.broadcast({ t: 'groups', upd, del: [] });
     this.broadcast({ t: 'players', players: this.players() });
@@ -233,6 +238,7 @@ export class RoomHost {
       this.send(c, {
         t: 'welcome', you: c.id, host: c.local,
         state: this.room.snapshot(),
+        now: Date.now(),
         image: { mime: this.image.mime, data: this.imageB64, back: this.backB64 },
         players: this.players(),
       });
@@ -244,7 +250,8 @@ export class RoomHost {
     const R = this.room;
     // права: какое действие требует какого разрешения
     const NEED = { grab: 'move', drag: 'move', place: 'move', release: null, flip: 'flip', lock: 'lock', pour: 'pour', batch: 'tables',
-      tableCreate: 'tables', tableUpdate: 'tables', tableDelete: 'tables', options: 'rules', rename: 'rules', chat: 'chat', perms: 'host', kick: 'host' };
+      tableCreate: 'tables', tableUpdate: 'tables', tableDelete: 'tables', options: 'rules', rename: 'rules', chat: 'chat', perms: 'host', kick: 'host',
+      jbAddUrl: 'music', mediaBegin: 'music', mediaChunk: 'music', mediaEnd: 'music', jbSkip: 'music', jbPause: 'music', jbRemove: 'music' };
     const need = NEED[m.t];
     if (need) {
       const ok = need === 'host' ? c.local : R.rightsOf(c.name, c.local)[need];
@@ -255,6 +262,7 @@ export class RoomHost {
         return;
       }
     }
+    if (/^(jb|media)/.test(m.t)) { this.jukebox.handle(c, m); return; }
     switch (m.t) {
       case 'grab': {
         const gids = arr(m.gids);

@@ -9,6 +9,7 @@ const DEFAULTS = {
   right: { fx: 1, fy: 0 },
   zoom: { fx: 0.5, fy: 1 },
   minimap: { fx: 1, fy: 1 },
+  jukebox: { fx: 0, fy: 1 },
 };
 const M = 12; // отступ от края
 
@@ -69,6 +70,20 @@ export class Hud {
       const W = Math.max(0, R.width - w - M * 2), H = Math.max(0, R.height - h - M * 2);
       pill.style.left = M + p.fx * W + 'px';
       pill.style.top = M + p.fy * H + 'px';
+    }
+    // панели на своих местах по умолчанию не должны налезать друг на друга:
+    // если верхняя средняя задевает правую или левую — опускаем её под них
+    const c = this.pills.get('center');
+    if (c && !saved.center && c.offsetParent) {
+      const rc = c.getBoundingClientRect();
+      let top = M;
+      for (const k of ['left', 'right']) {
+        const o = this.pills.get(k);
+        if (!o || saved[k] || !o.offsetParent) continue;
+        const ro = o.getBoundingClientRect();
+        if (rc.left < ro.right + 6 && rc.right > ro.left - 6) top = Math.max(top, ro.bottom - R.top + 6);
+      }
+      c.style.top = top + 'px';
     }
   }
 

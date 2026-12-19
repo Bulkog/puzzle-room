@@ -15,6 +15,7 @@ import { iconSvg } from './icons.js';
 import { Hud } from './hud.js';
 import { actionFor } from './keys.js';
 import { openVideo } from './video.js';
+import { Jukebox } from './jukebox.js';
 import { Pocket, Minimap, Magnifier } from './extras.js';
 
 const DRAG_SEND_MS = 45;
@@ -113,6 +114,7 @@ export class Game {
     this.hud?.destroy();
     this.minimap?.destroy();
     this.magnifier?.destroy();
+    this.jukebox?.destroy();
     closeMenu();
     this.root.innerHTML = '';
   }
@@ -163,6 +165,7 @@ export class Game {
     this.hud.add('center', el('div', { class: 'hud-pill hud-center' }, this.progressEl, this.timeEl));
     this.btnLayout = b('layout', 'Раскладка и сортировка', (e) => this.sortMenu(e.currentTarget));
     this.btnVideo = b('film', 'Видео сборки', () => openVideo(this));
+    this.btnMusic = b('music', 'Проигрыватель комнаты — музыка за очки', () => this.jukebox.toggle());
     this.hud.add('right', el('div', { class: 'hud-pill hud-right' },
       this.btnPreview, this.btnEdges, this.btnGhost, this.btnLayout,
       b('pocket', 'Карман (K)', () => this.pocket.toggle()),
@@ -172,6 +175,7 @@ export class Game {
       b('wifi', C.isHost ? 'Пригласить друга и права игроков' : 'Сеть', () => openInvite(this)),
       b('chart', 'Статистика', () => openStats(this)),
       this.btnVideo,
+      this.btnMusic,
       b('palette', 'Внешний вид и настройки', () => openSettings(this)),
       b('sliders', 'Правила комнаты — читы и ограничения для всех игроков', () => this.openRules()),
       b('help', 'Управление (F1)', () => openHelp()),
@@ -193,6 +197,9 @@ export class Game {
     this.zoomPill.style.display = getSettings().showZoomPill ? '' : 'none';
     this.minimap = new Minimap(this);
     this.hud.add('minimap', this.minimap.root);
+    this.jukebox = new Jukebox(this);
+    this.hud.add('jukebox', this.jukebox.root);
+    if (getSettings().jukeboxOpen) this.jukebox.toggle(true);
     this.minimap.applyRules();
     if (getSettings().pocketOpen) setTimeout(() => this.pocket.toggle(true), 300);
 
@@ -273,7 +280,7 @@ export class Game {
     });
     on('snap', (m) => {
       if (m.points) { C.state.stats.points = m.points; this.updateTopbar(); this.updatePlayers?.(); }
-      if (m.by === C.you && m.pts && getSettings().showPoints !== false && this.lastSnapPoint) {
+      if (m.by === C.you && m.pts && getSettings().showPointPopups !== false && this.lastSnapPoint) {
         this.floats.push({ ...this.lastSnapPoint, text: '+' + m.pts, combo: m.combo, t0: performance.now() });
         if (this.floats.length > 10) this.floats.shift();
         this.dirty();

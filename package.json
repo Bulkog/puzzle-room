@@ -1,6 +1,6 @@
 {
   "name": "puzzle-room",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Пазлы из своих картинок: комнаты, мини-столы, игра по локальной сети",
   "main": "src/main/main.js",
   "scripts": {

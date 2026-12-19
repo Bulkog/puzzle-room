@@ -116,7 +116,7 @@ app.whenReady().then(() => {
     closeHost();
     const state = storage.loadState(id);
     const image = storage.loadImage(state);
-    host = new RoomHost({ state, image, onChange: scheduleSave, timelinePath: storage.timelinePath(id) });
+    host = new RoomHost({ state, image, onChange: scheduleSave, timelinePath: storage.timelinePath(id), mediaDir: path.join(storage.roomDir(id), 'media') });
     const port = await host.startLocal();
     return { url: `ws://127.0.0.1:${port}/?k=${host.localKey}` };
   });

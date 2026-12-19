@@ -4,7 +4,7 @@
 import { generatePuzzle, rectToWorld, rotateGroupAround } from './geometry.js';
 import { makeRng } from './rng.js';
 
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 export const MAIN_TABLE = 'main';
 export const BOX = 'box';
 
@@ -18,6 +18,7 @@ export const DEFAULT_OPTIONS = {
   noRectSelect: false,  // запрет рамки выделения
   boxMode: false,       // начать с коробки
   order: 0.85,          // порядок начальной раскладки 0..1
+  musicPrice: 50,       // сколько очков стоит поставить трек в проигрыватель комнаты
   // «читы» — каждый можно выключить
   noAutoEdges: false,   // авто-сортировка: края и середина
   noAutoColor: false,   // авто-сортировка: по цвету
@@ -45,8 +46,9 @@ export const RIGHTS = {
   pour: 'Высыпать из коробки',
   rules: 'Менять правила комнаты',
   chat: 'Писать в чат',
+  music: 'Ставить музыку',
 };
-export const DEFAULT_RIGHTS = { move: true, lock: true, flip: true, tables: true, pour: true, rules: false, chat: true };
+export const DEFAULT_RIGHTS = { move: true, lock: true, flip: true, tables: true, pour: true, rules: false, chat: true, music: true };
 
 // Стол: в 2 раза больше картинки по каждой стороне, центр (0,0) — зона сборки
 // стол как на jiggie: много места вокруг зоны сборки
@@ -155,6 +157,7 @@ export function createRoomState(o) {
     puzzle,
     options,
     perms: { default: { ...DEFAULT_RIGHTS }, byName: {} },
+    jukebox: { queue: [], current: null, nextId: 1 },
     board: boardFor(image.width, image.height),
     assembly: assemblyFor(image.width, image.height),
     tables: [{ id: MAIN_TABLE, name: 'Главный стол', parent: null, color: '#8a6a4a', marker: 'none' }],
@@ -180,6 +183,11 @@ export function migrateState(s) {
   }
   if (!s.assembly) s.assembly = assemblyFor(s.image.width, s.image.height);
   if (!s.perms) s.perms = { default: { ...DEFAULT_RIGHTS }, byName: {} };
+  if (s.perms.default && s.perms.default.music === undefined) s.perms.default.music = true;
+  if (!s.jukebox) s.jukebox = { queue: [], current: null, nextId: 1 };
+  s.jukebox.current = null; // после перезапуска комнаты ничего не играет
+  s.stats.points ||= {};
+  s.stats.spent ||= {};
   if (!s.version || s.version < 2) {
     // в v1 главный стол был бесконечным — если старая комната ещё «в коробке», режим коробки
     const inBox = Object.values(s.groups).filter((g) => g.table === BOX).length;
@@ -533,6 +541,7 @@ export class Room {
     for (const k of BOOL_OPTION_KEYS) {
       if (typeof patch[k] === 'boolean') this.s.options[k] = patch[k];
     }
+    if (Number.isFinite(patch.musicPrice)) this.s.options.musicPrice = Math.max(0, Math.min(5000, Math.round(patch.musicPrice)));
     if (Number.isFinite(patch.snap)) {
       this.s.options.snap = Math.max(0.08, Math.min(0.45, patch.snap));
       this.snapTol = Math.min(this.geo.pw, this.geo.ph) * this.s.options.snap;

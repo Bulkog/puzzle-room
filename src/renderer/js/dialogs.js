@@ -307,6 +307,14 @@ export function openRoomSettings(game) {
       opt('noLock', 'Запретить закрепление'),
       opt('noMultiSelect', 'Запретить выделять несколько кусочков'),
       opt('noRectSelect', 'Запретить рамку выделения'),
+      el('h4', {}, 'Проигрыватель комнаты'),
+      (() => {
+        const v = el('span', { class: 'set-val' }, (o.musicPrice ?? 50) ? '★ ' + (o.musicPrice ?? 50) : 'бесплатно');
+        const r = el('input', { type: 'range', min: 0, max: 500, step: 10, value: o.musicPrice ?? 50, disabled: !can });
+        r.addEventListener('input', () => { v.textContent = +r.value ? '★ ' + r.value : 'бесплатно'; });
+        r.addEventListener('change', () => send({ musicPrice: +r.value }));
+        return el('div', { class: 'set-row' }, el('div', { class: 'set-label' }, 'Цена трека', el('div', { class: 'set-hint' }, 'Сколько очков стоит поставить трек. 0 — бесплатно')), el('div', { class: 'set-slider' }, r, v));
+      })(),
       el('h4', {}, 'Видео сборки'),
       opt('record', 'Записывать ходы', 'Записываются только моменты, когда кусочки двигаются — из них потом делается видео'),
       el('h4', {}, 'Действия'),

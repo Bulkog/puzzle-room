@@ -381,7 +381,7 @@ check(lan.port === 47811, 'комната открыта для сети на п
     const noKey = await new Promise((res) => { const w = new WebSocket(u.toString()); w.onclose = (e) => res(e.code); w.onopen = () => {}; setTimeout(() => res('open'), 3000); });
     const flood = await new Promise((res) => {
       const w = new WebSocket('ws://127.0.0.1:47811');
-      w.onopen = () => { w.send(JSON.stringify({ t: 'hello', proto: 2, name: 'Флудер' })); const big = JSON.stringify({ t: 'cursor', x: 1, y: 1 }); const iv = setInterval(() => { for (let i = 0; i < 400; i++) w.send(big); }, 50); setTimeout(() => clearInterval(iv), 9000); };
+      w.onopen = () => { w.send(JSON.stringify({ t: 'hello', proto: 3, name: 'Флудер' })); const big = JSON.stringify({ t: 'cursor', x: 1, y: 1 }); const iv = setInterval(() => { for (let i = 0; i < 400; i++) w.send(big); }, 50); setTimeout(() => clearInterval(iv), 9000); };
       w.onclose = (e) => res(e.code);
       setTimeout(() => res('still open'), 10000);
     });
@@ -412,6 +412,36 @@ check(await js(guest, `__pr.client.geo.count === ${st1.n} && !__pr.client.isHost
 const gMove = await js(guest, `(() => { const C=__pr.client; const g=Object.values(C.state.groups).find(g=>g.pieces.length===1 && !g.locked && g.table==='main'); C.send({t:'place', items:[{gid:g.id, x:g.x+33, y:g.y+11}], snap:false}); return {gid:g.id, x:g.x+33}; })()`);
 await sleep(500);
 check(Math.abs(await js(win, `__pr.client.group('${gMove.gid}').x`) - gMove.x) < 0.01, 'движение гостя видно у хозяина');
+// проигрыватель комнаты: хозяин ставит свой файл за очки, гость слышит тот же трек
+{
+  await js(win, `__pr.client.send({ t: 'options', patch: { musicPrice: 10 } })`);
+  await sleep(300);
+  const before = await js(win, `__pr.game.jukebox.balance()`);
+  await js(win, `(async () => {
+    // 3 секунды тихого синуса в WAV
+    const sr = 22050, n = sr * 3, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+    const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+    w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVE'); w(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, sr, true); v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, n * 2, true);
+    for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.sin(i / sr * 2 * Math.PI * 440) * 3000, true);
+    __pr.game.jukebox.toggle(true);
+    await __pr.game.jukebox.addFile(new File([buf], 'Тестовый трек.wav', { type: 'audio/wav' }));
+  })()`);
+  await waitFor(win, `!!__pr.client.state.jukebox.current`, 10000);
+  await sleep(2500);
+  const h = await js(win, `(() => { const J=__pr.game.jukebox; return { title: J.cur.title, playing: !J.audio.paused, bal: J.balance(), src: (J.audio.src||'').slice(0,5) }; })()`);
+  check(h.title === 'Тестовый трек' && h.playing && h.bal === before - 10, `хозяин поставил трек за 10 очков и он играет (${before} → ${h.bal})`);
+  await waitFor(guest, `!!(__pr.game.jukebox.cur && __pr.game.jukebox.blobs.has(__pr.game.jukebox.cur.mid))`, 15000);
+  await sleep(800);
+  const g = await js(guest, `(() => { const J=__pr.game.jukebox; return { playing: !J.audio.paused, t: J.audio.currentTime }; })()`);
+  check(g.playing, 'гость получил файл и слышит тот же трек');
+  await shot(win, '13b-jukebox');
+  const denied = await js(guest, `(() => { const J=__pr.game.jukebox; const ok = J.addUrl('https://example.com/a.mp3'); return { ok, bal: J.balance() }; })()`);
+  check(!denied.ok, 'без очков гость не может поставить трек (у него ★ ' + denied.bal + ')');
+  await waitFor(win, `!__pr.client.state.jukebox.current`, 15000); // трек доиграл — очередь пуста
+  check(true, 'трек доиграл, проигрыватель остановился сам');
+  await js(win, `__pr.game.jukebox.toggle(false)`);
+}
 // курсор гостя
 await js(guest, `__pr.client.send({t:'cursor', table:'main', x: __pr.client.groupOfPiece(0).x + 200, y: __pr.client.groupOfPiece(0).y + 200})`);
 // чат

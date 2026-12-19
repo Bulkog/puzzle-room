@@ -80,6 +80,7 @@ export class Client extends Emitter {
 
   async init(m) {
     this.you = m.you;
+    if (m.now) this.serverNow = m.now;
     this.isHost = !!m.host;
     this.players = m.players || [];
     this.setState(m.state);
@@ -139,6 +140,7 @@ export class Client extends Emitter {
         break;
       }
       case 'batchDone':
+      case 'mediaAck':
       case 'tableCreated': {
         const p = this.pending.get(m.req);
         if (p) { this.pending.delete(m.req); p.resolve(m); }
@@ -161,6 +163,12 @@ export class Client extends Emitter {
       case 'snap': this.emit('snap', m); break;
       case 'complete': this.state.stats = m.stats; this.emit('complete', m); break;
       case 'stats': this.state.stats = m.stats; this.emit('stats'); break;
+      case 'jukebox':
+        this.state.jukebox = { queue: m.queue || [], current: m.current || null };
+        if (m.spent) this.state.stats.spent = m.spent;
+        this.emit('jukebox', m);
+        break;
+      case 'mediaData': this.emit('mediaData', m); break;
       case 'roomName': this.state.name = m.name; this.emit('roomName'); break;
       case 'resync': this.setState(m.state); this.emit('resync'); break;
       case 'kicked': this.emit('kicked', m); break;

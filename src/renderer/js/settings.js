@@ -73,7 +73,8 @@ export const DEFAULTS = {
   showTimer: true,
   showProgress: true,
   showLockBadges: false,
-  showPoints: true,
+  showPoints: true,        // общий счёт на панели
+  showPointPopups: true,   // всплывающие «+10» над кусочками
   showToasts: true,
   // стол
   tableTexture: 'wool',  // none | wool | sheer | leather | leather2 | jacquard | wood | felt | cork | marble
@@ -115,6 +116,8 @@ export const DEFAULTS = {
   soundPick: 'cardboard', soundDrop: 'soft', soundSnap: 'wood', soundRotate: 'tick', soundFlip: 'paper', soundChat: 'bell', soundComplete: 'arp',
   // фоновая музыка (сочиняется на ходу, music.js)
   musicOn: true, music: 'piano', musicVolume: 0.35,
+  // проигрыватель комнаты
+  jukeboxVolume: 0.7, jukeboxMute: false, jukeboxOpen: false, jukeboxDuck: true,
   // качество
   quality: 'high',       // high | medium | low
   mipmaps: true,
