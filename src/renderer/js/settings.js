@@ -175,6 +175,7 @@ export const DEFAULTS = {
   handful: 50,
   lastPort: 47800,
   lastJoinAddress: '',
+  libraryView: null,
 };
 
 // Какие настройки требуют перерисовки кусочков

@@ -8,6 +8,7 @@ import { ROT, rectToWorld } from '../../shared/geometry.js';
 import { backgroundTile } from './backgrounds.js';
 import { iconSvg } from './icons.js';
 import { fmtTime } from './ui.js';
+import { recordEvent } from './profile.js';
 import * as MP4 from '../../../node_modules/mp4-muxer/build/mp4-muxer.mjs';
 import * as WEBM from '../../../node_modules/webm-muxer/build/webm-muxer.mjs';
 
@@ -86,6 +87,7 @@ export async function openVideo(game) {
       const safe = C.state.name.replace(/[^\p{L}\p{N} _-]+/gu, '').trim() || 'puzzle';
       const path = await window.api.saveFile({ name: t(`${safe} — сборка.${res.ext}`), data: res.buffer, ext: res.ext, label: t(res.ext === 'mp4' ? 'Видео MP4' : 'Видео WebM') });
       if (path) {
+        recordEvent({ type: 'videoExport' });
         status.innerHTML = '';
         status.append(el('span', {}, 'Готово! '), el('a', { href: '#', onclick: (e) => { e.preventDefault(); window.api.showFile(path); } }, 'Показать в папке'));
       } else status.textContent = 'Не сохранено';

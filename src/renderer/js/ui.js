@@ -99,7 +99,7 @@ export function contextMenu(x, y, items) {
       if (it === '-') { into.append(el('div', { class: 'ctx-sep' })); continue; }
       const row = el('div', { class: 'ctx-item' + (it.disabled ? ' disabled' : '') + (it.sub ? ' has-sub' : '') },
         ICON_NAMES.includes(it.icon) ? el('span', { class: 'ctx-icon', html: iconSvg(it.icon, 16) }) : el('span', { class: 'ctx-icon' }, it.icon || ''),
-        el('span', { class: 'ctx-label' }, it.label),
+        el('span', it.notr ? { class: 'ctx-label', 'data-notr': '' } : { class: 'ctx-label' }, it.label),
         it.sub ? el('span', { class: 'ctx-key', html: iconSvg('chevron', 14) }) : el('span', { class: 'ctx-key' }, it.key || ''));
       if (it.sub) {
         const sub = el('div', { class: 'ctx-menu sub' });

@@ -9,6 +9,7 @@ import path from 'node:path';
 import { Jukebox } from './jukebox.js';
 import { WebSocketServer } from 'ws';
 import { Room, PROTOCOL_VERSION, MAIN_TABLE, RIGHTS } from '../shared/room-logic.js';
+import { sanitizeCard, ACH_MAP } from '../shared/profile-logic.js';
 
 export const DEFAULT_PORT = 47800;
 
@@ -205,7 +206,11 @@ export class RoomHost {
   }
 
   players() {
-    return [...this.clients.values()].filter((c) => c.ready).map((c) => ({ id: c.id, name: c.name, color: c.color, host: c.local, rights: this.room.rightsOf(c.name, c.local) }));
+    return [...this.clients.values()].filter((c) => c.ready).map((c) => ({
+      id: c.id, name: c.name, color: c.color, host: c.local,
+      rights: this.room.rightsOf(c.name, c.local),
+      card: c.card || null,
+    }));
   }
 
   send(c, msg) {
@@ -233,6 +238,7 @@ export class RoomHost {
       }
       c.name = String(m.name || 'Игрок').slice(0, 24);
       c.color = /^#[0-9a-f]{6}$/i.test(m.color || '') ? m.color : '#e0a030';
+      c.card = sanitizeCard(m.card, { name: c.name, color: c.color });
       c.ready = true;
       this.clients.set(c.id, c);
       this.send(c, {
@@ -392,8 +398,42 @@ export class RoomHost {
       case 'profile':
         c.name = String(m.name || c.name).slice(0, 24);
         if (/^#[0-9a-f]{6}$/i.test(m.color || '')) c.color = m.color;
+        if (m.card) c.card = sanitizeCard(m.card, { name: c.name, color: c.color });
+        else if (c.card) c.card = { ...c.card, name: c.name, color: c.color };
         this.broadcast({ t: 'players', players: this.players() });
         break;
+      case 'achievement': {
+        const achId = typeof m.id === 'string' && ACH_MAP[m.id] ? m.id : null;
+        if (!achId) break;
+        const now = Date.now();
+        if (!c._sentAch) c._sentAch = new Set();
+        if (c._sentAch.has(achId)) break;
+        c._achWin = (c._achWin || []).filter((t) => now - t < 10000);
+        if (c._achWin.length >= 8) break;
+        c._achWin.push(now);
+        c._sentAch.add(achId);
+        this.broadcast({ t: 'achievement', from: c.id, name: c.name, color: c.color, achId, ts: now }, c.id);
+        break;
+      }
+      case 'friendReq': {
+        const target = this.clients.get(m.to);
+        if (!target || !target.ready || target.id === c.id) break;
+        const now = Date.now();
+        if (!c._fReqTs) c._fReqTs = new Map();
+        if (now - (c._fReqTs.get(target.id) || 0) < 2000) break;
+        c._fReqTs.set(target.id, now);
+        const address = typeof m.address === 'string' ? m.address.trim().slice(0, 120) : '';
+        this.send(target, { t: 'friendReq', from: c.id, name: c.name, color: c.color, card: c.card || null, address });
+        break;
+      }
+      case 'friendRes': {
+        const target = this.clients.get(m.to);
+        if (!target || !target.ready || target.id === c.id) break;
+        const accept = !!m.accept;
+        const address = accept && typeof m.address === 'string' ? m.address.trim().slice(0, 120) : '';
+        this.send(target, { t: 'friendRes', from: c.id, name: c.name, color: c.color, accept, card: accept ? (c.card || null) : null, address });
+        break;
+      }
       case 'resync':
         this.send(c, { t: 'resync', state: R.snapshot() });
         break;

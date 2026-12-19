@@ -9,6 +9,8 @@ import { getSettings, setSettings } from './settings.js';
 export { openSettings } from './settings-ui.js';
 import { sfx } from './sound.js';
 import { CUT_STYLES } from '../../shared/geometry.js';
+import { RARITIES } from '../../shared/profile-logic.js';
+import { renderAvatar, openPlayerCardModal } from './profile-ui.js';
 
 // ---------------- чат ----------------
 export class ChatBox {
@@ -42,6 +44,18 @@ export class ChatBox {
     if (m.from !== getSettings().nickname && !getSettings().muteChat) sfx.message();
   }
   system(text) { this.push(el('div', { class: 'chat-msg sys' }, text)); }
+  achievement(name, color, ach) {
+    const rar = RARITIES[ach.rarity] || RARITIES.common;
+    this.push(el('div', { class: 'chat-msg ach', style: { '--rar': rar.color } },
+      el('span', { class: 'chat-ach-ic', html: iconSvg(ach.icon || 'trophy', 14) }),
+      el('b', { 'data-notr': '', style: { color: color || 'var(--accent2)' } }, name),
+      ' ',
+      el('span', {}, 'получил достижение'),
+      ' «',
+      el('span', { class: 'chat-ach-name' }, ach.name),
+      '»',
+    ));
+  }
 }
 
 // ---------------- сеть / приглашение ----------------
@@ -126,9 +140,16 @@ export async function openInvite(game) {
   const render = async (tunnelStOverride = null) => {
     const seq = ++renderSeq;
     const players = el('div', { class: 'player-list' }, ...C.players.map((p) => {
+      const pBtn = el('button', {
+        class: 'player-info-btn',
+        title: 'Визитка игрока',
+        onclick: () => openPlayerCardModal(p, game),
+      },
+        renderAvatar(p.card || p, { size: 28 }),
+        el('span', { class: 'player-name', ...(p.name === 'Игрок' ? {} : { 'data-notr': '' }) }, p.name),
+      );
       const row = el('div', { class: 'player' },
-        el('span', { class: 'avatar', style: { background: p.color } }, p.name[0]?.toUpperCase()),
-        el('span', { class: 'player-name' }, p.name), p.host ? el('span', { class: 'tag' }, 'хозяин') : null, p.id === C.you ? el('span', { class: 'tag' }, 'ты') : null);
+        pBtn, p.host ? el('span', { class: 'tag' }, 'хозяин') : null, p.id === C.you ? el('span', { class: 'tag' }, 'ты') : null);
       if (!C.isHost || p.host) return row;
       row.append(el('button', { class: 'btn small danger', onclick: async () => { if (await confirmBox(`Выгнать ${p.name} из комнаты?`, 'Выгнать')) C.send({ t: 'kick', id: p.id }); }, html: iconSvg('kick', 14) + '<span>Выгнать</span>' }));
       const rights = el('div', { class: 'rights' }, ...Object.entries(RIGHTS).map(([k, label]) => {
@@ -365,17 +386,34 @@ export function openHelp() {
 }
 
 // ---------------- победа ----------------
-export function showComplete(game) {
+export function showComplete(game, profRes = null) {
   const C = game.client;
   const s = C.state.stats;
   const canvas = el('canvas', { class: 'confetti' });
   document.body.append(canvas);
   confetti(canvas);
   const snaps = Object.entries(s.snaps || {}).sort((a, b) => b[1] - a[1]);
+  const hasRewards = profRes && (profRes.xpGained > 0 || profRes.leveledUp || profRes.unlocked?.length > 0);
+  const rewardsBox = hasRewards ? el('div', { class: 'complete-rewards' },
+    el('div', { class: 'complete-rewards-head' },
+      profRes.xpGained > 0 ? el('span', { class: 'complete-xp' }, `+${profRes.xpGained} XP`) : null,
+      profRes.leveledUp ? el('span', { class: 'complete-lvl' }, `Уровень ${profRes.newLevel}!`) : null,
+    ),
+    profRes.unlocked?.length ? el('div', { class: 'complete-achs' },
+      ...profRes.unlocked.map((a) => {
+        const rar = RARITIES[a.rarity] || RARITIES.common;
+        return el('div', { class: 'complete-ach-pill', style: { '--rar': rar.color } },
+          el('span', { class: 'complete-ach-ic', html: iconSvg(a.icon || 'trophy', 15) }),
+          el('span', { class: 'complete-ach-name' }, a.name),
+        );
+      }),
+    ) : null,
+  ) : null;
   modal({
     title: 'Пазл собран!', width: 480, cls: 'complete',
     body: el('div', {},
       el('img', { class: 'complete-img', src: C.imageUrl }),
+      rewardsBox,
       el('table', { class: 'stats' },
         el('tr', {}, el('td', {}, 'Кусочков'), el('td', {}, C.geo.count)),
         el('tr', {}, el('td', {}, 'Время'), el('td', {}, fmtTime(s.activeMs || 0))),

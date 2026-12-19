@@ -34,7 +34,7 @@ export class Client extends Emitter {
       const timer = setTimeout(() => {
         if (!settled) { settled = true; reject(new Error('Нет ответа от хозяина комнаты. Проверь IP, порт и что комната открыта для сети.')); try { ws.close(); } catch {} }
       }, 15000);
-      ws.onopen = () => ws.send(JSON.stringify({ t: 'hello', proto: PROTOCOL_VERSION, name: profile.name, color: profile.color }));
+      ws.onopen = () => ws.send(JSON.stringify({ t: 'hello', proto: PROTOCOL_VERSION, name: profile.name, color: profile.color, card: profile.card || null }));
       ws.onerror = () => {
         if (!settled) { settled = true; clearTimeout(timer); reject(new Error('Не удалось подключиться. Проверь IP и порт, и что у друга открыта комната для сети.')); }
       };
@@ -174,6 +174,9 @@ export class Client extends Emitter {
       case 'kicked': this.emit('kicked', m); break;
       case 'denied': this.emit('denied', m); break;
       case 'error': this.emit('error', m); break;
+      case 'achievement': this.emit('achievement', m); break;
+      case 'friendReq': this.emit('friendReq', m); break;
+      case 'friendRes': this.emit('friendRes', m); break;
     }
   }
 

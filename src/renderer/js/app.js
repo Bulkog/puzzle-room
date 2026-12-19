@@ -4,11 +4,11 @@ import { Lobby } from './lobby.js';
 import { Game } from './game.js';
 import { Client } from './client.js';
 import { el, toast } from './ui.js';
-import { getSettings, setSettings } from './settings.js';
+import { getSettings, setSettings, onSettings } from './settings.js';
 import { applyTheme } from './theme.js';
 import { setLang, startTranslator } from './i18n.js';
-import { onSettings } from './settings.js';
 import { music } from './music.js';
+import { initProfiles, getProfile, getProfileCard, flushProfile } from './profile.js';
 
 setLang(getSettings().language || 'en');
 startTranslator();
@@ -23,7 +23,7 @@ let hosting = false;
 
 const lobby = new Lobby({
   onOpen: (id) => openRoom(id),
-  onJoin: (url) => joinRoom(url),
+  onJoin: (url, rawAddr) => joinRoom(url, rawAddr),
 });
 
 function busy(text) {
@@ -31,12 +31,17 @@ function busy(text) {
   root.append(el('div', { class: 'loading' }, el('div', { class: 'loading-title' }, text), el('div', { class: 'spinner' })));
 }
 
-async function startGame(url, isHostRoom) {
+async function startGame(url, isHostRoom, joinAddress = '') {
   const S = getSettings();
+  const prof = getProfile();
   client = new Client();
-  await client.connect(url, { name: S.nickname, color: S.color });
+  await client.connect(url, {
+    name: prof?.name || S.nickname,
+    color: prof?.color || S.color,
+    card: getProfileCard(),
+  });
   hosting = isHostRoom;
-  game = new Game(client, { onExit: () => leave() });
+  game = new Game(client, { onExit: () => leave(), joinAddress });
   await game.start(root);
 }
 
@@ -53,11 +58,11 @@ async function openRoom(id) {
   }
 }
 
-async function joinRoom(url) {
+async function joinRoom(url, rawAddr = '') {
   lobby.hide();
   busy('Подключаюсь к другу…');
   try {
-    await startGame(url, false);
+    await startGame(url, false, rawAddr);
     toast('Подключено! Вы в одной комнате', 'info');
   } catch (e) {
     console.error(e);
@@ -68,6 +73,7 @@ async function joinRoom(url) {
 
 async function leave() {
   if (game) { try { game.destroy(); } catch (e) { console.error(e); } game = null; }
+  await flushProfile();
   if (client) { client.close(); client = null; }
   if (hosting) { await window.api.closeRoom(); hosting = false; }
   await lobby.show(root);
@@ -79,5 +85,9 @@ function cleanErr(e) {
 
 window.addEventListener('error', (e) => console.error('UI error', e.error || e.message));
 // для отладки из консоли (F12) и автотестов
-window.__pr = { get game() { return game; }, get client() { return client; }, lobby, getSettings, setSettings };
-lobby.show(root);
+window.__pr = { get game() { return game; }, get client() { return client; }, lobby, getSettings, setSettings, getProfile };
+
+(async () => {
+  try { await initProfiles(); } catch (e) { console.error('Ошибка инициализации профилей:', e); }
+  await lobby.show(root);
+})();

@@ -17,15 +17,25 @@ import { actionFor } from './keys.js';
 import { openVideo } from './video.js';
 import { Jukebox } from './jukebox.js';
 import { Pocket, Minimap, Magnifier } from './extras.js';
+import { CHEATS } from './rules.js';
+import { t } from './i18n.js';
+import { ACH_MAP } from '../../shared/profile-logic.js';
+import { recordEvent, syncCoopPlayers, addOrUpdateFriend, enqueueToast } from './profile.js';
+import { renderAvatar, openPlayerCardModal, showFriendRequestDialog, openProfileModal } from './profile-ui.js';
 
 const DRAG_SEND_MS = 45;
 const CURSOR_SEND_MS = 60;
 const SECTION_KEYS = ['KeyQ', 'KeyW', 'KeyE', 'KeyA', 'KeyS', 'KeyD', 'KeyZ', 'KeyX', 'KeyC'];
 
 export class Game {
-  constructor(client, { onExit }) {
+  constructor(client, { onExit, joinAddress = '' }) {
     this.client = client;
     this.onExit = onExit;
+    this.joinAddress = joinAddress;
+    this.snapTimes = [];
+    this.lastTrackedMs = client.state.stats?.activeMs || 0;
+    this.coopSessionSeen = new Set();
+    this.hadBoxPieces = client.boxCount() > 0;
     this.selection = new Set();
     this.hover = null;
     this.drag = null;
@@ -72,6 +82,10 @@ export class Game {
     this.updateBox();
     this.updateTopbar();
     this.applyRestrictions();
+    if (this.client.players.length > 1) {
+      recordEvent({ type: 'coopPlayers', count: this.client.players.length }, { client: this.client });
+      syncCoopPlayers(this.client.players, { address: this.joinAddress, sessionSeen: this.coopSessionSeen });
+    }
   }
 
   makeSprites(onProgress) {
@@ -174,6 +188,7 @@ export class Game {
       this.playersEl,
       b('wifi', C.isHost ? 'Пригласить друга и права игроков' : 'Сеть', () => openInvite(this)),
       b('chart', 'Статистика', () => openStats(this)),
+      b('user', 'Профиль', () => openProfileModal({ game: this })),
       this.btnVideo,
       this.btnMusic,
       b('palette', 'Внешний вид и настройки', () => openSettings(this)),
@@ -267,6 +282,10 @@ export class Game {
         });
       }
       sfx.pour(m.upd.length);
+      if (this.hadBoxPieces && C.boxCount() === 0) {
+        this.hadBoxPieces = false;
+        recordEvent({ type: 'boxEmptied', pieces: C.geo.count }, { client: C });
+      }
       this.sceneChanged();
     });
     on('grabbed', (m) => {
@@ -280,10 +299,22 @@ export class Game {
     });
     on('snap', (m) => {
       if (m.points) { C.state.stats.points = m.points; this.updateTopbar(); this.updatePlayers?.(); }
-      if (m.by === C.you && m.pts && getSettings().showPointPopups !== false && this.lastSnapPoint) {
-        this.floats.push({ ...this.lastSnapPoint, text: '+' + m.pts, combo: m.combo, t0: performance.now() });
-        if (this.floats.length > 10) this.floats.shift();
-        this.dirty();
+      if (m.by === C.you) {
+        if (m.pts && getSettings().showPointPopups !== false && this.lastSnapPoint) {
+          this.floats.push({ ...this.lastSnapPoint, text: '+' + m.pts, combo: m.combo, t0: performance.now() });
+          if (this.floats.length > 10) this.floats.shift();
+          this.dirty();
+        }
+        const now = Date.now();
+        this.snapTimes.push(now);
+        while (this.snapTimes.length && now - this.snapTimes[0] > 60_000) this.snapTimes.shift();
+        recordEvent({
+          type: 'snap',
+          n: 1,
+          coop: C.players.length > 1,
+          burst: this.snapTimes.length,
+          hour: new Date().getHours(),
+        }, { client: C });
       }
       if (m.by !== C.you && !getSettings().remoteSounds) return;
       sfx.snap(m.big, m.combo);
@@ -309,11 +340,45 @@ export class Game {
         if (!first) { this.art = await this.makeSprites(); this.sceneChanged(); }
       }
     });
-    on('players', () => this.updatePlayers());
-    on('stats', () => this.updateTopbar());
+    on('players', () => {
+      this.updatePlayers();
+      if (C.players.length > 1) {
+        recordEvent({ type: 'coopPlayers', count: C.players.length }, { client: C });
+        syncCoopPlayers(C.players, { address: this.joinAddress, sessionSeen: this.coopSessionSeen });
+      }
+    });
+    on('stats', () => {
+      this.updateTopbar();
+      const cur = C.state.stats?.activeMs || 0;
+      const delta = cur - this.lastTrackedMs;
+      if (delta >= 5000 && delta <= 120000) {
+        this.lastTrackedMs = cur;
+        const coop = C.players.length > 1;
+        recordEvent({ type: 'tick', ms: delta, coop }, { client: C });
+        if (coop) syncCoopPlayers(C.players, { address: this.joinAddress, tickMs: delta, sessionSeen: this.coopSessionSeen });
+      } else if (delta > 120000 || delta < 0) {
+        this.lastTrackedMs = cur;
+      }
+    });
     on('roomName', () => { this.topbar.querySelector('.tb-room-name').textContent = C.state.name; });
     on('complete', () => {
       this.updateTopbar();
+      const opts = C.state.options || {};
+      const fairPlay = CHEATS.every(([k]) => !!opts[k]);
+      const coop = C.players.length > 1;
+      const profRes = recordEvent({
+        type: 'complete',
+        roomId: C.state.id,
+        pieces: C.geo.count,
+        rotation: !!opts.rotation,
+        flip: !!opts.flip,
+        style: C.state.puzzle?.style || 'classic',
+        chaos: C.state.puzzle?.chaos ?? 0,
+        fairPlay,
+        coop,
+        activeMs: C.state.stats?.activeMs || 0,
+      }, { client: C, immediate: true });
+      if (coop) syncCoopPlayers(C.players, { address: this.joinAddress, completed: true, sessionSeen: this.coopSessionSeen });
       const g = Object.values(C.state.groups)[0];
       if (g) {
         if (g.table !== this.mainView.table) this.showTable(g.table);
@@ -321,11 +386,26 @@ export class Game {
         this.celebrate = { gid: g.id, t0: performance.now() + 250 };
       }
       sfx.complete();
-      setTimeout(() => showComplete(this), 2600);
+      setTimeout(() => showComplete(this, profRes), 2600);
     });
     on('resync', () => { this.selection.clear(); this.groupsChanged(); this.panel.render(); this.updateBox(); });
     on('chat', (m) => this.chat.add(m));
     on('system', (m) => this.chat.system(m.text));
+    on('achievement', (m) => {
+      const a = ACH_MAP[m.achId];
+      if (!a) return;
+      this.chat.achievement(m.name, m.color, a);
+      enqueueToast({ kind: 'remoteAch', from: m.name, color: m.color, achId: m.achId });
+    });
+    on('friendReq', (m) => showFriendRequestDialog(m, this));
+    on('friendRes', async (m) => {
+      if (m.accept) {
+        if (m.card) await addOrUpdateFriend(m.card, { address: m.address || this.joinAddress || '' });
+        toast(`${m.name} принял запрос в друзья!`, 'info', 3500);
+      } else {
+        toast(`${m.name} отклонил запрос в друзья`, 'info', 3000);
+      }
+    });
     on('kicked', (m) => { toast(m.reason || 'Комната закрыта', 'warn', 5000); this.exit(true); });
     on('close', () => { toast('Соединение с комнатой потеряно', 'error', 5000); this.exit(true); });
     on('error', (m) => toast(m.text || 'Ошибка', 'error'));
@@ -1062,6 +1142,7 @@ export class Game {
     if (!res) return;
     const r = await C.request({ t: 'tableCreate', table: res }, 'tableCreated');
     if (!r?.id) return;
+    recordEvent({ type: 'tableCreate', n: 1 }, { client: C });
     if (ids.length) this.sendToTable(ids, r.id);
     if (res.openWindow !== false) this.openWindow(r.id);
   }
@@ -1084,6 +1165,7 @@ export class Game {
     if (!plan.items.length) { toast('Нечего сортировать: нужны отдельные кусочки лицом вверх', 'info'); return; }
     this.selection.clear();
     const r = await C.request({ t: 'batch', tables: plan.tables, items: plan.items }, 'batchDone');
+    if (plan.tables.length) recordEvent({ type: 'tableCreate', n: plan.tables.length }, { client: C });
     sfx.pour(40);
     const nTables = plan.tables.length + new Set(plan.reused).size;
     toast(plan.tables.length ? `Разложено по ${nTables} мини-столам` : `Добавлено на уже созданные столы: ${plan.items.length} шт.`, 'info');
@@ -1298,7 +1380,15 @@ export class Game {
     this.playersEl.innerHTML = '';
     this.playersEl.style.display = S.showUserList && C.players.length > 1 ? '' : 'none';
     for (const p of C.players) {
-      this.playersEl.append(el('div', { class: 'avatar', style: { background: p.color }, 'data-tip': p.name + (p.host ? ' · хозяин' : '') + (p.id === C.you ? ' · ты' : '') + ' · ★ ' + ((C.state.stats.points || {})[p.name] || 0) }, p.name.slice(0, 1).toUpperCase()));
+      const pts = (C.state.stats.points || {})[p.name] || 0;
+      const tip = p.name + (p.host ? ' · ' + t('хозяин') : '') + (p.id === C.you ? ' · ' + t('ты') : '') + ' · ★ ' + pts;
+      const btn = el('button', {
+        class: 'hud-player-btn',
+        'data-tip': tip,
+        'data-notr': '',
+        onclick: () => openPlayerCardModal(p, this),
+      }, renderAvatar(p.card || p, { size: 28 }));
+      this.playersEl.append(btn);
     }
     this.chat.root.classList.toggle('solo', C.players.length < 2 || !S.showChat);
   }

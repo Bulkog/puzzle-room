@@ -11,6 +11,7 @@ import { generatePuzzle } from '../../shared/geometry.js';
 import { piecePath, backFill } from './sprites.js';
 import { iconSvg } from './icons.js';
 import { ACTIONS, bindingsOf, setBinding, resetKeymap, prettyKey, comboOf } from './keys.js';
+import { getProfile, updateProfile, getProfileCard } from './profile.js';
 
 const TABLE_COLORS = ['#5a4535', '#6b4a33', '#8a6a4a', '#2f5a3c', '#517151', '#8fbc8f', '#2c4a66', '#4682b4', '#7592ac', '#4d4170', '#896262', '#593e3e', '#a68836', '#222222', '#3b3f45', '#666666', '#bbbbbb', '#e8c9cf', '#d8cdb8'];
 const OUTSIDE_COLORS = ['#15110d', '#0a0d17', '#101712', '#131019', '#101113', '#000000', '#2a2520', '#cdaab1', '#cfc3b0', '#ffffff'];
@@ -58,7 +59,15 @@ export function openSettings(game = null, startTab = 'theme') {
     }, el('span', { html: iconSvg('reset', 18) }), 'Сбросить всё'));
   M = modal({
     title: 'Мои настройки (только у меня)', width: 900, cls: 'settings-modal', body,
-    onClose: () => { if (game) game.client.send({ t: 'profile', name: getSettings().nickname, color: getSettings().color }); },
+    onClose: async () => {
+      const cur = getSettings();
+      const prof = getProfile();
+      if (prof && (prof.name !== cur.nickname || prof.color !== cur.color)) {
+        await updateProfile({ name: cur.nickname, color: cur.color }, { client: game?.client || null });
+      } else if (game) {
+        game.client.send({ t: 'profile', name: cur.nickname, color: cur.color, card: getProfileCard() });
+      }
+    },
   });
   show(current);
 }
@@ -315,8 +324,9 @@ const BUILD = {
 
   ui() {
     const S = getSettings();
-    const nick = el('input', { class: 'input', value: S.nickname, maxlength: 24 });
-    nick.addEventListener('input', () => setSettings({ nickname: nick.value.trim() || S.nickname }));
+    const prof = getProfile();
+    const nick = el('input', { class: 'input', value: prof?.name || S.nickname, maxlength: 24 });
+    nick.addEventListener('input', () => setSettings({ nickname: nick.value.trim() || prof?.name || S.nickname }));
     return el('div', {},
       section('Язык',
         row('Язык интерфейса', el('div', { 'data-notr': '' }, segmented('language', LANGS))),

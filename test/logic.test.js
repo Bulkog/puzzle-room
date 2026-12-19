@@ -1,8 +1,34 @@
 // Тесты логики прилипания: node test/logic.test.js
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { createRoomState, Room, parseJoinUrl } from '../src/shared/room-logic.js';
 import { generatePuzzle, rotPoint, rotateGroupAround, chooseGrid } from '../src/shared/geometry.js';
 import { tunnelAsset, extractTunnelUrl } from '../src/main/tunnel.js';
+import {
+  RARITIES, ACH_CATEGORIES, ACHIEVEMENTS, ACH_MAP,
+  AVATAR_PRESETS, FRAMES, BANNERS, TITLES, FRAME_MAP, BANNER_MAP, TITLE_MAP,
+  CARD_MAX_AVATAR_BYTES,
+  xpToNextLevel, levelFromXp, isUnlocked, dateKey, prevDateKey, calcStreak,
+  createProfile, migrateProfile, applyProfileEvent, reconcileWithRooms,
+  buildProfileCard, sanitizeCard, upsertFriendFromCard,
+  encodeFriendCode, decodeFriendCode,
+} from '../src/shared/profile-logic.js';
+import { ProfileStorage } from '../src/main/profile-storage.js';
+import { Storage } from '../src/main/storage.js';
+import {
+  getProfileExportInfo, exportProfileArchive,
+  inspectProfileArchive, importProfileArchive,
+} from '../src/main/profile-archive.js';
+import {
+  ROOM_STATUSES, CONTENT_RATINGS, SORT_FIELDS, GROUP_MODES, SIZE_BUCKETS,
+  sanitizeTag, sanitizeTags, sanitizeRoomMeta, sanitizeFolders,
+  effectiveRoomStatus, contentVisibility, parseSearchQuery,
+  filterAndSortRooms, groupRooms, collectLibraryCounts, collectTagCounts,
+  countActiveFilters,
+} from '../src/shared/library-logic.js';
+import { DICT } from '../src/renderer/js/i18n-dict.js';
 
 let passed = 0;
 function test(name, fn) {
@@ -254,6 +280,604 @@ test('extractTunnelUrl находит trycloudflare.com в выводе cloudfla
   const log = '2026-12-19T14:00:00Z INF |  https://Alpha-Beta-Gamma-42.trycloudflare.com  |';
   assert.equal(extractTunnelUrl(log), 'https://alpha-beta-gamma-42.trycloudflare.com');
   assert.equal(extractTunnelUrl('no url here'), null);
+});
+
+console.log('Профили, достижения и друзья');
+test('каталоги профилей целостны и все ссылки unlock валидны', () => {
+  const uniqueIds = (arr) => assert.equal(new Set(arr.map((x) => x.id)).size, arr.length);
+  uniqueIds(ACHIEVEMENTS);
+  uniqueIds(AVATAR_PRESETS);
+  uniqueIds(FRAMES);
+  uniqueIds(BANNERS);
+  uniqueIds(TITLES);
+  for (const a of ACHIEVEMENTS) {
+    assert.ok(RARITIES[a.rarity], `неизвестная редкость ${a.rarity} у ${a.id}`);
+    assert.ok(ACH_CATEGORIES.some((c) => c.id === a.cat), `неизвестная категория ${a.cat} у ${a.id}`);
+  }
+  for (const item of [...FRAMES, ...BANNERS, ...TITLES]) {
+    if (item.unlock?.type === 'ach') assert.ok(ACH_MAP[item.unlock.value], `битая ссылка ачивки ${item.unlock.value}`);
+    if (item.unlock?.type === 'level') assert.ok(item.unlock.value >= 1 && item.unlock.value <= 100);
+  }
+});
+
+test('XP и уровни: монотонный рост и границы', () => {
+  const l1 = levelFromXp(0);
+  assert.equal(l1.level, 1);
+  assert.equal(l1.current, 0);
+  assert.equal(l1.needed, xpToNextLevel(1));
+  const l2 = levelFromXp(xpToNextLevel(1));
+  assert.equal(l2.level, 2);
+  assert.equal(l2.current, 0);
+  assert.ok(xpToNextLevel(10) > xpToNextLevel(2));
+  const lmax = levelFromXp(1e9);
+  assert.equal(lmax.level, 100);
+  assert.equal(lmax.progress, 1);
+});
+
+test('события snap, tick и секретные ачивки', () => {
+  const p = createProfile({ id: 'p_test1', name: 'Тест' });
+  const r1 = applyProfileEvent(p, { type: 'snap', n: 1, burst: 20, hour: 2, coop: true });
+  const ids = r1.unlocked.map((a) => a.id);
+  assert.ok(ids.includes('first_snap'));
+  assert.ok(ids.includes('snap_burst_10'));
+  assert.ok(ids.includes('snap_burst_20'));
+  assert.ok(ids.includes('night_owl'));
+  assert.ok(r1.xpGained > 0);
+  assert.equal(p.stats.coopSnaps, 1);
+
+  const r2 = applyProfileEvent(p, { type: 'snap', n: 1, hour: 6 });
+  assert.ok(r2.unlocked.some((a) => a.id === 'early_bird'));
+
+  // 36 тиков по 5 минут = 3 часа за один день
+  let unlockedTick = [];
+  for (let i = 0; i < 36; i++) {
+    unlockedTick.push(...applyProfileEvent(p, { type: 'tick', ms: 300000 }).unlocked.map((a) => a.id));
+  }
+  assert.ok(unlockedTick.includes('hours_1'));
+  assert.ok(unlockedTick.includes('marathon_day'));
+});
+
+test('завершение пазла: ачивки и защита от двойного зачёта комнаты', () => {
+  const p = createProfile({ id: 'p_test2' });
+  const ev = {
+    type: 'complete',
+    roomId: 'room-1',
+    pieces: 1000,
+    rotation: true,
+    flip: true,
+    style: 'square',
+    chaos: 4,
+    fairPlay: true,
+    coop: true,
+    activeMs: 180000,
+  };
+  const r1 = applyProfileEvent(p, ev);
+  const ids = new Set(r1.unlocked.map((a) => a.id));
+  for (const expectId of [
+    'puzzles_1', 'size_100', 'size_300', 'size_500', 'size_1000',
+    'rot_puzzle', 'flip_puzzle', 'fair_play', 'square_puzzle', 'chaos_max',
+    'fast_puzzle', 'coop_complete',
+  ]) {
+    assert.ok(ids.has(expectId), `ожидалась ачивка ${expectId}`);
+  }
+  assert.equal(p.stats.puzzlesCompleted, 1);
+  assert.ok(isUnlocked(TITLE_MAP.thousand, p));
+
+  // Повторный complete для той же комнаты не должен засчитываться второй раз
+  const xpBefore = p.xp;
+  const r2 = applyProfileEvent(p, ev);
+  assert.equal(p.stats.puzzlesCompleted, 1);
+  assert.equal(r2.xpGained, 0);
+  assert.equal(p.xp, xpBefore);
+});
+
+test('мета-ачивки, коробки, столы, видео и комнаты', () => {
+  const p = createProfile({ id: 'p_test3' });
+  applyProfileEvent(p, { type: 'tableCreate', n: 10 });
+  applyProfileEvent(p, { type: 'roomCreate', n: 10 });
+  applyProfileEvent(p, { type: 'videoExport' });
+  applyProfileEvent(p, { type: 'coopPlayers', count: 4 });
+  applyProfileEvent(p, { type: 'boxEmptied', pieces: 150 });
+  assert.ok(p.achievements.tables_10);
+  assert.ok(p.achievements.rooms_10);
+  assert.ok(p.achievements.video_export);
+  assert.ok(p.achievements.coop_join);
+  assert.ok(p.achievements.full_house);
+  assert.ok(p.achievements.box_empty);
+});
+
+test('серия дней и календарь активности', () => {
+  const today = '2026-12-19';
+  const d1 = prevDateKey(today);
+  const d2 = prevDateKey(d1);
+  const d5 = '2026-12-01';
+  const daily = {
+    [today]: { snaps: 5, activeMs: 0, puzzles: 0 },
+    [d1]: { snaps: 0, activeMs: 90000, puzzles: 0 },
+    [d2]: { snaps: 1, activeMs: 0, puzzles: 0 },
+    [d5]: { snaps: 3, activeMs: 0, puzzles: 0 },
+  };
+  assert.deepEqual(calcStreak(daily, today), { current: 3, best: 3 });
+  delete daily[today];
+  assert.deepEqual(calcStreak(daily, today), { current: 2, best: 2 });
+  delete daily[d1];
+  assert.deepEqual(calcStreak(daily, today), { current: 0, best: 1 });
+});
+
+test('reconcileWithRooms идемпотентно переносит статистику комнат', () => {
+  const p = createProfile({ id: 'p_rec' });
+  const rooms = [
+    { id: 'r1', pieces: 120, snaps: 80, activeMs: 600000, completedAt: Date.now(), rotation: true, style: 'classic', chaos: 2 },
+    { id: 'r2', pieces: 60, snaps: 25, activeMs: 120000, completedAt: null },
+  ];
+  const a = reconcileWithRooms(p, rooms);
+  assert.ok(a.changed);
+  assert.equal(p.stats.snaps, 105);
+  assert.equal(p.stats.puzzlesCompleted, 1);
+  assert.equal(p.stats.roomsCreated, 2);
+  assert.ok(p.achievements.snaps_100);
+  const b = reconcileWithRooms(p, rooms);
+  assert.equal(b.changed, false);
+  assert.equal(p.stats.snaps, 105);
+});
+
+test('визитка, санитизация и коды друзей PR1:', () => {
+  const p1 = createProfile({ id: 'p_alice', name: 'Алиса', color: '#4da6ff', avatarPreset: 'fox' });
+  p1.bio = 'Люблю пазлы на 1000';
+  applyProfileEvent(p1, { type: 'snap', n: 1 });
+  p1.showcase = ['first_snap', 'fake_id'];
+  const validAv = 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=';
+  const card = buildProfileCard(p1, validAv);
+  assert.equal(card.avatarKind, 'custom');
+  assert.deepEqual(card.showcase, ['first_snap']);
+
+  // Проверка санитизации: плохой аватар и неизвестная рамка отбрасываются
+  const bad = sanitizeCard({
+    uid: 'p_bob',
+    name: '  Боб  ',
+    color: 'not-a-color',
+    level: 999,
+    frame: 'hacked',
+    banner: 'hacked',
+    title: 'hacked',
+    avatarKind: 'custom',
+    avatarData: 'data:image/svg+xml;base64,PHN2Zz4=',
+    showcase: ['first_snap', 'nope'],
+  });
+  assert.equal(bad.name, 'Боб');
+  assert.equal(bad.level, 100);
+  assert.equal(bad.frame, 'none');
+  assert.equal(bad.avatarKind, 'preset');
+  assert.equal(bad.avatarData, null);
+  assert.deepEqual(bad.showcase, ['first_snap']);
+
+  // Слишком большой аватар в визитке отбрасывается
+  const huge = sanitizeCard({ uid: 'p_big', avatarKind: 'custom', avatarData: 'data:image/png;base64,' + 'A'.repeat(CARD_MAX_AVATAR_BYTES + 10) });
+  assert.equal(huge.avatarData, null);
+
+  // Код визитки round-trip + добавление и обновление друга
+  const code = encodeFriendCode(p1, '26.1.2.3:47800');
+  assert.ok(code.startsWith('PR1:'));
+  const decoded = decodeFriendCode(code);
+  assert.equal(decoded.card.uid, 'p_alice');
+  assert.equal(decoded.card.name, 'Алиса');
+  assert.equal(decoded.address, '26.1.2.3:47800');
+  assert.equal(decodeFriendCode('PR1:broken'), null);
+  assert.equal(decodeFriendCode('hello'), null);
+
+  const p2 = createProfile({ id: 'p_bob', name: 'Боб' });
+  assert.equal(upsertFriendFromCard(p2, buildProfileCard(p2)), null); // самого себя добавить нельзя
+  const added = upsertFriendFromCard(p2, decoded.card, { address: decoded.address });
+  assert.equal(added.added, true);
+  assert.equal(p2.friends.length, 1);
+  assert.equal(p2.friends[0].lastAddress, '26.1.2.3:47800');
+
+  p1.name = 'Алиса-2';
+  const upd = upsertFriendFromCard(p2, buildProfileCard(p1));
+  assert.equal(upd.added, false);
+  assert.equal(p2.friends[0].name, 'Алиса-2');
+  assert.equal(p2.friends[0].lastAddress, '26.1.2.3:47800');
+});
+
+test('ProfileStorage: изоляция комнат, миграция rooms/ и аватары', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'puzzle-room-prof-'));
+  try {
+    // Создаём старую папку rooms/ со старой комнатой — должна мигрировать в первый профиль
+    const legacyDir = path.join(tmp, 'rooms', 'old-room');
+    fs.mkdirSync(legacyDir, { recursive: true });
+    fs.writeFileSync(path.join(legacyDir, 'state.json'), '{"id":"old-room"}');
+
+    const store = new ProfileStorage(tmp);
+    const list1 = store.getState();
+    assert.equal(list1.profiles.length, 1);
+    const firstId = list1.activeId;
+    assert.ok(fs.existsSync(path.join(store.activeRoomsDir(), 'old-room', 'state.json')));
+    assert.ok(!fs.existsSync(path.join(tmp, 'rooms')));
+
+    // Нельзя удалить единственный профиль
+    assert.throws(() => store.delete(firstId));
+
+    // Создаём второй профиль (сразу становится активным) — его папка комнат изолирована
+    const st2 = store.create({ name: 'Второй', color: '#52c480', avatarPreset: 'cat' });
+    const p2Id = st2.activeId;
+    assert.notEqual(p2Id, firstId);
+    assert.notEqual(store.activeRoomsDir(), store.roomsDir(firstId));
+    assert.ok(!fs.existsSync(path.join(store.activeRoomsDir(), 'old-room')));
+
+    // Переключение назад и обратно
+    store.switchTo(firstId);
+    assert.equal(store.getState().activeId, firstId);
+    store.switchTo(p2Id);
+    assert.equal(store.getState().activeId, p2Id);
+
+    // Сохранение и удаление аватара
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const withAv = store.saveAvatar(p2Id, png);
+    assert.equal(withAv.avatar.kind, 'custom');
+    assert.ok(withAv.avatarData.startsWith('data:image/png;base64,'));
+    const noAv = store.saveAvatar(p2Id, null);
+    assert.equal(noAv.avatar.kind, 'preset');
+
+    // Удаление второго профиля возвращает активным первый и удаляет папку второго
+    const dir2 = store.roomsDir(p2Id);
+    store.delete(p2Id);
+    assert.equal(store.getState().activeId, firstId);
+    assert.ok(!fs.existsSync(dir2));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('экспорт и импорт профиля (.prprofile): полный, выборочный, merge и валидация', () => {
+  const tmp1 = fs.mkdtempSync(path.join(os.tmpdir(), 'puzzle-room-exp-'));
+  const tmp2 = fs.mkdtempSync(path.join(os.tmpdir(), 'puzzle-room-imp-'));
+  try {
+    const srcStore = new ProfileStorage(tmp1);
+    const srcId = srcStore.getState().activeId;
+    const p = srcStore.activeProfile();
+    p.name = 'Мастер';
+    p.bio = 'Собираю 1000 кусочков';
+    p.color = '#4da6ff';
+    p.frame = 'gold';
+    p.banner = 'aurora_sky';
+    p.title = 'collector';
+    applyProfileEvent(p, { type: 'snap', n: 15 });
+    p.showcase = ['first_snap'];
+
+    // Друг с аватаром и адресом
+    const friendCard = sanitizeCard({
+      uid: 'p_friend_1', name: 'Друг', color: '#52c480', level: 5,
+      avatarKind: 'custom',
+      avatarData: 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=',
+    });
+    upsertFriendFromCard(p, friendCard, { address: '26.1.2.3:47800', note: 'По пятницам' });
+    srcStore.saveProfile(p);
+
+    // Кастомный PNG-аватар
+    const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const pngBuf = Buffer.from(pngBase64, 'base64');
+    srcStore.saveAvatar(srcId, 'data:image/png;base64,' + pngBase64);
+
+    // Две комнаты с картинками, обратной стороной, миниатюрой и таймлапсом
+    const jpgBuf = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]), Buffer.from('FAKEJPEGDATA123456')]);
+    const backBuf = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]), Buffer.from('BACKSIDEDATA789')]);
+    // Папки библиотеки и метаданные комнат
+    const curP = srcStore.activeProfile();
+    curP.folders = [
+      { id: 'f_nature', name: 'Природа', color: '#52c480', icon: 'image' },
+      { id: 'f_space', name: 'Космос', color: '#4da6ff', icon: 'sparkle' },
+    ];
+    srcStore.saveProfile(curP);
+    const srcRooms = new Storage(srcStore.activeRoomsDir(), { direct: true });
+    const r1 = srcRooms.create({
+      name: 'Альпы', mime: 'image/png', image: pngBuf, thumb: jpgBuf, backImage: backBuf,
+      width: 800, height: 600, cols: 4, rows: 3, chaos: 1, style: 'classic',
+      meta: { folderId: 'f_nature', status: 'onhold', tags: ['горы', 'зима'], rating: 'nsfw', pinned: true, note: 'Красивый вид' },
+    });
+    const r2 = srcRooms.create({
+      name: 'Космос', mime: 'image/jpeg', image: jpgBuf, thumb: jpgBuf,
+      width: 640, height: 480, cols: 3, rows: 3, chaos: 2, style: 'square',
+      meta: { folderId: 'f_space', status: 'planned', tags: ['звёзды'] },
+    });
+    fs.writeFileSync(srcRooms.timelinePath(r1), '{"t":1,"a":"snap"}\n{"t":2,"a":"snap"}\n');
+
+    // Сводка перед экспортом
+    const info = getProfileExportInfo(srcStore, srcId);
+    assert.equal(info.profile.name, 'Мастер');
+    assert.equal(info.profile.hasCustomAvatar, true);
+    assert.equal(info.profile.friendsCount, 1);
+    assert.equal(info.rooms.length, 2);
+    const infoR1 = info.rooms.find((x) => x.id === r1);
+    assert.equal(infoR1.hasTimeline, true);
+    assert.ok(infoR1.thumb?.startsWith('data:image/jpeg;base64,'));
+
+    // 1. Полный экспорт
+    const fullArchive = path.join(tmp1, 'full.prprofile');
+    const expRes = exportProfileArchive(srcStore, srcId, fullArchive, {
+      appearance: true, progress: true, friends: true, rooms: true, timelines: true,
+    });
+    assert.equal(expRes.roomsCount, 2);
+    assert.ok(expRes.size > 0);
+
+    // Инспект архива
+    const summary = inspectProfileArchive(fullArchive);
+    assert.equal(summary.profile.name, 'Мастер');
+    assert.equal(summary.profile.friendsCount, 1);
+    assert.ok(summary.profile.avatarData?.startsWith('data:image/png;base64,'));
+    assert.equal(summary.includes.appearance, true);
+    assert.equal(summary.includes.progress, true);
+    assert.equal(summary.includes.friends, true);
+    assert.equal(summary.includes.rooms, true);
+    assert.equal(summary.includes.timelines, true);
+    assert.equal(summary.rooms.length, 2);
+    assert.ok(summary.rooms[0].thumb?.startsWith('data:image/jpeg;base64,'));
+
+    // 2. Импорт в новое хранилище как новый профиль
+    const dstStore = new ProfileStorage(tmp2);
+    const impNew = importProfileArchive(dstStore, fullArchive, {
+      mode: 'new', name: 'Мастер (перенос)',
+      appearance: true, progress: true, friends: true, rooms: true, timelines: true,
+    });
+    assert.equal(impNew.imported.mode, 'new');
+    assert.equal(impNew.imported.roomsCount, 2);
+    const importedProf = dstStore.activeProfile();
+    assert.equal(importedProf.name, 'Мастер (перенос)');
+    assert.equal(importedProf.bio, 'Собираю 1000 кусочков');
+    assert.equal(importedProf.frame, 'gold');
+    assert.equal(importedProf.banner, 'aurora_sky');
+    assert.equal(importedProf.avatar.kind, 'custom');
+    assert.equal(dstStore.avatarDataUrl(importedProf), 'data:image/png;base64,' + pngBase64);
+    assert.equal(importedProf.stats.snaps, 15);
+    assert.ok(importedProf.achievements.first_snap);
+    assert.equal(importedProf.friends.length, 1);
+    assert.equal(importedProf.friends[0].lastAddress, '26.1.2.3:47800');
+    assert.ok(importedProf.friends[0].avatarData?.startsWith('data:image/webp;base64,'));
+    assert.equal(importedProf.folders.length, 2);
+    assert.equal(importedProf.folders[0].id, 'f_nature');
+
+    // Проверяем байт-в-байт картинки, обратную сторону, метаданные и таймлапс у импортированных комнат
+    const dstRooms = new Storage(dstStore.activeRoomsDir(), { direct: true });
+    const dstList = dstRooms.list();
+    assert.equal(dstList.length, 2);
+    const dstR1State = dstRooms.loadState(r1);
+    assert.equal(dstR1State.id, r1);
+    assert.equal(dstR1State.meta.folderId, 'f_nature');
+    assert.equal(dstR1State.meta.status, 'onhold');
+    assert.equal(dstR1State.meta.rating, 'nsfw');
+    assert.equal(dstR1State.meta.pinned, true);
+    assert.deepEqual(dstR1State.meta.tags, ['горы', 'зима']);
+    assert.equal(dstR1State.meta.note, 'Красивый вид');
+    const dstR1Img = dstRooms.loadImage(dstR1State);
+    assert.ok(dstR1Img.data.equals(pngBuf));
+    assert.ok(dstR1Img.back.equals(backBuf));
+    assert.equal(fs.readFileSync(dstRooms.timelinePath(r1), 'utf8'), '{"t":1,"a":"snap"}\n{"t":2,"a":"snap"}\n');
+
+    // 3. Выборочный экспорт: только 1 комната без таймлапсов и без друзей/прогресса
+    const partialArchive = path.join(tmp1, 'partial.prprofile');
+    const partExp = exportProfileArchive(srcStore, srcId, partialArchive, {
+      appearance: true, progress: false, friends: false, rooms: true, roomIds: [r1], timelines: false,
+    });
+    assert.equal(partExp.roomsCount, 1);
+    const partSum = inspectProfileArchive(partialArchive);
+    assert.equal(partSum.includes.appearance, true);
+    assert.equal(partSum.includes.progress, false);
+    assert.equal(partSum.includes.friends, false);
+    assert.equal(partSum.includes.rooms, true);
+    assert.equal(partSum.includes.timelines, false);
+    assert.equal(partSum.rooms.length, 1);
+    assert.equal(partSum.rooms[0].id, r1);
+
+    // 4. Merge в существующий профиль: комнаты с тем же ID не перезаписываются, XP/друзья не дублируются
+    const mergeRes = importProfileArchive(dstStore, fullArchive, {
+      mode: 'merge', targetProfileId: importedProf.id,
+      appearance: false, progress: true, friends: true, rooms: true, roomIds: [r1], timelines: false,
+    });
+    assert.equal(mergeRes.imported.roomsCount, 1);
+    assert.equal(dstRooms.list().length, 3); // r1, r2 и копия r1 с новым ID
+    const afterMerge = dstStore.activeProfile();
+    assert.equal(afterMerge.stats.snaps, 15); // идемпотентно
+    assert.equal(afterMerge.friends.length, 1); // без дубликатов
+    assert.equal(afterMerge.folders.length, 2); // папки без дубликатов
+
+    // 5. Битый файл отклоняется
+    const badFile = path.join(tmp1, 'broken.prprofile');
+    fs.writeFileSync(badFile, 'NOT_AN_ARCHIVE');
+    assert.throws(() => inspectProfileArchive(badFile));
+  } finally {
+    fs.rmSync(tmp1, { recursive: true, force: true });
+    fs.rmSync(tmp2, { recursive: true, force: true });
+  }
+});
+
+test('library-logic: санитизация метаданных, тегов (Gelbooru), папок и эффективный статус', () => {
+  assert.equal(sanitizeTag('  ##Night   Sky\n'), 'night_sky');
+  assert.equal(sanitizeTag('__blue___eyes__'), 'blue_eyes');
+  assert.deepEqual(sanitizeTags('1girl blue_eyes  night_sky, 1girl'), ['1girl', 'blue_eyes', 'night_sky']);
+  assert.deepEqual(sanitizeTags(['#Природа', 'природа', '  ', 'космос', 'КОСМОС']), ['природа', 'космос']);
+  assert.equal(sanitizeTags(Array.from({ length: 40 }, (_, i) => `tag${i}`)).length, 30);
+
+  const meta = sanitizeRoomMeta({
+    status: 'invalid', rating: 'bad', folderId: 'bad id with spaces!',
+    tags: ['#One', 'two words', 'one'], pinned: true, note: '  привет  ',
+  });
+  assert.equal(meta.status, 'auto');
+  assert.equal(meta.rating, 'sfw');
+  assert.equal(meta.folderId, null);
+  assert.deepEqual(meta.tags, ['one', 'two_words']);
+  assert.equal(meta.pinned, true);
+  assert.equal(meta.note, 'привет');
+  assert.equal('favorite' in meta, false);
+
+  const folders = sanitizeFolders([
+    { id: 'f1', name: 'Природа', color: '#52c480', icon: 'image' },
+    { id: 'f1', name: 'Дубль', color: '#000000', icon: 'star' },
+    { id: 'f2', name: '   ', color: '#111111' },
+    { id: 'f3', name: 'Арт', color: 'not-hex', icon: 'unknown' },
+  ]);
+  assert.equal(folders.length, 2);
+  assert.equal(folders[0].name, 'Природа');
+  assert.equal(folders[1].color, '#e9a84c');
+  assert.equal(folders[1].icon, 'folder');
+
+  assert.equal(effectiveRoomStatus({ meta: { status: 'auto' }, progress: 0, snaps: 0, activeMs: 0 }), 'planned');
+  assert.equal(effectiveRoomStatus({ meta: { status: 'auto' }, progress: 0.2 }), 'playing');
+  assert.equal(effectiveRoomStatus({ meta: { status: 'auto' }, completedAt: 12345 }), 'completed');
+  assert.equal(effectiveRoomStatus({ meta: { status: 'onhold' }, completedAt: 12345 }), 'onhold');
+  assert.equal(effectiveRoomStatus({ meta: { status: 'dropped' }, progress: 0.5 }), 'dropped');
+});
+
+test('library-logic: NSFW/NSFL, safeMode, скрытие счётчиков и тегов', () => {
+  const folders = [{ id: 'f_art', name: 'Арт', color: '#e9a84c', icon: 'star' }];
+  const rooms = [
+    { id: 'r1', name: 'Горы', pieces: 200, progress: 0.4, lastPlayedAt: 100, meta: { rating: 'sfw', folderId: 'f_art', tags: ['горы', 'арт'] } },
+    { id: 'r2', name: 'Эротика', pieces: 500, progress: 0, lastPlayedAt: 200, meta: { rating: 'nsfw', folderId: 'f_art', tags: ['арт', 'секрет18'] } },
+    { id: 'r3', name: 'Жесть', pieces: 1200, progress: 1, completedAt: 300, lastPlayedAt: 300, meta: { rating: 'nsfl', tags: ['хоррор'] } },
+  ];
+
+  assert.equal(contentVisibility(rooms[0], { safeMode: true }), 'show');
+  assert.equal(contentVisibility(rooms[1], { nsfwMode: 'blur' }), 'blur');
+  assert.equal(contentVisibility(rooms[1], { nsfwMode: 'hide' }), 'hide');
+  assert.equal(contentVisibility(rooms[1], { nsfwMode: 'show', safeMode: true }), 'hide');
+  assert.equal(contentVisibility(rooms[2], { nsflMode: 'show', safeMode: false }), 'show');
+
+  // При скрытии NSFW/NSFL или safeMode счётчики и облако тегов не «светят» скрытые комнаты
+  const safeCounts = collectLibraryCounts(rooms, { safeMode: true }, folders);
+  assert.equal(safeCounts.status.all, 1);
+  assert.equal(safeCounts.folder.f_art, 1);
+  assert.equal(safeCounts.hiddenSensitive, 2);
+  assert.equal(safeCounts.totalNsfw, 1);
+  assert.equal(safeCounts.totalNsfl, 1);
+
+  const safeTags = collectTagCounts(rooms, { safeMode: true }).map((x) => x.tag);
+  assert.deepEqual(safeTags, ['арт', 'горы']);
+
+  // Раздельный режим: NSFW размыт (виден в списке с _vis = 'blur'), NSFL скрыт
+  const mixed = filterAndSortRooms(rooms, { nsfwMode: 'blur', nsflMode: 'hide', safeMode: false }, folders);
+  assert.equal(mixed.length, 2);
+  assert.equal(mixed.find((r) => r.id === 'r2')._vis, 'blur');
+  assert.equal(mixed.find((r) => r.id === 'r1')._vis, 'show');
+});
+
+test('library-logic: поиск в стиле Gelbooru (tag, -exclude, ~or, *), фильтры, сортировка и группировка', () => {
+  const q = parseSearchQuery('  night_sky -winter ~cat* ~dog альпы  ');
+  assert.deepEqual(q, { incTerms: ['night_sky', 'альпы'], orTerms: ['cat*', 'dog'], excTerms: ['winter'] });
+
+  const folders = [
+    { id: 'f1', name: 'Пейзажи', color: '#52c480', icon: 'image' },
+    { id: 'f2', name: 'Аниме', color: '#b47cff', icon: 'sparkle' },
+  ];
+  const rooms = [
+    { id: 'a', name: 'Альпы', pieces: 80, progress: 0.5, lastPlayedAt: 100, createdAt: 10, activeMs: 5000, rotation: true, meta: { folderId: 'f1', tags: ['nature', 'high_mountains'], pinned: false, note: 'Швейцария' } },
+    { id: 'b', name: 'Берег', pieces: 300, progress: 1, completedAt: 500, lastPlayedAt: 300, createdAt: 30, activeMs: 9000, flip: true, meta: { folderId: 'f1', tags: ['nature', 'winter'], pinned: true } },
+    { id: 'c', name: 'Сакура', pieces: 1200, progress: 0, lastPlayedAt: 200, createdAt: 20, activeMs: 0, boxMode: true, meta: { folderId: 'f2', tags: ['anime', 'cat_ears'], status: 'planned' } },
+  ];
+
+  // Поиск по заметке + тег + -исключение
+  const resSearch = filterAndSortRooms(rooms, { search: 'швейцария nature -winter' }, folders);
+  assert.deepEqual(resSearch.map((r) => r.id), ['a']);
+
+  // Wildcard * и OR (~tag1 ~tag2)
+  const resWild = filterAndSortRooms(rooms, { search: 'cat*' }, folders);
+  assert.deepEqual(resWild.map((r) => r.id), ['c']);
+  const resOrSearch = filterAndSortRooms(rooms, { search: '~winter ~cat*' }, folders);
+  assert.deepEqual(resOrSearch.map((r) => r.id), ['b', 'c']);
+  const resWildExc = filterAndSortRooms(rooms, { search: '-high_* -cat*' }, folders);
+  assert.deepEqual(resWildExc.map((r) => r.id), ['b']);
+
+  // Теги AND vs OR
+  const resAnd = filterAndSortRooms(rooms, { includeTags: ['nature', 'high_mountains'], tagMode: 'and' }, folders);
+  assert.deepEqual(resAnd.map((r) => r.id), ['a']);
+  const resOr = filterAndSortRooms(rooms, { includeTags: ['high_mountains', 'anime'], tagMode: 'or' }, folders);
+  assert.deepEqual(resOr.map((r) => r.id), ['c', 'a']);
+
+  // Сортировка по имени (asc): закреплённый 'b' всё равно выше 'a' и 'c'
+  const sortedName = filterAndSortRooms(rooms, { sortBy: 'name', sortDir: 'asc' }, folders);
+  assert.deepEqual(sortedName.map((r) => r.id), ['b', 'a', 'c']);
+
+  // Фильтр по размеру и режимам + countActiveFilters
+  const viewFilt = { sizeBucket: 'l', onlyBox: true };
+  assert.equal(countActiveFilters(viewFilt), 2);
+  const resSize = filterAndSortRooms(rooms, viewFilt, folders);
+  assert.deepEqual(resSize.map((r) => r.id), ['c']);
+
+  // Группировка по папке и по размеру
+  const byFolder = groupRooms(sortedName, 'folder', folders);
+  assert.deepEqual(byFolder.map((g) => g.key), ['f1', 'f2']);
+  const bySize = groupRooms(sortedName, 'size', folders);
+  assert.deepEqual(bySize.map((g) => g.key), ['l', 's', 'xs']);
+});
+
+test('Storage: метаданные, batchUpdateMeta, clearFolder и сохранение meta при reset', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'puzzle-room-lib-'));
+  try {
+    const st = new Storage(tmp, { direct: true });
+    const img = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    const id1 = st.create({
+      name: 'Пазл 1', mime: 'image/jpeg', image: img, thumb: img,
+      width: 400, height: 300, cols: 2, rows: 2, chaos: 0, style: 'classic',
+      meta: { folderId: 'f_a', tags: ['лес'], rating: 'nsfw', status: 'planned', pinned: true, note: 'Позже' },
+    });
+    const id2 = st.create({
+      name: 'Пазл 2', mime: 'image/jpeg', image: img, thumb: img,
+      width: 400, height: 300, cols: 2, rows: 2, chaos: 0, style: 'classic',
+      meta: { folderId: 'f_a', tags: ['море'] },
+    });
+
+    // updateMeta с addTags / removeTags
+    const upd = st.updateMeta(id1, { addTags: ['горы', 'ЛЕС'], removeTags: ['лес'], pinned: true });
+    assert.deepEqual(upd.tags, ['горы']);
+    assert.equal(upd.pinned, true);
+    assert.equal(upd.rating, 'nsfw');
+
+    // batchUpdateMeta
+    const n = st.batchUpdateMeta([id1, id2], { addTags: ['коллекция'], status: 'onhold' });
+    assert.equal(n, 2);
+    assert.ok(st.loadState(id2).meta.tags.includes('коллекция'));
+    assert.equal(st.loadState(id2).meta.status, 'onhold');
+
+    // reset сохраняет метаданные (папку, теги, рейтинг, заметку)
+    st.reset(id1);
+    const afterReset = st.loadState(id1);
+    assert.equal(afterReset.meta.folderId, 'f_a');
+    assert.equal(afterReset.meta.rating, 'nsfw');
+    assert.equal(afterReset.meta.pinned, true);
+    assert.equal(afterReset.meta.note, 'Позже');
+    assert.deepEqual(afterReset.meta.tags, ['горы', 'коллекция']);
+
+    // clearFolder сбрасывает folderId у всех комнат папки
+    const cleared = st.clearFolder('f_a');
+    assert.equal(cleared, 2);
+    assert.equal(st.loadState(id1).meta.folderId, null);
+    assert.equal(st.loadState(id2).meta.folderId, null);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('словарь i18n: все записи [ru, en, uk], все ачивки, косметика и библиотека переведены', () => {
+  const seen = new Set();
+  for (const row of DICT) {
+    assert.equal(row.length, 3, `некорректная запись словаря: ${JSON.stringify(row)}`);
+    assert.ok(row.every((s) => typeof s === 'string' && s.length > 0), `пустой перевод: ${JSON.stringify(row)}`);
+    seen.add(row[0]);
+  }
+  const mustHave = [
+    ...Object.values(RARITIES).map((x) => x.name),
+    ...ACH_CATEGORIES.map((x) => x.name),
+    ...ACHIEVEMENTS.flatMap((x) => [x.name, x.desc]),
+    ...AVATAR_PRESETS.map((x) => x.name),
+    ...FRAMES.map((x) => x.name),
+    ...BANNERS.map((x) => x.name),
+    ...TITLES.map((x) => x.name),
+    ...ROOM_STATUSES.flatMap((x) => [x.name, x.short]),
+    ...CONTENT_RATINGS.flatMap((x) => [x.name, x.desc]).filter((s) => /[А-Яа-яЁё]/.test(s)),
+    ...SORT_FIELDS.map((x) => x.name),
+    ...GROUP_MODES.map((x) => x.name),
+    ...SIZE_BUCKETS.map((x) => x.name),
+  ];
+  for (const s of mustHave) {
+    assert.ok(seen.has(s), `нет перевода в DICT: "${s}"`);
+  }
 });
 
 console.log(`\nВсе тесты пройдены: ${passed}`);

@@ -254,4 +254,20 @@ export const sfx = {
   message: ch('Chat', () => { (CHIMES[getSettings().soundChat] || CHIMES.bell)[1](); }),
   complete: ch('Snap', () => { (FANFARES[getSettings().soundComplete] || FANFARES.arp)[1](); }),
   error: ch('Ui', () => { tone({ freq: 220, slide: 0.75, dur: 0.18, gain: 0.12, type: 'triangle', wet: 0.3 }); }),
+
+  ach: ch('Ui', () => {
+    bell(783.99, 0, 0.06, 0.7);
+    bell(1046.5, 0.09, 0.07, 0.9);
+  }),
+
+  achRare: ch('Ui', () => {
+    const notes = [587.33, 739.99, 880, 1174.66];
+    notes.forEach((f, i) => bell(f, i * 0.08, 0.07, 1.1));
+    tone({ freq: 293.66, dur: 1.3, gain: 0.04, attack: 0.15, when: 0.12, wet: 0.9 });
+  }),
+
+  levelUp: ch('Ui', () => {
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((f, i) => bell(f, i * 0.09, 0.07, 1.0));
+  }),
 };
