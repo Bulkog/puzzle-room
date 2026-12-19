@@ -4,10 +4,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { createRoomState, migrateState } from '../shared/room-logic.js';
+import { sanitizeRoomMeta, sanitizeTags } from '../shared/library-logic.js';
 
 export class Storage {
-  constructor(baseDir) {
-    this.dir = path.join(baseDir, 'rooms');
+  constructor(baseDir, { direct = false } = {}) {
+    this.dir = direct ? baseDir : path.join(baseDir, 'rooms');
+    fs.mkdirSync(this.dir, { recursive: true });
+  }
+
+  setDir(dir) {
+    this.dir = dir;
     fs.mkdirSync(this.dir, { recursive: true });
   }
 
@@ -38,6 +44,7 @@ export class Storage {
           snaps: Object.values(s.stats?.snaps || {}).reduce((a, b) => a + b, 0),
           chaos: s.puzzle.chaos, style: s.puzzle.style,
           rotation: s.options?.rotation, flip: s.options?.flip, boxMode: s.options?.boxMode,
+          meta: sanitizeRoomMeta(s.meta),
         });
       } catch (e) {
         // битая папка — пропускаем
@@ -63,6 +70,7 @@ export class Storage {
       chaos: o.chaos | 0, style: o.style === 'square' ? 'square' : 'classic',
       seed: crypto.randomBytes(8).toString('hex'),
       options: o.options || {},
+      meta: o.meta,
     });
     this.saveState(state);
     return id;
@@ -82,9 +90,15 @@ export class Storage {
 
   saveState(state) {
     const dir = this.roomDir(state.id);
+    const target = path.join(dir, 'state.json');
     const tmp = path.join(dir, 'state.json.tmp');
     fs.writeFileSync(tmp, JSON.stringify(state));
-    fs.renameSync(tmp, path.join(dir, 'state.json'));
+    try {
+      fs.renameSync(tmp, target);
+    } catch {
+      try { if (fs.existsSync(target)) fs.unlinkSync(target); } catch {}
+      fs.renameSync(tmp, target);
+    }
   }
 
   remove(id) {
@@ -105,9 +119,56 @@ export class Storage {
       cols: s.puzzle.cols, rows: s.puzzle.rows, chaos: s.puzzle.chaos, style: s.puzzle.style,
       seed: s.puzzle.seed + ':' + Date.now(),
       options: s.options,
+      meta: s.meta,
     });
     fresh.puzzle.seed = s.puzzle.seed; // нарезка та же, раскладка новая
     fresh.createdAt = s.createdAt;
     this.saveState(fresh);
+  }
+
+  updateMeta(id, patch = {}) {
+    const s = this.loadState(id);
+    const cur = sanitizeRoomMeta(s.meta);
+    let tags = patch.tags !== undefined ? sanitizeTags(patch.tags) : cur.tags;
+    if (Array.isArray(patch.addTags) && patch.addTags.length) {
+      tags = sanitizeTags([...tags, ...patch.addTags]);
+    }
+    if (Array.isArray(patch.removeTags) && patch.removeTags.length) {
+      const rem = new Set(sanitizeTags(patch.removeTags));
+      tags = tags.filter((t) => !rem.has(t));
+    }
+    const next = { ...cur, ...patch, tags };
+    delete next.addTags;
+    delete next.removeTags;
+    s.meta = sanitizeRoomMeta(next);
+    this.saveState(s);
+    return s.meta;
+  }
+
+  batchUpdateMeta(ids = [], patch = {}) {
+    let updated = 0;
+    for (const id of ids) {
+      try {
+        this.updateMeta(id, patch);
+        updated++;
+      } catch {}
+    }
+    return updated;
+  }
+
+  clearFolder(folderId) {
+    if (!folderId) return 0;
+    let cleared = 0;
+    for (const id of fs.readdirSync(this.dir)) {
+      try {
+        const s = this.loadState(id);
+        if (s.meta?.folderId === folderId) {
+          s.meta.folderId = null;
+          this.saveState(s);
+          cleared++;
+        }
+      } catch {}
+    }
+    return cleared;
   }
 }

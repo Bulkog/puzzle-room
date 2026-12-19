@@ -3,6 +3,7 @@
 
 import { generatePuzzle, rectToWorld, rotateGroupAround } from './geometry.js';
 import { makeRng } from './rng.js';
+import { sanitizeRoomMeta } from './library-logic.js';
 
 export const PROTOCOL_VERSION = 3;
 export const MAIN_TABLE = 'main';
@@ -166,6 +167,7 @@ export function createRoomState(o) {
     nextTable: 1,
     z,
     stats: { activeMs: 0, snaps: {}, moves: 0, flips: 0, completedAt: null, lastPlayedAt: Date.now() },
+    meta: sanitizeRoomMeta(o.meta),
   };
   if (!options.boxMode) layoutAround(state, geo, Object.values(groups), options.order, seed);
   return state;
@@ -188,6 +190,7 @@ export function migrateState(s) {
   s.jukebox.current = null; // после перезапуска комнаты ничего не играет
   s.stats.points ||= {};
   s.stats.spent ||= {};
+  s.meta = sanitizeRoomMeta(s.meta);
   if (!s.version || s.version < 2) {
     // в v1 главный стол был бесконечным — если старая комната ещё «в коробке», режим коробки
     const inBox = Object.values(s.groups).filter((g) => g.table === BOX).length;

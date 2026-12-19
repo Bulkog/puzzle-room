@@ -1,8 +1,14 @@
 import { app, BrowserWindow, ipcMain, Menu, shell, clipboard, dialog } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { Storage } from './storage.js';
+import { ProfileStorage } from './profile-storage.js';
+import {
+  ARCHIVE_EXT, getProfileExportInfo, exportProfileArchive,
+  inspectProfileArchive, importProfileArchive,
+} from './profile-archive.js';
 import { RoomHost, DEFAULT_PORT } from './host.js';
 import { CloudflareTunnel } from './tunnel.js';
 
@@ -25,6 +31,7 @@ if (app.isPackaged) {
 }
 
 let win = null;
+let profiles = null;
 let storage = null;
 let host = null;
 let tunnel = null;
@@ -88,7 +95,8 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
-  storage = new Storage(app.getPath('userData'));
+  profiles = new ProfileStorage(app.getPath('userData'));
+  storage = new Storage(profiles.activeRoomsDir(), { direct: true });
   tunnel = new CloudflareTunnel({
     resourcesPath: app.isPackaged ? process.resourcesPath : null,
     appDir: path.join(__dirname, '../..'),
@@ -96,6 +104,78 @@ app.whenReady().then(() => {
     onStatus: (st) => {
       if (win && !win.isDestroyed()) win.webContents.send('tunnel:status', st);
     },
+  });
+
+  ipcMain.handle('profiles:get', () => profiles.getState());
+  ipcMain.handle('profiles:create', (_e, opts) => {
+    closeHost();
+    const st = profiles.create(opts || {});
+    storage.setDir(profiles.activeRoomsDir());
+    return st;
+  });
+  ipcMain.handle('profiles:switch', (_e, id) => {
+    closeHost();
+    const st = profiles.switchTo(id);
+    storage.setDir(profiles.activeRoomsDir());
+    return st;
+  });
+  ipcMain.handle('profiles:save', (_e, p) => profiles.saveProfile(p));
+  ipcMain.handle('profiles:saveAvatar', (_e, id, dataUrl) => profiles.saveAvatar(id, dataUrl));
+  ipcMain.handle('profiles:delete', (_e, id) => {
+    closeHost();
+    const st = profiles.delete(id);
+    storage.setDir(profiles.activeRoomsDir());
+    return st;
+  });
+
+  const pendingImports = new Map();
+  ipcMain.handle('profiles:exportInfo', (_e, id) => {
+    if (host) {
+      flushSave();
+      try { storage.saveState(host.room.s); } catch {}
+    }
+    return getProfileExportInfo(profiles, id);
+  });
+  ipcMain.handle('profiles:export', async (_e, id, opts) => {
+    if (host) {
+      flushSave();
+      try { storage.saveState(host.room.s); } catch {}
+    }
+    const target = profiles.data.profiles.find((p) => p.id === id);
+    if (!target) throw new Error('Профиль не найден');
+    const safeName = String(target.name || 'profile').replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_').trim() || 'profile';
+    const r = await dialog.showSaveDialog(win, {
+      defaultPath: `${safeName}.${ARCHIVE_EXT}`,
+      filters: [{ name: 'Puzzle Room Profile', extensions: [ARCHIVE_EXT] }],
+    });
+    if (r.canceled || !r.filePath) return { canceled: true };
+    const res = exportProfileArchive(profiles, id, r.filePath, opts || {});
+    return { canceled: false, ...res };
+  });
+  ipcMain.handle('profiles:pickImport', async () => {
+    const r = await dialog.showOpenDialog(win, {
+      properties: ['openFile'],
+      filters: [{ name: 'Puzzle Room Profile', extensions: [ARCHIVE_EXT] }],
+    });
+    if (r.canceled || !r.filePaths?.length) return { canceled: true };
+    const filePath = r.filePaths[0];
+    const summary = inspectProfileArchive(filePath);
+    const token = crypto.randomBytes(12).toString('hex');
+    pendingImports.set(token, filePath);
+    while (pendingImports.size > 5) {
+      const oldest = pendingImports.keys().next().value;
+      pendingImports.delete(oldest);
+    }
+    return { canceled: false, token, summary };
+  });
+  ipcMain.handle('profiles:import', (_e, token, opts) => {
+    const filePath = pendingImports.get(token);
+    if (!filePath) throw new Error('Файл импорта не выбран');
+    closeHost();
+    const res = importProfileArchive(profiles, filePath, opts || {});
+    pendingImports.delete(token);
+    storage.setDir(profiles.activeRoomsDir());
+    return res;
   });
 
   ipcMain.handle('rooms:list', () => storage.list());
@@ -111,6 +191,13 @@ app.whenReady().then(() => {
     storage.reset(id);
     return true;
   });
+  ipcMain.handle('rooms:updateMeta', (_e, id, patch) => {
+    const meta = storage.updateMeta(id, patch);
+    if (host && host.roomId === id) host.room.s.meta = meta;
+    return meta;
+  });
+  ipcMain.handle('rooms:batchMeta', (_e, ids, patch) => storage.batchUpdateMeta(ids, patch));
+  ipcMain.handle('rooms:clearFolder', (_e, folderId) => storage.clearFolder(folderId));
 
   ipcMain.handle('room:open', async (_e, id) => {
     closeHost();

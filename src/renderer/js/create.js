@@ -5,6 +5,9 @@ import { el, modal, toast } from './ui.js';
 import { CUT_STYLES, generatePuzzle, chooseGrid } from '../../shared/geometry.js';
 import { DEFAULT_OPTIONS } from '../../shared/room-logic.js';
 import { piecePath } from './sprites.js';
+import { recordEvent } from './profile.js';
+import { createTagEditor, createRatingPicker } from './library-ui.js';
+import { iconSvg } from './icons.js';
 
 const PREVIEW_W = 560, PREVIEW_H = 400;
 const MIN_PIECE_PX = 96;   // меньше — кусочки размытые, поэтому мелкие картинки увеличиваем
@@ -30,7 +33,9 @@ function labeledSlider({ min, max, step, value, labels, onInput }) {
   return { root: el('div', { class: 'lab-slider' }, input, marks), input };
 }
 
-export function openCreateDialog(onCreated, initialFile) {
+export function openCreateDialog(onCreated, initialFile, opts = {}) {
+  const folders = Array.isArray(opts.folders) ? opts.folders : [];
+  const suggestedTags = Array.isArray(opts.suggestedTags) ? opts.suggestedTags : [];
   const st = {
     src: null,       // исходная картинка (ImageBitmap)
     prev: null,      // уменьшенная для предпросмотра
@@ -42,6 +47,8 @@ export function openCreateDialog(onCreated, initialFile) {
     order: 85, box: false,
     rotation: false, flip: false,
     noStacking: true, noLock: false, noMultiSelect: false, noRectSelect: false, fairLight: true, record: true,
+    folderId: opts.defaultFolderId && folders.some((f) => f.id === opts.defaultFolderId) ? opts.defaultFolderId : null,
+    rating: 'sfw',
   };
   for (const [k] of CHEATS) st[k] = false;
 
@@ -125,7 +132,22 @@ export function openCreateDialog(onCreated, initialFile) {
     check('Запретить рамку выделения', st.noRectSelect, (v) => { st.noRectSelect = v; }),
     check('Записывать ходы для видео сборки', st.record, (v) => { st.record = v; }, 'Пишется только когда кусочки двигаются'));
 
-  const createBtn = el('button', { class: 'btn primary big wide', disabled: true }, 'Создать комнату');
+  // Библиотека: папка, теги, контент-рейтинг
+  const folderSel = el('select', { class: 'input' },
+    el('option', { value: '', selected: !st.folderId }, 'Без папки'),
+    ...folders.map((f) => el('option', { value: f.id, selected: st.folderId === f.id, 'data-notr': '' }, f.name)));
+  folderSel.addEventListener('change', () => { st.folderId = folderSel.value || null; });
+  const ratingPicker = createRatingPicker('sfw', (r) => { st.rating = r; });
+  const tagEditor = createTagEditor({ tags: [], suggestedTags });
+
+  const createBtn = el('button', { class: 'btn primary big', disabled: true, style: { flex: '1' } }, 'Создать комнату');
+  const planBtn = el('button', {
+    class: 'btn big',
+    disabled: true,
+    'data-tip': 'Сохранить пазл в список «Планирую», не открывая стол',
+    html: iconSvg('bookmark', 17) + '<span>В планы</span>',
+  });
+  const createActions = el('div', { class: 'create-actions' }, createBtn, planBtn);
 
   function check(label, value, onChange, hint) {
     const i = el('input', { type: 'checkbox', checked: value });
@@ -257,6 +279,7 @@ export function openCreateDialog(onCreated, initialFile) {
       cropHint.classList.remove('hidden');
       zoomRow.classList.remove('hidden');
       createBtn.disabled = false;
+      planBtn.disabled = false;
       drawNow();
     } catch (e) {
       toast('Не получилось открыть картинку: ' + e.message, 'error');
@@ -277,9 +300,10 @@ export function openCreateDialog(onCreated, initialFile) {
   };
   document.addEventListener('paste', onPaste);
 
-  createBtn.addEventListener('click', async () => {
+  const doCreate = async (asPlanned) => {
     if (!st.src) return;
     createBtn.disabled = true;
+    planBtn.disabled = true;
     createBtn.textContent = 'Нарезаю…';
     try {
       updateGrid();
@@ -314,22 +338,37 @@ export function openCreateDialog(onCreated, initialFile) {
         fairLight: st.fairLight, record: st.record,
       });
       for (const [k] of CHEATS) options[k] = !!st[k];
+      const meta = {
+        status: asPlanned ? 'planned' : 'auto',
+        folderId: st.folderId || null,
+        rating: ratingPicker.getValue(),
+        tags: tagEditor.commit(),
+      };
       const id = await window.api.createRoom({
         name: nameIn.value.trim() || 'Пазл',
         image: await blob.arrayBuffer(), thumb: await tblob.arrayBuffer(), mime: 'image/jpeg',
         width: out.w, height: out.h,
         cols: st.grid.cols, rows: st.grid.rows, chaos: st.chaos, style: st.square ? 'square' : 'classic',
-        options, backImage: backBuf,
+        options, backImage: backBuf, meta,
       });
+      recordEvent({ type: 'roomCreate' });
       m.close();
-      onCreated(id);
+      if (asPlanned && opts.onPlanned) {
+        toast('Добавлено в планы', 'info', 2200);
+        opts.onPlanned(id);
+      } else {
+        onCreated(id);
+      }
     } catch (e) {
       console.error(e);
       toast('Ошибка: ' + e.message, 'error');
       createBtn.disabled = false;
+      planBtn.disabled = false;
       createBtn.textContent = 'Создать комнату';
     }
-  });
+  };
+  createBtn.addEventListener('click', () => doCreate(false));
+  planBtn.addEventListener('click', () => doCreate(true));
 
   const block = (title, ...c) => el('div', { class: 'cr-block' }, el('div', { class: 'cr-title' }, title), ...c);
   const m = modal({
@@ -340,11 +379,15 @@ export function openCreateDialog(onCreated, initialFile) {
       el('div', { class: 'create-right' },
         block('Название', nameIn),
         block('Количество кусочков', el('div', { class: 'row' }, countIn, presets), countInfo),
+        block('Библиотека и теги',
+          el('div', { class: 'cr-lib-row' }, el('span', { class: 'field-label' }, 'Папка'), folderSel),
+          el('div', { class: 'cr-lib-row' }, el('span', { class: 'field-label' }, 'Рейтинг контента'), ratingPicker.root),
+          el('div', { class: 'cr-lib-row' }, el('span', { class: 'field-label' }, 'Теги'), tagEditor.root)),
         block('Резьба: от ровной к хаотичной', chaos.root, chaosDesc, square),
         block('Раскладка на столе', order.root, el('div', { class: 'set-hint' }, 'Кусочки стоят вокруг зоны сборки в центре стола. Чем правее — тем ровнее, как в «режиме аутиста».'), box, boxHint),
         block('Режим игры', rotation, flip, backBox, backInput),
         restr,
-        createBtn)),
+        createActions)),
   });
   if (initialFile) loadFile(initialFile);
 }
