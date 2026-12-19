@@ -123,7 +123,7 @@ export class Lobby {
 
   openJoin() {
     const S = getSettings();
-    const addr = el('input', { class: 'input', placeholder: 'например 26.12.34.56:47800', value: S.lastJoinAddress });
+    const addr = el('input', { class: 'input', placeholder: 'например 26.12.34.56:47800 или https://….trycloudflare.com', value: S.lastJoinAddress });
     const nick = el('input', { class: 'input', value: S.nickname, maxlength: 24 });
     let color = S.color;
     const sw = el('div', { class: 'swatches' }, ...PALETTE.slice(0, 10).map((c) => el('button', {
@@ -132,20 +132,30 @@ export class Lobby {
     })));
     const status = el('div', { class: 'join-status' });
     const go = async () => {
-      let a = addr.value.trim().replace(/^wss?:\/\//, '').replace(/\/.*$/, '');
-      if (!a) { status.textContent = 'Введи адрес'; return false; }
-      if (!/:\d+$/.test(a)) a += ':' + (S.lastPort || 47800);
+      // IP:порт (локалка, VPN, playit.gg) или ссылка туннеля/сервера: https://… → wss://…
+      const raw = addr.value.trim();
+      if (!raw) { status.textContent = 'Введи адрес'; return false; }
+      let url;
+      const m1 = /^(wss?|https?):\/\/(.+)$/i.exec(raw);
+      if (m1) {
+        const proto = m1[1].toLowerCase();
+        url = (proto === 'https' || proto === 'wss' ? 'wss://' : 'ws://') + m1[2].replace(/\/+$/, '');
+      } else {
+        let a = raw.replace(/\/.*$/, '');
+        if (!/:\d+$/.test(a)) a += ':' + (S.lastPort || 47800);
+        url = 'ws://' + a;
+      }
       setSettings({ lastJoinAddress: addr.value.trim(), nickname: nick.value.trim() || S.nickname, color });
       status.textContent = 'Подключаюсь…';
       m.close();
-      this.onJoin('ws://' + a);
+      this.onJoin(url);
       return false;
     };
     const m = modal({
       title: 'Подключиться к другу', width: 480,
       body: el('div', { class: 'settings' },
         el('p', {}, 'Друг открывает свою комнату и жмёт «Пригласить» → «Открыть для сети». Вставь адрес, который он тебе пришлёт.'),
-        el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Адрес (IP:порт)'), addr),
+        el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Адрес (IP:порт или ссылка)'), addr),
         el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Твой ник'), nick),
         el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Цвет'), sw),
         status),

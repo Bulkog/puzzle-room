@@ -371,7 +371,7 @@ await guest.webContents.reload();
 await waitFor(guest, `!!document.querySelector('.room-grid')`);
 await js(guest, `[...document.querySelectorAll('.lobby-head .btn')].find(b=>b.textContent.includes('К другу')).click()`);
 await sleep(200);
-await js(guest, `(() => { const i=document.querySelector('.modal input'); i.value='127.0.0.1:47811'; i.dispatchEvent(new Event('input')); [...document.querySelectorAll('.modal .btn')].find(b=>b.textContent==='Подключиться').click(); })()`);
+await js(guest, `(() => { const i=document.querySelector('.modal input'); i.value='http://127.0.0.1:47811/'; i.dispatchEvent(new Event('input')); [...document.querySelectorAll('.modal .btn')].find(b=>b.textContent==='Подключиться').click(); })()`);
 await waitFor(guest, `!!(window.__pr.game && document.querySelector('.hud'))`, 30000);
 await sleep(800);
 check(await js(win, `__pr.client.players.length`) === 2, 'у хозяина 2 игрока в комнате');
