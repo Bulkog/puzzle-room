@@ -119,6 +119,47 @@ npm start
 
 Чтобы обновиться: `git pull`, потом `npm install` и `npm start`.
 
+## Nix / NixOS
+
+Поддерживаются `x86_64-linux`, `aarch64-linux` и `aarch64-darwin` (на Linux автоматически работают Wayland и X11).
+
+Запустить без установки:
+
+```bash
+nix run github:Bulkog/puzzle-room
+```
+
+Подключить в NixOS flake:
+
+```nix
+{
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    puzzle-room = {
+      url = "github:Bulkog/puzzle-room";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+  };
+
+  outputs = { nixpkgs, puzzle-room, ... }: {
+    nixosConfigurations.my-host = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux"; # или aarch64-linux
+      modules = [
+        puzzle-room.nixosModules.default
+        {
+          programs.puzzle-room = {
+            enable = true;
+            openFirewall = true; # опционально: открыть порт 47800/tcp для игры по сети
+          };
+        }
+      ];
+    };
+  };
+}
+```
+
+Также доступны `packages.<system>.default`, `overlays.default` и `devShells.<system>.default` (`nix develop`).
+
 ## Сборка под macOS
 
 ```bash
