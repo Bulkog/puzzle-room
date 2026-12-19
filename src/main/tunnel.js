@@ -3,12 +3,34 @@
 // если не найден — скачивает официальный бинарник с GitHub Releases один раз.
 
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 
-const RELEASE_BASE = 'https://github.com/cloudflare/cloudflared/releases/latest/download';
+// Версия закреплена, а скачанный файл сверяется с контрольной суммой из официальных release notes:
+// подменённый или повреждённый файл не запустится.
+export const CLOUDFLARED_VERSION = '2026.12.2';
+const RELEASE_BASE = `https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}`;
+// для macOS — сумма самого бинарника внутри .tgz (так их публикует Cloudflare)
+const SHA256 = {
+  'cloudflared-windows-amd64.exe': '6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264',
+  'cloudflared-windows-386.exe': '017709a6d7e6bebb1e6691a0e856002a78ba1431531a31495ce85a04c69305b1',
+  'cloudflared-linux-amd64': '758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2',
+  'cloudflared-linux-arm64': '4dcab96c353485a9b7f3919c2762f2875560553469460c821a696b6f16e2d947',
+  'cloudflared-darwin-amd64.tgz': '9baf2bba0c2d8e7cf4e78e7a452cd69a045d4c02d4b46e2267d2bb8e5230bbe7',
+  'cloudflared-darwin-arm64.tgz': 'fc141a98e7ea45a691b9c5b72fde614b1e5f17bf4ae3e499084a8da6d6595082',
+};
+
+export const expectedSha256 = (asset) => SHA256[asset] || null;
+
+export function sha256File(p) {
+  return new Promise((resolve, reject) => {
+    const h = crypto.createHash('sha256');
+    fs.createReadStream(p).on('error', reject).on('data', (d) => h.update(d)).on('end', () => resolve(h.digest('hex')));
+  });
+}
 const URL_RE = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i;
 
 export function tunnelAsset(platform = process.platform, arch = process.arch) {
@@ -107,10 +129,24 @@ export async function downloadCloudflared({ destDir, platform = process.platform
       }
     });
     await pipeline(reader, out, { signal });
+    const want = SHA256[info.asset];
     if (info.isTarGz) {
-      await extractTarGz(tmpPath, destDir);
-      try { fs.unlinkSync(tmpPath); } catch {}
+      // распаковываем во временную папку, проверяем и только потом кладём на место
+      const tmpDir = path.join(destDir, `.extract.${process.pid}`);
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      fs.mkdirSync(tmpDir, { recursive: true });
+      try {
+        await extractTarGz(tmpPath, tmpDir);
+        const inner = path.join(tmpDir, info.binName);
+        if (!want || (await sha256File(inner)) !== want) throw new Error('Контрольная сумма cloudflared не совпала — файл не будет запущен');
+        try { fs.unlinkSync(destPath); } catch {}
+        fs.renameSync(inner, destPath);
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+        try { fs.unlinkSync(tmpPath); } catch {}
+      }
     } else {
+      if (!want || (await sha256File(tmpPath)) !== want) throw new Error('Контрольная сумма cloudflared не совпала — файл не будет запущен');
       try { fs.unlinkSync(destPath); } catch {}
       fs.renameSync(tmpPath, destPath);
     }

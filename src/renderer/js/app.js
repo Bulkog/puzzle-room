@@ -8,11 +8,13 @@ import { getSettings, setSettings } from './settings.js';
 import { applyTheme } from './theme.js';
 import { setLang, startTranslator } from './i18n.js';
 import { onSettings } from './settings.js';
+import { music } from './music.js';
 
 setLang(getSettings().language || 'en');
 startTranslator();
 onSettings((S, p) => { if ('language' in p) setLang(S.language); });
 applyTheme();
+music.apply();
 
 const root = document.getElementById('app');
 let game = null;

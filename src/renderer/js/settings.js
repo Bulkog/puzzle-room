@@ -111,7 +111,10 @@ export const DEFAULTS = {
   volSnap: 1,
   volChat: 1,
   volUi: 1,
-  soundStyle: 'wood',    // wood | soft | click
+  // какой звук на какое действие (библиотека в sound.js)
+  soundPick: 'cardboard', soundDrop: 'soft', soundSnap: 'wood', soundRotate: 'tick', soundFlip: 'paper', soundChat: 'bell', soundComplete: 'arp',
+  // фоновая музыка (сочиняется на ходу, music.js)
+  musicOn: true, music: 'piano', musicVolume: 0.35,
   // качество
   quality: 'high',       // high | medium | low
   mipmaps: true,

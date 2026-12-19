@@ -150,6 +150,20 @@ check(Math.abs(await js(win, `__pr.client.groupOfPiece(5).x`) - before) > 10, 'C
 await js(win, `(() => { const C=__pr.client, b=C.groupWorldBox(C.groupOfPiece(0)); __pr.game.mainView.fit({x0:b.x0-500,y0:b.y0-350,x1:b.x1+500,y1:b.y1+350}); })()`);
 await sleep(300);
 await shot(win, '04-snapped');
+{
+  const pts = await js(win, `(() => { const C=__pr.client; const p=C.state.stats.points||{}; return { mine: p[__pr.getSettings().nickname]||0, hud: (document.querySelector('.hud-points')||{}).textContent||'' }; })()`);
+  check(pts.mine >= 10 && pts.hud.includes(String(pts.mine)), `очки за соединения начисляются и видны на панели: ${pts.hud}`);
+  const mus = await js(win, `(async () => { const m = await import('./js/music.js'); return m.music.style; })()`);
+  check(mus === 'piano', 'фоновая музыка играет (стиль: ' + mus + ')');
+  const ok = await js(win, `(async () => { const s = await import('./js/sound.js'); const m = await import('./js/music.js');
+    for (const k of Object.keys(s.VOICES)) s.sfx.preview('voice', k);
+    for (const k of Object.keys(s.CHIMES)) s.sfx.preview('chat', k);
+    for (const k of Object.keys(s.FANFARES)) s.sfx.preview('complete', k);
+    for (const st of Object.keys(m.MUSIC_STYLES)) { __pr.setSettings({ music: st }); await new Promise(r => setTimeout(r, 400)); }
+    __pr.setSettings({ music: 'piano' });
+    return Object.keys(s.VOICES).length; })()`);
+  check(ok >= 18, `все ${ok} звуков и все стили музыки проигрываются без ошибок`);
+}
 
 // зум колесом во время переноса
 await js(win, `__pr.game.mainView.fitBoard()`);

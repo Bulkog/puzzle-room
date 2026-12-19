@@ -70,6 +70,7 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: true,
       spellcheck: false,
+      autoplayPolicy: 'no-user-gesture-required', // фоновая музыка сразу, без клика
     },
   });
   Menu.setApplicationMenu(null);

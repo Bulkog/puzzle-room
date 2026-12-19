@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { tunnelAsset, downloadCloudflared } from '../src/main/tunnel.js';
+import { tunnelAsset, downloadCloudflared, CLOUDFLARED_VERSION, sha256File, expectedSha256 } from '../src/main/tunnel.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const destDir = path.join(__dirname, '../build/bin');
@@ -17,12 +17,13 @@ if (!info) {
   process.exit(1);
 }
 
-const targetKey = `${platform}-${arch}`;
+const targetKey = `${platform}-${arch}-${CLOUDFLARED_VERSION}`;
 const markerPath = path.join(destDir, '.cloudflared-target');
 const binPath = path.join(destDir, info.binName);
 
-if (fs.existsSync(binPath) && fs.existsSync(markerPath) && fs.readFileSync(markerPath, 'utf8').trim() === targetKey) {
-  console.log(`cloudflared (${targetKey}) already present at ${binPath}`);
+if (fs.existsSync(binPath) && fs.existsSync(markerPath) && fs.readFileSync(markerPath, 'utf8').trim() === targetKey
+  && (await sha256File(binPath)) === expectedSha256(info.asset)) {
+  console.log(`cloudflared (${targetKey}) already present and verified at ${binPath}`);
   process.exit(0);
 }
 

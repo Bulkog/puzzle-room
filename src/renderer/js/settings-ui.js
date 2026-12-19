@@ -5,7 +5,8 @@ import { el, modal, toast, confirmBox, PALETTE } from './ui.js';
 import { getSettings, setSettings, THEMES, DEFAULTS, applyThemePreset } from './settings.js';
 import { TEXTURES, backgroundTile } from './backgrounds.js';
 import { FONT_NAMES } from './theme.js';
-import { sfx } from './sound.js';
+import { sfx, VOICES, CHIMES, FANFARES, SOUND_SETS } from './sound.js';
+import { MUSIC_STYLES } from './music.js';
 import { generatePuzzle } from '../../shared/geometry.js';
 import { piecePath, backFill } from './sprites.js';
 import { iconSvg } from './icons.js';
@@ -259,17 +260,45 @@ const BUILD = {
   },
 
   sound() {
-    const test = (fn) => el('button', { class: 'btn small', onclick: fn }, '▶');
-    return el('div', {},
+    const test = (fn) => el('button', { class: 'btn small', 'data-tip': 'Послушать', onclick: fn }, '▶');
+    // выпадающий список звуков + кнопка «послушать»
+    const choose = (key, lib, kind) => {
+      const sel = el('select', { class: 'input small sound-select' },
+        ...Object.entries(lib).map(([id, [name]]) => el('option', { value: id, selected: getSettings()[key] === id }, name)));
+      sel.addEventListener('change', () => { setSettings({ [key]: sel.value }); sfx.preview(kind, sel.value); });
+      return el('div', { class: 'row' }, sel, test(() => sfx.preview(kind, getSettings()[key])));
+    };
+    const pane = el('div', {});
+    const sets = el('div', { class: 'seg wrap' }, ...Object.entries(SOUND_SETS).map(([id, [name, vals]]) => el('button', {
+      class: 'seg-btn', onclick: () => { setSettings(vals); sfx.preview('voice', vals.soundSnap); const p = pane.parentElement; if (p) { p.innerHTML = ''; p.append(BUILD.sound()); } },
+    }, name)));
+    const musicSel = el('select', { class: 'input small sound-select' },
+      ...Object.entries(MUSIC_STYLES).filter(([id]) => id !== 'off').map(([id, name]) => el('option', { value: id, selected: getSettings().music === id }, name)));
+    musicSel.addEventListener('change', () => setSettings({ music: musicSel.value, musicOn: true }));
+    pane.append(
       section('Звук',
         row('Звуки', toggle('sound')),
         row('Общая громкость', slider('volume', 0, 1, 0.05, pct)),
-        row('Характер звука', segmented('soundStyle', [['wood', 'Дерево'], ['soft', 'Мягкий'], ['click', 'Щелчки']], () => sfx.snap())),
         row('Эхо комнаты', slider('reverb', 0, 1.5, 0.05, pct, () => { clearTimeout(this._s); this._s = setTimeout(() => sfx.snap(true), 150); })),
         row('Разный тон щелчков', slider('pitchVar', 0, 1.5, 0.05, pct), 'Чтобы звуки не повторялись один в один'),
         row('Стерео', toggle('stereo'), 'Звук высыпания разлетается по сторонам'),
         row('Колокольчик при соединении больших частей', toggle('snapChime')),
         row('Звуки действий других игроков', toggle('remoteSounds')),
+      ),
+      section('Музыка',
+        row('Фоновая музыка', toggle('musicOn'), 'Сочиняется на ходу — каждый раз немного по-новому'),
+        row('Стиль', musicSel),
+        row('Громкость музыки', slider('musicVolume', 0, 1, 0.05, pct)),
+      ),
+      section('Какой звук на что',
+        row('Готовые наборы', sets, 'Сразу меняет все звуки ниже'),
+        row('Взять кусочек', choose('soundPick', VOICES, 'voice')),
+        row('Положить', choose('soundDrop', VOICES, 'voice')),
+        row('Соединение', choose('soundSnap', VOICES, 'voice')),
+        row('Поворот', choose('soundRotate', VOICES, 'voice')),
+        row('Переворот', choose('soundFlip', VOICES, 'voice')),
+        row('Сообщение в чате', choose('soundChat', CHIMES, 'chat')),
+        row('Пазл собран', choose('soundComplete', FANFARES, 'complete')),
       ),
       section('Громкость по событиям',
         row('Взять кусочек', el('div', { class: 'row' }, slider('volPick', 0, 2, 0.05, pct), test(() => sfx.pick()))),
@@ -279,6 +308,7 @@ const BUILD = {
         row('Интерфейс', el('div', { class: 'row' }, slider('volUi', 0, 2, 0.05, pct), test(() => sfx.rotate()))),
       ),
     );
+    return pane;
   },
 
   ui() {

@@ -506,3 +506,6 @@ summary { cursor: pointer; }
 
 .room-menu { z-index: 3; }
 .lang-select { background: var(--bg3); color: var(--text); border: 1px solid var(--line); border-radius: var(--radius-s); padding: 7px 10px; font: inherit; cursor: pointer; }
+.sound-select { min-width: 190px; }
+.seg.wrap { flex-wrap: wrap; }
+.hud-points { color: var(--accent); font-weight: 700; margin-left: 6px; }
