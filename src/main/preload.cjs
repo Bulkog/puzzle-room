@@ -11,6 +11,14 @@ contextBridge.exposeInMainWorld('api', {
   lanStart: (port) => ipcRenderer.invoke('lan:start', port),
   lanStop: () => ipcRenderer.invoke('lan:stop'),
   lanStatus: () => ipcRenderer.invoke('lan:status'),
+  tunnelStart: (port) => ipcRenderer.invoke('tunnel:start', port),
+  tunnelStop: () => ipcRenderer.invoke('tunnel:stop'),
+  tunnelStatus: () => ipcRenderer.invoke('tunnel:status'),
+  onTunnelStatus: (fn) => {
+    const h = (_e, st) => fn(st);
+    ipcRenderer.on('tunnel:status', h);
+    return () => ipcRenderer.removeListener('tunnel:status', h);
+  },
   toggleFullscreen: () => ipcRenderer.invoke('win:fullscreen'),
   setZoom: (f) => ipcRenderer.invoke('win:zoom', f),
   copy: (text) => ipcRenderer.invoke('clipboard:write', text),

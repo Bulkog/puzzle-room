@@ -6,11 +6,12 @@
   "scripts": {
     "start": "electron .",
     "test": "node test/logic.test.js",
-    "dist:win": "electron-builder --win zip --x64",
-    "dist:mac": "electron-builder --mac",
-    "dist:linux": "electron-builder --linux AppImage",
+    "fetch:cloudflared": "node scripts/fetch-cloudflared.mjs",
+    "dist:win": "node scripts/fetch-cloudflared.mjs win32 x64 && electron-builder --win zip --x64",
+    "dist:mac": "node scripts/fetch-cloudflared.mjs darwin && electron-builder --mac",
+    "dist:linux": "node scripts/fetch-cloudflared.mjs linux && electron-builder --linux AppImage",
     "test:e2e": "electron test/e2e.mjs",
-    "dist:win-exe": "electron-builder --win portable --x64"
+    "dist:win-exe": "node scripts/fetch-cloudflared.mjs win32 x64 && electron-builder --win portable --x64"
   },
   "keywords": [],
   "author": "Puzzle Room",
@@ -54,6 +55,12 @@
           "from": "build/portable.txt",
           "to": "portable.txt"
         }
+      ],
+      "extraResources": [
+        {
+          "from": "build/bin/cloudflared.exe",
+          "to": "bin/cloudflared.exe"
+        }
       ]
     },
     "mac": {
@@ -61,14 +68,26 @@
         "dmg"
       ],
       "category": "public.app-category.puzzle-games",
-      "icon": "build/icon.png"
+      "icon": "build/icon.png",
+      "extraResources": [
+        {
+          "from": "build/bin/cloudflared",
+          "to": "bin/cloudflared"
+        }
+      ]
     },
     "linux": {
       "target": [
         "AppImage"
       ],
       "category": "Game",
-      "icon": "build/icon.png"
+      "icon": "build/icon.png",
+      "extraResources": [
+        {
+          "from": "build/bin/cloudflared",
+          "to": "bin/cloudflared"
+        }
+      ]
     },
     "artifactName": "PuzzleRoom-${version}-${os}-${arch}.${ext}"
   },

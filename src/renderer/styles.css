@@ -338,6 +338,11 @@ input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; f
 .addr { display: flex; align-items: center; gap: 10px; }
 .addr-hint { flex: 1; color: var(--muted); font-size: 12px; }
 .lan-on { color: var(--ok); font-weight: 650; }
+.tunnel-box { display: flex; flex-direction: column; gap: 8px; padding: 12px; margin: 8px 0 12px; background: color-mix(in srgb, var(--bg) 55%, transparent); border: 1px solid var(--line); border-radius: 10px; }
+.tunnel-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.tunnel-url { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.tunnel-wait { flex: 1; color: var(--muted); }
+.tunnel-err { color: var(--danger); font-size: 13px; word-break: break-word; }
 .player-list { display: flex; flex-direction: column; gap: 6px; }
 .player { display: flex; align-items: center; gap: 8px; }
 details { margin: 10px 0; color: var(--muted); }

@@ -4,6 +4,7 @@
   nodejs,
   importNpmLock,
   electron,
+  cloudflared,
   makeWrapper,
   makeDesktopItem,
   copyDesktopItems,
@@ -35,6 +36,10 @@ let
   wrapperArgs = [
     "--add-flags"
     ''"$appDir"''
+    "--prefix"
+    "PATH"
+    ":"
+    "${lib.makeBinPath [ cloudflared ]}"
   ]
   ++ lib.optionals stdenv.hostPlatform.isLinux [
     "--add-flags"

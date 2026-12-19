@@ -48,10 +48,83 @@ export class ChatBox {
 export async function openInvite(game) {
   const C = game.client;
   const body = el('div', { class: 'invite' });
-  let off = null;
-  modal({ title: C.isHost ? 'Игра по сети' : 'Сеть', body, width: 600, onClose: () => off?.() });
-  const render = async () => {
-    body.innerHTML = '';
+  let offPlayers = null;
+  let offTunnel = null;
+  let closed = false;
+  let renderSeq = 0;
+  let lanOpen = null;
+  let tunnelBox = null;
+  const errMsg = (e) => String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+  modal({
+    title: C.isHost ? 'Игра по сети' : 'Сеть',
+    body,
+    width: 600,
+    onClose: () => {
+      closed = true;
+      offPlayers?.();
+      offTunnel?.();
+    },
+  });
+
+  const startTunnel = async (port) => {
+    try {
+      await window.api.tunnelStart(port);
+    } catch (e) {
+      toast(errMsg(e), 'error', 5000);
+    }
+  };
+
+  const renderTunnelBox = (box, tun) => {
+    if (!box) return;
+    if (tun?.state === 'open') {
+      box.replaceChildren(
+        el('div', { class: 'tunnel-head' },
+          el('span', { class: 'lan-on' }, '● Ссылка для друзей готова'),
+          el('button', { class: 'btn small danger', onclick: () => window.api.tunnelStop() }, 'Остановить')),
+        el('div', { class: 'addr' },
+          el('code', { class: 'tunnel-url', title: tun.url, 'data-notr': '' }, tun.url),
+          el('button', { class: 'btn small primary', onclick: () => { window.api.copy(tun.url); toast('Скопировано: ' + tun.url, 'info', 1500); } }, 'Копировать')),
+        el('div', { class: 'sp-muted' }, 'Работает через интернет без VPN, пока открыта комната. При новом запуске ссылка будет другой.'),
+      );
+      return;
+    }
+    if (tun?.state === 'downloading') {
+      const pct = Math.round((tun.progress || 0) * 100);
+      box.replaceChildren(
+        el('div', { class: 'row' },
+          el('span', {}, `Скачиваю cloudflared… ${pct}%`),
+          el('div', { class: 'pbar' }, el('div', { class: 'pbar-fill', style: { width: pct + '%' } })),
+          el('button', { class: 'btn small', onclick: () => window.api.tunnelStop() }, 'Отмена')),
+        el('div', { class: 'sp-muted' }, 'Нужно скачать один раз (~55 МБ) для создания ссылки через Cloudflare.'),
+      );
+      return;
+    }
+    if (tun?.state === 'starting') {
+      box.replaceChildren(
+        el('div', { class: 'row' },
+          el('span', { class: 'tunnel-wait' }, 'Запускаю туннель Cloudflare…'),
+          el('button', { class: 'btn small', onclick: () => window.api.tunnelStop() }, 'Отмена')),
+      );
+      return;
+    }
+    if (tun?.state === 'error') {
+      box.replaceChildren(
+        el('div', { class: 'tunnel-err' }, 'Не удалось запустить туннель: ' + (tun.error || '')),
+        el('div', { class: 'row' },
+          el('button', { class: 'btn small primary', onclick: () => startTunnel() }, 'Повторить'),
+          el('button', { class: 'btn small', onclick: () => window.api.tunnelStop() }, 'Скрыть')),
+      );
+      return;
+    }
+    box.replaceChildren(
+      el('div', { class: 'row' },
+        el('span', { class: 'addr-hint' }, 'Игра через интернет без VPN — создаёт временную ссылку через Cloudflare.'),
+        el('button', { class: 'btn primary', onclick: () => startTunnel() }, 'Создать ссылку')),
+    );
+  };
+
+  const render = async (tunnelStOverride = null) => {
+    const seq = ++renderSeq;
     const players = el('div', { class: 'player-list' }, ...C.players.map((p) => {
       const row = el('div', { class: 'player' },
         el('span', { class: 'avatar', style: { background: p.color } }, p.name[0]?.toUpperCase()),
@@ -66,30 +139,56 @@ export async function openInvite(game) {
       return el('div', { class: 'player-card' }, row, rights);
     }));
     if (!C.isHost) {
+      lanOpen = null;
+      tunnelBox = null;
       const me = C.me;
-      body.append(el('p', {}, 'Ты подключён к комнате друга. Всё, что вы делаете, видно обоим.'), el('h4', {}, 'В комнате'), players,
-        me?.rights ? el('div', {}, el('h4', {}, 'Что тебе разрешено'), el('div', { class: 'rights' }, ...Object.entries(RIGHTS).map(([k, label]) => el('div', { class: 'check small' + (me.rights[k] ? '' : ' no') }, me.rights[k] ? '✓ ' : '✗ ', label)))) : null);
+      body.replaceChildren(
+        el('p', {}, 'Ты подключён к комнате друга. Всё, что вы делаете, видно обоим.'), el('h4', {}, 'В комнате'), players,
+        ...(me?.rights ? [el('div', {}, el('h4', {}, 'Что тебе разрешено'), el('div', { class: 'rights' }, ...Object.entries(RIGHTS).map(([k, label]) => el('div', { class: 'check small' + (me.rights[k] ? '' : ' no') }, me.rights[k] ? '✓ ' : '✗ ', label))))] : []),
+      );
       return;
     }
-    const st = await window.api.lanStatus();
+    const [st, tun] = await Promise.all([
+      window.api.lanStatus(),
+      tunnelStOverride ? Promise.resolve(tunnelStOverride) : window.api.tunnelStatus(),
+    ]);
+    if (closed || seq !== renderSeq) return;
     if (!st.open) {
+      lanOpen = false;
+      tunnelBox = null;
       const port = el('input', { class: 'input small', type: 'number', value: getSettings().lastPort, min: 1024, max: 65535 });
-      body.append(
-        el('p', {}, 'Открой комнату для сети — и друг сможет подключиться к ней из своего приложения по твоему IP.'),
-        el('div', { class: 'row' }, el('label', {}, 'Порт: '), port,
+      const btnLink = el('button', {
+        class: 'btn primary', onclick: async () => {
+          btnLink.disabled = true;
+          try {
+            const p = +port.value || 47800;
+            setSettings({ lastPort: p });
+            await window.api.tunnelStart(p);
+          } catch (e) {
+            toast(errMsg(e), 'error', 5000);
+            btnLink.disabled = false;
+          }
+        },
+      }, 'Открыть по ссылке');
+      body.replaceChildren(
+        el('p', {}, 'Открой комнату для сети — друг сможет подключиться по ссылке через интернет без VPN или по твоему IP.'),
+        el('div', { class: 'row' }, el('label', {}, 'Порт: '), port, btnLink,
           el('button', {
-            class: 'btn primary', onclick: async () => {
+            class: 'btn', onclick: async () => {
               try {
                 setSettings({ lastPort: +port.value || 47800 });
                 await window.api.lanStart(+port.value || 47800);
                 render();
-              } catch (e) { toast(String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), 'error', 5000); }
+              } catch (e) { toast(errMsg(e), 'error', 5000); }
             },
           }, 'Открыть для сети')),
         el('h4', {}, 'В комнате'), players,
       );
       return;
     }
+    lanOpen = true;
+    tunnelBox = el('div', { class: 'tunnel-box' });
+    renderTunnelBox(tunnelBox, tun);
     const addrList = el('div', { class: 'addr-list' });
     for (const a of st.addresses) {
       const full = `${a.address}:${st.port}`;
@@ -99,13 +198,17 @@ export async function openInvite(game) {
         el('button', { class: 'btn small', onclick: () => { window.api.copy(full); toast('Скопировано: ' + full, 'info', 1500); } }, 'Копировать')));
     }
     if (!st.addresses.length) addrList.append(el('div', { class: 'sp-muted' }, 'Сетевых адаптеров не найдено. Подключись к сети или к Radmin VPN / ZeroTier / Tailscale.'));
-    body.append(
+    body.replaceChildren(
       el('div', { class: 'lan-on' }, '● Комната открыта для сети, порт ', el('b', {}, st.port)),
+      el('h4', {}, 'Через интернет (без VPN)'),
+      tunnelBox,
+      el('h4', {}, 'Локальная сеть и VPN'),
       el('p', {}, 'Отправь другу один из адресов. Он жмёт «Подключиться к другу» в списке комнат и вставляет адрес.'),
       addrList,
       el('details', {}, el('summary', {}, 'Если вы не в одной сети / не подключается'),
         el('ul', {},
-          el('li', {}, 'Поставьте оба Radmin VPN, ZeroTier или Tailscale и зайдите в одну сеть. Тогда используй адрес с пометкой этой программы.'),
+          el('li', {}, 'Нажми «Создать ссылку» выше — это откроет доступ через Cloudflare без установки VPN.'),
+          el('li', {}, 'Либо поставьте оба Radmin VPN, ZeroTier или Tailscale и зайдите в одну сеть. Тогда используй адрес с пометкой этой программы.'),
           el('li', {}, 'При первом запуске Windows спросит про брандмауэр — нужно нажать «Разрешить» (частные сети).'),
           el('li', {}, 'У друга должна быть та же версия приложения.'))),
       el('h4', {}, 'В комнате'), players,
@@ -113,7 +216,14 @@ export async function openInvite(game) {
     );
   };
   render();
-  off = C.on('players', render);
+  offPlayers = C.on('players', () => render());
+  if (C.isHost && window.api.onTunnelStatus) {
+    offTunnel = window.api.onTunnelStatus((tun) => {
+      if (closed) return;
+      if (lanOpen && tunnelBox && tunnelBox.isConnected) renderTunnelBox(tunnelBox, tun);
+      else render(tun);
+    });
+  }
 }
 
 // ---------------- статистика ----------------

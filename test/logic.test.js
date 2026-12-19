@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { createRoomState, Room, parseJoinUrl } from '../src/shared/room-logic.js';
 import { generatePuzzle, rotPoint, rotateGroupAround, chooseGrid } from '../src/shared/geometry.js';
+import { tunnelAsset, extractTunnelUrl } from '../src/main/tunnel.js';
 
 let passed = 0;
 function test(name, fn) {
@@ -237,6 +238,22 @@ test('некорректные адреса отклоняются', () => {
   assert.equal(parseJoinUrl('https://'), null);
   assert.equal(parseJoinUrl('foo bar'), null);
   assert.equal(parseJoinUrl('26.12.34.56:99999'), null);
+});
+
+console.log('Cloudflare Tunnel');
+test('tunnelAsset подбирает бинарник по платформе и архитектуре', () => {
+  assert.deepEqual(tunnelAsset('win32', 'x64'), { asset: 'cloudflared-windows-amd64.exe', binName: 'cloudflared.exe', isTarGz: false });
+  assert.deepEqual(tunnelAsset('win32', 'ia32'), { asset: 'cloudflared-windows-386.exe', binName: 'cloudflared.exe', isTarGz: false });
+  assert.deepEqual(tunnelAsset('linux', 'x64'), { asset: 'cloudflared-linux-amd64', binName: 'cloudflared', isTarGz: false });
+  assert.deepEqual(tunnelAsset('linux', 'arm64'), { asset: 'cloudflared-linux-arm64', binName: 'cloudflared', isTarGz: false });
+  assert.deepEqual(tunnelAsset('darwin', 'arm64'), { asset: 'cloudflared-darwin-arm64.tgz', binName: 'cloudflared', isTarGz: true });
+  assert.deepEqual(tunnelAsset('darwin', 'x64'), { asset: 'cloudflared-darwin-amd64.tgz', binName: 'cloudflared', isTarGz: true });
+  assert.equal(tunnelAsset('freebsd', 'x64'), null);
+});
+test('extractTunnelUrl находит trycloudflare.com в выводе cloudflared', () => {
+  const log = '2026-12-19T14:00:00Z INF |  https://Alpha-Beta-Gamma-42.trycloudflare.com  |';
+  assert.equal(extractTunnelUrl(log), 'https://alpha-beta-gamma-42.trycloudflare.com');
+  assert.equal(extractTunnelUrl('no url here'), null);
 });
 
 console.log(`\nВсе тесты пройдены: ${passed}`);
