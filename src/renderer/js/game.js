@@ -9,7 +9,7 @@ import { getSettings, setSettings, roomLocal, onSettings, SPRITE_KEYS } from './
 import { sfx } from './sound.js';
 import { SidePanel, TableWindow, PreviewWindow } from './panels.js';
 import { ChatBox, openInvite, openStats, openRoomSettings, openHelp, showComplete, openTableEditor, openSettings } from './dialogs.js';
-import { planSort, planSpread, planGrid, relaxApart } from './sorting.js';
+import { planSort, planSpread, planGrid } from './sorting.js';
 import { BoxOverlay } from './box.js';
 import { iconSvg } from './icons.js';
 import { Hud } from './hud.js';
@@ -350,7 +350,8 @@ export class Game {
     const S = getSettings();
     if (S.fpsCap > 0 && now - (this.lastFrame || 0) < 1000 / S.fpsCap - 1) return;
     this.lastFrame = now;
-    const animating = this.anims.size > 0 || this.client.remoteDrags.size > 0 || (S.selectPulse && this.selection.size > 0) || this.flashes.length > 0 || !!this.celebrate;
+    const spreading = this.spreadStep(now);
+    const animating = spreading || this.anims.size > 0 || this.client.remoteDrags.size > 0 || (S.selectPulse && this.selection.size > 0) || this.flashes.length > 0 || !!this.celebrate;
     if (!this.isDirty && !animating) return;
     this.isDirty = false;
     for (const [gid, a] of this.anims) if (now > a.t0 + a.dur) { this.anims.delete(gid); this.sceneVersion++; }
@@ -376,7 +377,32 @@ export class Game {
 
   dragPose(it, view, D = this.drag) {
     const w = view.toWorld(D.cx, D.cy);
-    return { x: w.x + it.offX, y: w.y + it.offY, rot: it.rot, table: view.table };
+    const sh = this.dragShift(D, view, w);
+    return { x: w.x + it.offX + sh.x, y: w.y + it.offY + sh.y, rot: it.rot, table: view.table };
+  }
+
+  // Всё, что несёшь, упирается в край стола одним целым: кусочки прижимаются к краю,
+  // а не уезжают за него (и не сбиваются в кучу у края после отпускания)
+  dragShift(D, view, w) {
+    const key = `${w.x}|${w.y}|${view.table}|${D.items.length}|${D.items[0]?.rot}|${D.items[0]?.offX}|${D.items[0]?.offY}`;
+    if (D.shiftKey === key) return D.shift;
+    const C = this.client, B = C.board;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const it of D.items) {
+      const g = C.group(it.gid);
+      if (!g) continue;
+      const c = C.groupCenter(g, { x: w.x + it.offX, y: w.y + it.offY, rot: it.rot });
+      x0 = Math.min(x0, c.x); y0 = Math.min(y0, c.y); x1 = Math.max(x1, c.x); y1 = Math.max(y1, c.y);
+    }
+    const sh = { x: 0, y: 0 };
+    if (B && x0 !== Infinity) {
+      const pad = Math.min(C.geo.pw, C.geo.ph) * 0.3;
+      const lx0 = B.x0 + pad, lx1 = B.x1 - pad, ly0 = B.y0 + pad, ly1 = B.y1 - pad;
+      if (x1 - x0 <= lx1 - lx0) sh.x = x0 < lx0 ? lx0 - x0 : x1 > lx1 ? lx1 - x1 : 0;
+      if (y1 - y0 <= ly1 - ly0) sh.y = y0 < ly0 ? ly0 - y0 : y1 > ly1 ? ly1 - y1 : 0;
+    }
+    D.shiftKey = key; D.shift = sh;
+    return sh;
   }
 
   viewFor(table) {
@@ -797,27 +823,111 @@ export class Game {
     toast('Нечего отменять', 'info', 900);
   }
 
-  // Ctrl+колесо: раздвинуть/сдвинуть выделенные
-  spreadBy(ids, f) {
+  // Ctrl+колесо — плавно раздвинуть/сдвинуть выделенные; Shift+колесо — кучка медленно расползается.
+  // Колесо только подкидывает «энергию», а кусочки расползаются сами, плавно, кадр за кадром.
+  spreadBy(ids, f) { this.spreadKick(ids, 'scale', f > 1 ? 1 : -1); }
+  spreadRelax(ids, f) { this.spreadKick(ids, 'relax', f > 1 ? 1 : -1); }
+
+  spreadKick(ids, mode, dir, kick = 1) {
     const C = this.client;
     const gs = ids.map((id) => C.group(id)).filter((g) => g && !g.locked);
     if (gs.length < 2) return;
-    const centers = gs.map((g) => C.groupCenter(g));
-    const cx = centers.reduce((a, c) => a + c.x, 0) / gs.length, cy = centers.reduce((a, c) => a + c.y, 0) / gs.length;
-    this.applyPlace(gs.map((g, i) => {
-      const c = centers[i];
-      return { gid: g.id, x: g.x + (cx + (c.x - cx) * f - c.x), y: g.y + (cy + (c.y - cy) * f - c.y) };
-    }), { undo: !this.wheelUndoLock });
+    let S = this.spreadSim;
+    const sig = mode + ':' + gs.map((g) => g.id).sort().join(',');
+    if (!S || S.sig !== sig || S.dir !== dir) {
+      if (S) this.spreadFinish();
+      const size = Math.max(C.geo.pw, C.geo.ph);
+      S = this.spreadSim = {
+        sig, mode, dir, energy: 0, lastSend: 0, size,
+        items: gs.map((g) => {
+          const b = C.groupWorldBox(g, g, false);
+          return { g, x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2, r: Math.max(b.x1 - b.x0, b.y1 - b.y0) * 0.58 };
+        }),
+      };
+      if (!this.wheelUndoLock) this.pushUndo({ kind: 'place', before: this.snapshotOf(gs.map((g) => g.id)) });
+    }
     this.lockWheelUndo();
+    S.energy = Math.min(4, S.energy + kick);
+    this.dirty();
   }
 
-  // Shift+колесо: распластать кучу, чтобы кусочки не лежали друг на друге
-  spreadRelax(ids, f) {
-    const C = this.client;
-    const gs = ids.map((id) => C.group(id)).filter((g) => g && !g.locked);
-    if (gs.length < 2) return;
-    this.applyPlace(relaxApart(C, gs, f), { undo: !this.wheelUndoLock });
-    this.lockWheelUndo();
+  spreadStep(now) {
+    const S = this.spreadSim;
+    if (!S) return false;
+    const C = this.client, B = C.board, it = S.items, n = it.length;
+    // шаг по времени, а не по кадрам: на любом FPS расползание длится одинаково
+    const dt = Math.min(4, Math.max(0.25, (now - (S.lastT || now - 16.7)) / 16.7));
+    S.lastT = now;
+    const e = Math.min(1.6, S.energy) * dt;
+    let cx = 0, cy = 0;
+    for (const a of it) { cx += a.x; cy += a.y; }
+    cx /= n; cy /= n;
+    // общее движение: от центра (раздвинуть) или к центру (собрать)
+    const k = (S.mode === 'scale' ? 0.018 : 0.006) * e * S.dir;
+    for (const a of it) { a.x += (a.x - cx) * k; a.y += (a.y - cy) * k; }
+    // мягкое расталкивание соседей, через сетку — быстро даже для сотен кусочков
+    if (S.mode === 'relax') {
+      const cell = S.size * 1.3, grid = new Map();
+      for (let i = 0; i < n; i++) {
+        const key = Math.floor(it[i].x / cell) + ',' + Math.floor(it[i].y / cell);
+        (grid.get(key) || grid.set(key, []).get(key)).push(i);
+      }
+      const soft = Math.min(0.45, 0.09 * Math.min(1, Math.min(1.6, S.energy) + 0.25) * dt);
+      for (let i = 0; i < n; i++) {
+        const a = it[i], gx = Math.floor(a.x / cell), gy = Math.floor(a.y / cell);
+        const reach = Math.ceil((a.r * 2) / cell);
+        for (let ox = -reach; ox <= reach; ox++) for (let oy = -reach; oy <= reach; oy++) {
+          const list = grid.get((gx + ox) + ',' + (gy + oy));
+          if (!list) continue;
+          for (const j of list) {
+            if (j <= i) continue;
+            const b = it[j];
+            let dx = b.x - a.x, dy = b.y - a.y;
+            const min = (a.r + b.r) * (S.dir > 0 ? 1.06 : 0.92);
+            const d2 = dx * dx + dy * dy;
+            if (d2 >= min * min) continue;
+            let d = Math.sqrt(d2);
+            if (d < 1e-3) { const ang = ((i * 7919 + j * 104729) % 628) / 100; dx = Math.cos(ang); dy = Math.sin(ang); d = 1; }
+            const push = (min - d) * soft;
+            const wa = b.r / (a.r + b.r), wb = a.r / (a.r + b.r); // большие группы двигаются меньше
+            a.x -= (dx / d) * push * wa * 2; a.y -= (dy / d) * push * wa * 2;
+            b.x += (dx / d) * push * wb * 2; b.y += (dy / d) * push * wb * 2;
+          }
+        }
+      }
+    }
+    // не за край стола
+    if (B) {
+      const pad = Math.min(C.geo.pw, C.geo.ph) * 0.3;
+      for (const a of it) { a.x = Math.max(B.x0 + pad, Math.min(B.x1 - pad, a.x)); a.y = Math.max(B.y0 + pad, Math.min(B.y1 - pad, a.y)); }
+    }
+    // применяем к группам локально
+    for (const a of it) {
+      const g = C.group(a.g.id);
+      if (!g) continue;
+      const c = C.groupCenter(g);
+      g.x += a.x - c.x; g.y += a.y - c.y;
+    }
+    this.dirty();
+    S.energy *= Math.pow(0.93, dt);
+    if (now - S.lastSend > 140) { S.lastSend = now; this.spreadSend(false); }
+    if (S.energy < 0.03) { this.spreadFinish(); return false; }
+    return true;
+  }
+
+  spreadSend(final) {
+    const S = this.spreadSim, C = this.client;
+    if (!S) return;
+    const items = [];
+    for (const a of S.items) { const g = C.group(a.g.id); if (g) items.push({ gid: g.id, x: g.x, y: g.y }); }
+    if (items.length) C.send({ t: 'place', items, snap: final });
+  }
+
+  spreadFinish() {
+    if (!this.spreadSim) return;
+    this.spreadSend(true);
+    this.spreadSim = null;
+    this.groupsChanged();
   }
 
   lockWheelUndo() {
@@ -860,7 +970,7 @@ export class Game {
     const C = this.client;
     const gs = ids.map((id) => C.group(id)).filter((g) => g && !g.locked);
     if (gs.length < 2) return;
-    this.applyPlace(relaxApart(C, gs, 1.35, 12));
+    this.spreadKick(ids, 'relax', 1, 3.5); // плавно расползаются, а не прыгают
     sfx.pour(Math.min(20, gs.length));
   }
 

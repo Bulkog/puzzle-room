@@ -170,10 +170,42 @@ await shot(win, '05-rect-selection');
   const c = sel.b;
   const spread0 = await js(win, `(() => { const C=__pr.client; const ids=[...__pr.game.selection]; const cs=ids.map(id=>C.groupCenter(C.group(id))); const cx=cs.reduce((a,c)=>a+c.x,0)/cs.length; return cs.reduce((a,c)=>a+Math.abs(c.x-cx),0); })()`);
   mouse(win, 'mouseMove', c.x - 30, c.y - 30);
-  for (let i = 0; i < 3; i++) { await wheel(win, Math.round(c.x - 30), Math.round(c.y - 30), -120, { shift: true }); await sleep(60); }
+  const spreadNow = () => js(win, `(() => { const C=__pr.client; const ids=[...__pr.game.selection]; const cs=ids.map(id=>C.groupCenter(C.group(id))); const cx=cs.reduce((a,c)=>a+c.x,0)/cs.length; return cs.reduce((a,c)=>a+Math.abs(c.x-cx),0); })()`);
+  for (let i = 0; i < 3; i++) { await wheel(win, Math.round(c.x - 30), Math.round(c.y - 30), -120, { shift: true }); await sleep(40); }
+  const mid = await spreadNow();
+  check(await js(win, `!!__pr.game.spreadSim`), 'Shift+колесо: кусочки расползаются плавно, а не прыгают');
+  await waitFor(win, `!__pr.game.spreadSim`, 10000);
+  await sleep(400);
+  const spread1 = await spreadNow();
+  check(spread1 > spread0 * 1.1 && spread1 > mid, `Shift+колесо раздвинуло выделенные (${spread0.toFixed(0)} → ${mid.toFixed(0)} → ${spread1.toFixed(0)})`);
+  const synced = await js(win, `(async () => { const C=__pr.client; await new Promise(r=>setTimeout(r,300)); return [...__pr.game.selection].every(id => { const g=C.group(id); return g && Math.abs(g.x - C.state.groups[id].x) < 1; }); })()`);
+  check(synced, 'после расползания позиции ушли на сервер');
+}
+// кусочки упираются в край стола, а не уезжают за него и не сбиваются в кучу
+{
+  await js(win, `__pr.game.mainView.fitBoard()`);
   await sleep(300);
-  const spread1 = await js(win, `(() => { const C=__pr.client; const ids=[...__pr.game.selection]; const cs=ids.map(id=>C.groupCenter(C.group(id))); const cx=cs.reduce((a,c)=>a+c.x,0)/cs.length; return cs.reduce((a,c)=>a+Math.abs(c.x-cx),0); })()`);
-  check(spread1 > spread0 * 1.1, 'Shift+колесо раздвинуло выделенные');
+  const r = await js(win, `(() => { const G=__pr.game, C=__pr.client, v=G.mainView; v.updateBounds(); G.selection.clear();
+    const gs = G.sortedGroups('main').filter(g => g.pieces.length===1 && !g.locked).slice(0, 3);
+    gs.forEach(g => G.selection.add(g.id));
+    const c = C.groupCenter(gs[0]); const s = v.toScreen(c.x, c.y);
+    const e = v.toScreen(C.board.x1, c.y);
+    return { ids: gs.map(g=>g.id), from: {x: s.x+v.bounds.left, y: s.y+v.bounds.top}, edgeX: e.x + v.bounds.left }; })()`);
+  const to = { x: Math.min(1590, r.edgeX + 160), y: r.from.y };
+  mouse(win, 'mouseMove', r.from.x, r.from.y); await sleep(50);
+  mouse(win, 'mouseDown', r.from.x, r.from.y); await sleep(50);
+  for (let i = 1; i <= 14; i++) { mouse(win, 'mouseMove', r.from.x + (to.x - r.from.x) * i / 14, to.y, 'left', { modifiers: ['leftButtonDown'] }); await sleep(30); }
+  await sleep(200);
+  const held = await js(win, `(() => { const G=__pr.game, C=__pr.client, v=G.mainView; return G.drag.items.map(it => { const p=G.dragPose(it, v); return C.groupCenter(C.group(it.gid), p); }); })()`);
+  mouse(win, 'mouseUp', to.x, to.y);
+  await sleep(700);
+  const after = await js(win, `(() => { const C=__pr.client; return ${JSON.stringify(r.ids)}.map(id => C.groupCenter(C.group(id))); })()`);
+  const B = await js(win, `__pr.client.board`);
+  const inside = held.every(c => c.x <= B.x1 && c.x >= B.x0);
+  const same = after.every((c, i) => Math.hypot(c.x - held[i].x, c.y - held[i].y) < 2);
+  const spreadKept = Math.abs((after[0].x - after[1].x)) + Math.abs(after[0].y - after[1].y) > 10;
+  check(inside && same && spreadKept, 'за краем стола кусочки прижимаются к краю и остаются там же после отпускания');
+  await shot(win, '05b-edge');
 }
 // Ctrl+клик — закрепить
 {
@@ -361,6 +393,17 @@ guest.close();
 win.focus();
 await js(win, `__pr.game.exit(true)`);
 await waitFor(win, `document.querySelectorAll('.room-card:not(.new)').length === 1`);
+{
+  await sleep(500);
+  const p = await js(win, `(() => { const b=document.querySelector('.room-card:not(.new) .room-menu'); const r=b.getBoundingClientRect(); return {x:r.left+r.width/2, y:r.top+r.height/2}; })()`);
+  mouse(win, 'mouseMove', p.x, p.y); await sleep(300);
+  mouse(win, 'mouseDown', p.x, p.y); await sleep(50); mouse(win, 'mouseUp', p.x, p.y);
+  await sleep(300);
+  check(await js(win, `!!document.querySelector('.ctx-menu') && !!document.querySelector('.lobby')`), 'кнопка ⋯ на карточке комнаты открывает меню');
+  await shot(win, '14b-room-menu');
+  key(win, 'Escape'); await js(win, `document.body.dispatchEvent(new PointerEvent('pointerdown', {bubbles:true}))`);
+  await sleep(200);
+}
 
 // ---- комната 2: с коробкой ----
 await createRoom({ count: 1000, box: true, flip: true, rotation: true, chaosIdx: 3, name: 'Коробка' });

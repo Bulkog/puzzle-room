@@ -76,7 +76,7 @@ export class Lobby {
       el('div', { class: 'new-plus', html: iconSvg('plus', 34) }), el('div', { class: 'new-title' }, 'Новая комната'), el('div', { class: 'sp-muted' }, 'или перетащи / вставь картинку (Ctrl+V)')));
     for (const r of this.rooms) {
       const done = !!r.completedAt;
-      g.append(el('div', { class: 'room-card' + (done ? ' done' : ''), onclick: () => this.onOpen(r.id) },
+      g.append(el('div', { class: 'room-card' + (done ? ' done' : ''), onclick: () => this.onOpen(r.id), oncontextmenu: (e) => { e.preventDefault(); this.roomMenu(r, e); } },
         el('div', { class: 'room-thumb', style: { backgroundImage: r.thumb ? `url(${r.thumb})` : 'none' } },
           done ? el('div', { class: 'room-badge' }, '✓ Собран') : r.inBox === r.pieces ? el('div', { class: 'room-badge new' }, 'В коробке') : null,
           el('button', { class: 'room-menu', 'data-tip': 'Действия', onclick: (e) => { e.stopPropagation(); this.roomMenu(r, e); } }, '⋯'),

@@ -202,6 +202,7 @@ export class View {
     const live = new Set();
     if (G.drag) for (const id of G.drag.ids) live.add(id);
     for (const id of G.anims.keys()) live.add(id);
+    if (G.spreadSim) for (const a of G.spreadSim.items) live.add(a.g.id);
     for (const id of remotePose.keys()) live.add(id);
     const sig = live.size > 300 ? 'n' + live.size + ':' + now : [...live].join(',');
 
