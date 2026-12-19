@@ -26,6 +26,7 @@ export class Client extends Emitter {
   }
 
   connect(url, profile) {
+    this.url = url;
     return new Promise((resolve, reject) => {
       let settled = false;
       const ws = new WebSocket(url);

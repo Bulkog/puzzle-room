@@ -360,6 +360,23 @@ await js(win, `__pr.game.magnifier.hide(); __pr.game.pocket.toggle(false); __pr.
 // ---- сеть: открываем для LAN, второй игрок заходит из другого окна ----
 const lan = await js(win, `window.api.lanStart(47811)`);
 check(lan.port === 47811, 'комната открыта для сети на порту 47811, адресов: ' + lan.addresses.length);
+// защита: без секретного ключа на локальный вход (права хозяина) не пустит; флуд по сети обрывается
+{
+  const r = await js(win, `(async () => {
+    const u = new URL(__pr.client.url); u.search = '';
+    const noKey = await new Promise((res) => { const w = new WebSocket(u.toString()); w.onclose = (e) => res(e.code); w.onopen = () => {}; setTimeout(() => res('open'), 3000); });
+    const flood = await new Promise((res) => {
+      const w = new WebSocket('ws://127.0.0.1:47811');
+      w.onopen = () => { w.send(JSON.stringify({ t: 'hello', proto: 2, name: 'Флудер' })); const big = JSON.stringify({ t: 'cursor', x: 1, y: 1 }); const iv = setInterval(() => { for (let i = 0; i < 400; i++) w.send(big); }, 50); setTimeout(() => clearInterval(iv), 9000); };
+      w.onclose = (e) => res(e.code);
+      setTimeout(() => res('still open'), 10000);
+    });
+    return { noKey, flood };
+  })()`);
+  check(r.noKey === 1008, 'локальный вход без ключа отклонён: ' + r.noKey);
+  check(r.flood === 1008, 'флуд по сети обрывается: ' + r.flood);
+  await sleep(500);
+}
 const guest = new BrowserWindow({
   width: 1200, height: 800, show: true,
   webPreferences: { preload: path.join(path.dirname(new URL(import.meta.url).pathname), '../src/main/preload.cjs'), contextIsolation: true, sandbox: false, partition: 'persist:guest' },

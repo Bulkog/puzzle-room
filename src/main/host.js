@@ -4,6 +4,7 @@
 import http from 'node:http';
 import os from 'node:os';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import { Room, PROTOCOL_VERSION, MAIN_TABLE, RIGHTS } from '../shared/room-logic.js';
 
@@ -65,8 +66,18 @@ export class RoomHost {
         res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
         res.end('PuzzleRoom host: ' + this.room.s.name);
       });
-      const wss = new WebSocketServer({ server: srv, maxPayload: 64 * 1024 * 1024 });
-      wss.on('connection', (ws, req) => this.accept(ws, req, host === '127.0.0.1'));
+      // от гостей приходят только короткие команды — большие сообщения не принимаем
+      const wss = new WebSocketServer({ server: srv, maxPayload: 8 * 1024 * 1024 });
+      wss.on('connection', (ws, req) => {
+        const local = host === '127.0.0.1';
+        // локальный вход (права хозяина) — только с секретным ключом, чтобы сайт в браузере
+        // или другая программа на этом же компьютере не могли подключиться как хозяин
+        if (local) {
+          const key = new URL(req.url || '/', 'http://x').searchParams.get('k');
+          if (key !== this.localKey) { ws.close(1008, 'forbidden'); return; }
+        }
+        this.accept(ws, req, local);
+      });
       srv.once('error', reject);
       srv.listen(port, host, () => {
         srv.off('error', reject);
@@ -76,6 +87,7 @@ export class RoomHost {
   }
 
   async startLocal() {
+    this.localKey ||= crypto.randomBytes(24).toString('hex');
     if (this.servers.local) return this.servers.local.port;
     this.servers.local = await this.listen('127.0.0.1', 0);
     return this.servers.local.port;
@@ -153,9 +165,24 @@ export class RoomHost {
   accept(ws, req, local) {
     const c = { id: 'c' + this.nextClient++, ws, local, name: null, color: '#888888', alive: true, ready: false };
     ws.on('pong', () => { c.alive = true; });
+    // ограничение частоты: обычная игра — десятки сообщений в секунду, флуд отбрасываем
+    c.bucket = 600; c.bucketT = Date.now(); c.floodSince = 0;
     ws.on('message', (data) => {
+      if (!local) {
+        const now = Date.now();
+        c.bucket = Math.min(600, c.bucket + ((now - c.bucketT) / 1000) * 300);
+        c.bucketT = now;
+        if (c.bucket < 1) {
+          if (!c.floodSince) c.floodSince = now;
+          else if (now - c.floodSince > 5000) { try { ws.close(1008, 'flood'); } catch {} }
+          return;
+        }
+        c.bucket -= 1;
+        if (c.bucket > 300) c.floodSince = 0; // флуд закончился, только когда запас восстановился наполовину
+      }
       let msg;
       try { msg = JSON.parse(data.toString()); } catch { return; }
+      if (!msg || typeof msg !== 'object' || typeof msg.t !== 'string') return;
       try { this.handle(c, msg); } catch (e) { console.error('host handle error', e); }
     });
     ws.on('close', () => this.drop(c));
@@ -238,9 +265,13 @@ export class RoomHost {
         if (res.upd.length) this.broadcast({ t: 'groups', upd: res.upd, del: [] });
         break;
       }
-      case 'drag':
-        this.broadcast({ t: 'drag', by: c.id, table: m.table, poses: m.poses }, c.id);
+      case 'drag': {
+        // пересылаем другим только проверенные данные
+        const poses = arr(m.poses).slice(0, 5000).filter((p) => Array.isArray(p) && typeof p[0] === 'string' && R.s.groups[p[0]])
+          .map((p) => [p[0], num(p[1]), num(p[2]), ((p[3] | 0) % 4 + 4) % 4]);
+        this.broadcast({ t: 'drag', by: c.id, table: String(m.table || '').slice(0, 40), poses }, c.id);
         break;
+      }
       case 'release': {
         const upd = R.release(c.id, arr(m.gids));
         if (upd.length) this.broadcast({ t: 'groups', upd, del: [] });
@@ -280,7 +311,8 @@ export class RoomHost {
       case 'batch': {
         // создать столы (с временными id) и разложить кусочки — одной операцией
         const map = {};
-        for (const t of arr(m.tables)) {
+        for (const t of arr(m.tables).slice(0, 50)) {
+          if (!t || typeof t !== 'object' || R.s.tables.length >= MAX_TABLES) break;
           const parent = map[t.parent] || t.parent;
           const nt = R.tableCreate({ ...t, parent });
           map[t.tmp] = nt.id;
@@ -295,7 +327,8 @@ export class RoomHost {
         break;
       }
       case 'tableCreate': {
-        const nt = R.tableCreate(m.table || {});
+        if (R.s.tables.length >= MAX_TABLES) { this.send(c, { t: 'denied', text: 'Слишком много столов' }); this.send(c, { t: 'tableCreated', req: m.req, id: null }); break; }
+        const nt = R.tableCreate(m.table && typeof m.table === 'object' ? m.table : {});
         this.broadcast({ t: 'tables', tables: R.s.tables });
         this.send(c, { t: 'tableCreated', req: m.req, id: nt.id });
         this.changed();
@@ -327,7 +360,7 @@ export class RoomHost {
         this.changed();
         break;
       case 'cursor':
-        this.broadcast({ t: 'cursor', id: c.id, name: c.name, color: c.color, table: m.table, x: m.x, y: m.y }, c.id);
+        this.broadcast({ t: 'cursor', id: c.id, name: c.name, color: c.color, table: String(m.table || '').slice(0, 40), x: num(m.x), y: num(m.y) }, c.id);
         break;
       case 'chat': {
         const text = String(m.text || '').trim().slice(0, 500);
@@ -360,4 +393,6 @@ export class RoomHost {
   }
 }
 
+const MAX_TABLES = 400;
 function arr(v) { return Array.isArray(v) ? v : []; }
+function num(v) { const n = +v; return Number.isFinite(n) ? Math.max(-1e7, Math.min(1e7, n)) : 0; }

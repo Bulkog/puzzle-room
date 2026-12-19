@@ -87,38 +87,6 @@ export function planGrid(C, singles, table) {
   });
 }
 
-// Раздвинуть группы (масштаб f) и растолкать, чтобы не лежали друг на друге
-export function relaxApart(C, gs, f = 1.1, iters = 6) {
-  const items = gs.map((g) => {
-    const b = C.groupWorldBox(g, g, false);
-    const c = { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2 };
-    return { g, c, x: c.x, y: c.y, r: Math.max(b.x1 - b.x0, b.y1 - b.y0) * 0.62 };
-  });
-  const cx = items.reduce((a, it) => a + it.x, 0) / items.length, cy = items.reduce((a, it) => a + it.y, 0) / items.length;
-  for (const it of items) { it.x = cx + (it.x - cx) * f; it.y = cy + (it.y - cy) * f; }
-  if (f >= 1) {
-    const n = Math.min(items.length, 600);
-    for (let k = 0; k < iters; k++) {
-      let moved = false;
-      for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
-        const a = items[i], b = items[j];
-        let dx = b.x - a.x, dy = b.y - a.y;
-        const min = a.r + b.r;
-        const d2 = dx * dx + dy * dy;
-        if (d2 >= min * min) continue;
-        let d = Math.sqrt(d2);
-        if (d < 1e-3) { const ang = Math.random() * Math.PI * 2; dx = Math.cos(ang); dy = Math.sin(ang); d = 1; }
-        const push = (min - d) / 2 * 0.8;
-        a.x -= dx / d * push; a.y -= dy / d * push;
-        b.x += dx / d * push; b.y += dy / d * push;
-        moved = true;
-      }
-      if (!moved) break;
-    }
-  }
-  return items.map((it) => ({ gid: it.g.id, x: it.g.x + it.x - it.c.x, y: it.g.y + it.y - it.c.y }));
-}
-
 // ---------- цвета ----------
 let colorCache = null;
 function pieceColors(C) {

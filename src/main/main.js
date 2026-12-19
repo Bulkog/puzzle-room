@@ -65,12 +65,14 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       spellcheck: false,
     },
   });
   Menu.setApplicationMenu(null);
   win.loadFile(path.join(__dirname, '../renderer/index.html'));
+  // окно приложения никуда не уходит со своей страницы (например, если на него бросили ссылку)
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/.test(url)) shell.openExternal(url);
     return { action: 'deny' };
@@ -104,7 +106,7 @@ app.whenReady().then(() => {
     const image = storage.loadImage(state);
     host = new RoomHost({ state, image, onChange: scheduleSave, timelinePath: storage.timelinePath(id) });
     const port = await host.startLocal();
-    return { url: `ws://127.0.0.1:${port}` };
+    return { url: `ws://127.0.0.1:${port}/?k=${host.localKey}` };
   });
   ipcMain.handle('room:close', () => { closeHost(); return true; });
   ipcMain.handle('room:timeline', () => (host ? host.timelineText() : ''));
