@@ -51,7 +51,10 @@ async function holdPieceAndRmb(win, { dx = -220, finalMove = 12 } = {}) {
   for (let i = 1; i <= 10; i++) { mouse(win, 'mouseMove', px + dx * i / 10, r.y, 'right', LR); await sleep(25); }
   mouse(win, 'mouseUp', px + dx, r.y, 'right', L); await sleep(60);
   mouse(win, 'mouseMove', px + dx + finalMove, r.y, 'left', L); await sleep(60);
-  const during = await js(win, `(() => { const G=__pr.game; return { cam: {...G.mainView.cam}, holding: !!G.drag }; })()`);
+  const during = await js(win, `(() => { const G=__pr.game, C=__pr.client, v=G.mainView; if (!G.drag) return { holding: false };
+    const it=G.drag.items[0], p=G.dragPose(it, v), c=C.groupCenter(C.group(it.gid), p), q=v.toScreen(c.x, c.y);
+    const d0 = Math.hypot(q.x + v.bounds.left - ${px + dx + finalMove}, q.y + v.bounds.top - ${r.y});
+    return { cam: {...v.cam}, holding: true, underCursor: d0 < 60 }; })()`);
   mouse(win, 'mouseUp', px + dx + finalMove, r.y); await sleep(500);
   const after = await js(win, `(() => { const C=__pr.client, g=C.group('${r.gid}'); const c=C.groupCenter(g); return { cx:c.x, cy:c.y, rot:g.rot, cam:{...__pr.game.mainView.cam} }; })()`);
   return { r, during, after };
@@ -274,11 +277,42 @@ await shot(win, '05-rect-selection');
   if (!res) check(false, 'нашёлся кусочек для проверки ПКМ-перетаскивания');
   else {
     const z = res.r.cam.zoom, camShift = (res.after.cam.x - res.r.cam.x) * z, pieceShift = (res.after.cx - res.r.cx) * z;
-    // стол уехал на 220 px; кусочек: 20 px до ПКМ + 220 вместе со столом + 12 после = ~252 px по столу
-    check(res.during.holding && Math.abs(camShift - 220) < 25 && Math.abs(pieceShift - 252) < 30,
-      `ЛКМ держит кусочек, ПКМ тянет стол: стол уехал на ${camShift.toFixed(0)} px, кусочек перенёсся на ${pieceShift.toFixed(0)} px`);
+    // стол уехал на 220 px, а кусочек всё время был под курсором: по столу он сдвинулся только на 20 + 12 px
+    check(res.during.holding && Math.abs(camShift - 220) < 25 && Math.abs(pieceShift - 32) < 12 && res.during.underCursor,
+      `ЛКМ держит кусочек, ПКМ тянет стол: стол уехал на ${camShift.toFixed(0)} px, кусочек летит с курсором (по столу ${pieceShift.toFixed(0)} px)`);
   }
   await shot(win, '05c-rmb-pan');
+}
+// держим 6 кусочков: Пробел — плавно расползаются ровной сеткой вокруг курсора, Shift+Пробел — обратно
+{
+  await js(win, `__pr.game.mainView.fitBoard()`); await sleep(300);
+  const r = await js(win, `(() => { const G=__pr.game, C=__pr.client, v=G.mainView; v.updateBounds(); G.selection.clear();
+    const gs = G.sortedGroups('main').filter(g => g.pieces.length===1 && !g.locked && !g.flipped).slice(0, 6);
+    gs.forEach(g => G.selection.add(g.id));
+    for (const g of gs) { const c=C.groupCenter(g), q=v.toScreen(c.x,c.y), X=q.x+v.bounds.left, Y=q.y+v.bounds.top;
+      const w=v.toWorld(X,Y), h=v.hitTest(w.x,w.y); if (h && h.g.id===g.id && document.elementFromPoint(X,Y)===v.canvas && X>420 && X<1300 && Y>150 && Y<850) return { x:X, y:Y, n: gs.length }; }
+    return null; })()`);
+  if (!r) check(false, 'нашлись кусочки для раскладки в руке');
+  else {
+    const L = { modifiers: ['leftButtonDown'] };
+    mouse(win, 'mouseMove', r.x, r.y); await sleep(30);
+    mouse(win, 'mouseDown', r.x, r.y, 'left', L); await sleep(40);
+    for (let i = 1; i <= 5; i++) { mouse(win, 'mouseMove', r.x + i * 6, r.y + i * 4, 'left', L); await sleep(20); }
+    const home = await js(win, `__pr.game.drag.items.map(it => [it.offX, it.offY])`);
+    key(win, 'Space'); await sleep(120);
+    const moving = await js(win, `!!__pr.game.drag?.layoutAnim`);
+    await sleep(1200);
+    const grid = await js(win, `(() => { const G=__pr.game, C=__pr.client, v=G.mainView; const bs = G.drag.items.map(it => C.groupWorldBox(C.group(it.gid), G.dragPose(it, v)));
+      let ov = 0; for (let i=0;i<bs.length;i++) for (let j=i+1;j<bs.length;j++) { const a=bs[i], b=bs[j]; if (Math.min(a.x1,b.x1)-Math.max(a.x0,b.x0) > 2 && Math.min(a.y1,b.y1)-Math.max(a.y0,b.y0) > 2) ov++; }
+      return { ov, n: bs.length, anim: !!G.drag.layoutAnim }; })()`);
+    await shot(win, '05d-held-grid');
+    key(win, 'Space', ['shift']); await sleep(1200);
+    const back = await js(win, `__pr.game.drag.items.map(it => [it.offX, it.offY])`);
+    const dist = Math.max(...back.map((b, i) => Math.hypot(b[0] - home[i][0], b[1] - home[i][1])));
+    mouse(win, 'mouseUp', r.x + 30, r.y + 20); await sleep(600);
+    check(moving && !grid.anim && grid.ov === 0 && grid.n === r.n, `Пробел с ${grid.n} кусочками в руке: плавно разложились сеткой, без наложений`);
+    check(dist < 1, 'Shift+Пробел: кусочки в руке съёжились обратно, как были');
+  }
 }
 // Ctrl+клик — закрепить
 {
@@ -569,8 +603,32 @@ check(await js(win, `__pr.client.boxCount() === 0`), 'пакет высыпан 
   await sleep(1500);
   await js(win, `__pr.game.selection.clear(); __pr.game.mainView.fitAll()`);
   await sleep(500);
-  const res = await holdPieceAndRmb(win, { dx: 0, finalMove: 0 });
-  check(res && res.after.rot === (res.r.rot + 1) % 4, 'клик ПКМ, пока держишь кусочек, поворачивает его на 90° (' + (res && res.r.rot) + ' → ' + (res && res.after.rot) + ')');
+  const res = await holdPieceAndRmb(win, { dx: 0, finalMove: 0, keepMenu: true });
+  const menu = await js(win, `(() => ({ menu: !!document.querySelector('.ctx-menu'), holding: !!__pr.game.drag, sel: __pr.game.selection.size }))()`);
+  check(res && menu.menu && !menu.holding && menu.sel >= 1, 'клик ПКМ, пока держишь кусочек: кусочек положен и открылось меню для него');
+  await shot(win, '17b-held-rmb-menu');
+  key(win, 'Escape'); await js(win, `document.body.dispatchEvent(new PointerEvent('pointerdown', {bubbles:true}))`); await sleep(200);
+  // повороты кликом: ЛКМ — влево, ПКМ — вправо, плавно
+  const pc = await js(win, `(() => { const G=__pr.game, C=__pr.client, v=G.mainView; v.updateBounds(); G.selection.clear();
+    for (const g of G.sortedGroups('main').slice().reverse()) { if (g.pieces.length!==1 || g.locked || g.flipped) continue;
+      const c=C.groupCenter(g), q=v.toScreen(c.x,c.y), X=q.x+v.bounds.left, Y=q.y+v.bounds.top;
+      if (X < 420 || X > 1300 || Y < 200 || Y > 800) continue;
+      const w=v.toWorld(X, Y), h=v.hitTest(w.x, w.y); if (h && h.g.id === g.id && document.elementFromPoint(X, Y) === v.canvas) return { gid:g.id, x:X, y:Y, rot:g.rot }; }
+    return null; })()`);
+  const clickPiece = async (button) => { mouse(win, 'mouseMove', pc.x, pc.y); await sleep(30); mouse(win, 'mouseDown', pc.x, pc.y, button, { modifiers: [button + 'ButtonDown'] }); await sleep(40); mouse(win, 'mouseUp', pc.x, pc.y, button); };
+  await clickPiece('left'); await sleep(80);
+  const anim = await js(win, `!!__pr.game.anims.get('${pc.gid}')?.spin`);
+  await sleep(500);
+  const r1 = await js(win, `__pr.client.group('${pc.gid}')?.rot`);
+  await clickPiece('right'); await sleep(500);
+  await clickPiece('right'); await sleep(500);
+  const r2 = await js(win, `__pr.client.group('${pc.gid}')?.rot`);
+  check(pc && anim && r1 === (pc.rot + 3) % 4 && r2 === (pc.rot + 1) % 4, `клик ЛКМ поворачивает влево, ПКМ вправо, плавно (${pc && pc.rot} → ${r1} → ${r2})`);
+  // переворот — плавный
+  await js(win, `__pr.game.flip(['${pc.gid}'])`); await sleep(60);
+  check(await js(win, `__pr.game.flipAnims.has('${pc.gid}')`), 'переворот кусочка анимируется');
+  await sleep(250); await shot(win, '17c-flip-mid'); await sleep(400);
+  await js(win, `__pr.game.flip(['${pc.gid}'])`); await sleep(500);
 }
 check(await js(win, `(() => { const C=__pr.client, B=C.board, A=C.assembly; return (B.x1-B.x0) >= (A.x1-A.x0)*3.5; })()`), 'стол больше зоны сборки в 3.5 раза');
 await js(win, `__pr.game.mainView.fit({x0:-300,y0:-220,x1:300,y1:220})`);

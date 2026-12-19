@@ -103,6 +103,7 @@ export const DEFAULTS = {
   invertZoom: false,
   maxZoom: 4,
   rotateWithClicks: true,
+  clickRotate: true,       // клик по кусочку: ЛКМ — повернуть влево, ПКМ — вправо
   boardKeys: true,       // QWEASDZXC — прыжки по столу
   // звук
   sound: true,

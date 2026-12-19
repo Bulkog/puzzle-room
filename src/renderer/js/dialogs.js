@@ -8,7 +8,7 @@ import { ACTIONS, bindingsOf, prettyKey } from './keys.js';
 import { getSettings, setSettings } from './settings.js';
 export { openSettings } from './settings-ui.js';
 import { sfx } from './sound.js';
-import { CUT_STYLES } from '../../shared/geometry.js';
+import { CUT_STYLES, cutStyleName } from '../../shared/geometry.js';
 import { RARITIES } from '../../shared/profile-logic.js';
 import { renderAvatar, openPlayerCardModal } from './profile-ui.js';
 
@@ -256,7 +256,7 @@ export function openStats(game) {
   const onTables = C.geo.count - C.boxCount();
   const rows = [
     ['Кусочков', C.geo.count + ` (${C.geo.cols}×${C.geo.rows})`],
-    ['Резьба', (C.state.puzzle.style === 'square' ? 'Квадраты, ' : '') + (CUT_STYLES[C.state.puzzle.chaos]?.name || '')],
+    ['Резьба', (C.state.puzzle.style === 'square' ? 'Квадраты, ' : '') + (cutStyleName(C.state.puzzle.chaos))],
     ['Поворот', C.state.options.rotation ? 'включён' : 'выключен'],
     ['Собрано', (C.progress() * 100).toFixed(1) + '%'],
     ['Групп на столах', Object.keys(C.state.groups).length - C.boxCount()],
@@ -357,8 +357,10 @@ const MOUSE_HELP = [
   ['Ctrl + клик', 'Закрепить / открепить'],
   ['Клик по рубашке, Alt + клик', 'Перевернуть'],
   ['Колесо', 'Зум (и пока держишь кусочек)'],
-  ['ПКМ (клик), пока держишь кусочек', 'Повернуть (Shift+ПКМ — назад)'],
-  ['ЛКМ держит кусочек + ПКМ тянуть', 'Двигать стол вместе с кусочком в руке'],
+  ['Клик ЛКМ / ПКМ по кусочку', 'Повернуть влево / вправо на 90°'],
+  ['ПКМ (клик), пока держишь кусочки', 'Положить их и открыть меню'],
+  ['ЛКМ держит кусочек + ПКМ тянуть', 'Двигать стол, кусочек летит с курсором'],
+  ['Пробел / Shift+Пробел, пока держишь', 'Кусочки в руке — ровной сеткой / обратно'],
   ['Shift + колесо', 'Распластать выделенную кучу / собрать плотнее'],
   ['Ctrl + колесо', 'Раздвинуть / сдвинуть выделенные'],
   ['Клик по мини-карте', 'Перейти в это место'],

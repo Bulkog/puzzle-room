@@ -2,7 +2,7 @@
 
 import { CHEATS } from './rules.js';
 import { el, modal, toast } from './ui.js';
-import { CUT_STYLES, generatePuzzle, chooseGrid } from '../../shared/geometry.js';
+import { CUT_STYLES, MAX_CHAOS, cutStyleName, generatePuzzle, chooseGrid } from '../../shared/geometry.js';
 import { DEFAULT_OPTIONS } from '../../shared/room-logic.js';
 import { piecePath } from './sprites.js';
 import { recordEvent } from './profile.js';
@@ -75,8 +75,14 @@ export function openCreateDialog(onCreated, initialFile, opts = {}) {
   }
   countIn.addEventListener('input', () => setCount(+countIn.value));
 
-  const chaos = labeledSlider({ min: 0, max: 4, step: 1, value: st.chaos, labels: CUT_STYLES.map((c) => c.name), onInput: (v) => { st.chaos = v; chaosDesc.textContent = CUT_STYLES[v].desc; draw(); } });
-  const chaosDesc = el('div', { class: 'set-hint' }, CUT_STYLES[st.chaos].desc);
+  // ползунок плавный: можно поставить что-то между уровнями, а правее «Безумной» — ещё сильнее
+  let chaosRaf = 0;
+  const chaosText = (v) => `${cutStyleName(v)} · ${v.toFixed(2)} — ${CUT_STYLES[Math.round(v)].desc}`;
+  const chaos = labeledSlider({ min: 0, max: MAX_CHAOS, step: 0.05, value: st.chaos, labels: CUT_STYLES.map((c) => c.name), onInput: (v) => {
+    st.chaos = v; chaosDesc.textContent = chaosText(v);
+    cancelAnimationFrame(chaosRaf); chaosRaf = requestAnimationFrame(draw);
+  } });
+  const chaosDesc = el('div', { class: 'set-hint' }, chaosText(st.chaos));
   const square = check('Без ключей (квадраты)', st.square, (v) => { st.square = v; chaos.root.classList.toggle('dim', v); draw(); });
 
   const order = labeledSlider({ min: 0, max: 100, step: 1, value: st.order, labels: ORDER_LABELS, onInput: (v) => { st.order = v; } });
@@ -227,7 +233,7 @@ export function openCreateDialog(onCreated, initialFile, opts = {}) {
     g.fillStyle = 'rgba(0,0,0,0.6)';
     g.beginPath(); g.rect(0, 0, W, H); g.rect(r.x, r.y, r.w, r.h); g.fill('evenodd');
     // нарезка внутри
-    const geo = generatePuzzle({ cols: st.grid.cols, rows: st.grid.rows, width: r.w, height: r.h, seed: 'preview', chaos: st.chaos, style: st.square ? 'square' : 'classic' });
+    const geo = generatePuzzle({ cols: st.grid.cols, rows: st.grid.rows, width: r.w, height: r.h, seed: 'preview', chaos: st.chaos, cutV: 2, style: st.square ? 'square' : 'classic' });
     g.save();
     g.translate(r.x, r.y);
     const lw = 1 / (s * dpr);

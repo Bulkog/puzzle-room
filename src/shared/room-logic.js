@@ -7,6 +7,7 @@ import { sanitizeRoomMeta } from './library-logic.js';
 
 export const PROTOCOL_VERSION = 3;
 export const MAIN_TABLE = 'main';
+export const PILE_MIN = 5; // столько кусочков в одном месте — уже куча (там не склеивается)
 export const BOX = 'box';
 
 export const DEFAULT_OPTIONS = {
@@ -136,7 +137,7 @@ export function createRoomState(o) {
   // совместимость со старым форматом
   if (o.rotation !== undefined) options.rotation = !!o.rotation;
   if (o.flipPercent) options.flip = true;
-  const puzzle = { cols, rows, chaos, style, seed };
+  const puzzle = { cols, rows, chaos, style, seed, cutV: o.cutV ?? 2 }; // cutV 2 — ключи не налезают друг на друга
   const geo = generatePuzzle({ ...puzzle, width: image.width, height: image.height });
   const rng = makeRng('init:' + seed);
   const groups = {};
@@ -355,8 +356,8 @@ export class Room {
   /**
    * Прилипание. Только кусочек к кусочку: группа M прилипает к группе T,
    * если у них есть соседние кусочки, одинаковый поворот и их системы координат
-   * почти совпадают. Плюс запрет прилипания в куче: если кусочки накрыты/лежат
-   * поверх других кусочков, ничего не склеивается.
+   * почти совпадают. Плюс запрет прилипания в куче: если в этом месте друг на друге
+   * лежат хотя бы PILE_MIN кусочков, ничего не склеивается.
    */
   trySnap(gid) {
     const M = this.s.groups[gid];
@@ -398,11 +399,16 @@ export class Room {
       const a = Math.min((r.x1 - r.x0) * (r.y1 - r.y0), (t.x1 - t.x0) * (t.y1 - t.y0));
       return (w * h) / a > 0.3;
     };
+    // Кучей считается место, где друг на друге лежат хотя бы PILE_MIN кусочков.
+    // Один-два кусочка внахлёст — это не куча, там склеивать можно.
+    const counts = testRects.map(() => 0);
     for (const other of Object.values(this.s.groups)) {
       if (exclude.has(other.id) || other.table !== M.table) continue;
       for (const op of other.pieces) {
         const r = this.coreWorld(other, op);
-        for (const t of testRects) if (covers(r, t)) return null;
+        for (let i = 0; i < testRects.length; i++) {
+          if (covers(r, testRects[i]) && ++counts[i] >= PILE_MIN - 1) return null;
+        }
       }
     }
 

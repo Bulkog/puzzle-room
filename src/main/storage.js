@@ -67,7 +67,7 @@ export class Storage {
       name: String(o.name || 'Пазл').slice(0, 80),
       image: { file: 'image.' + ext, width: o.width | 0, height: o.height | 0, mime: o.mime, back: o.backImage ? 'back.jpg' : undefined },
       cols: o.cols | 0, rows: o.rows | 0,
-      chaos: o.chaos | 0, style: o.style === 'square' ? 'square' : 'classic',
+      chaos: Math.max(0, Math.min(6, Math.round((+o.chaos || 0) * 100) / 100)), style: o.style === 'square' ? 'square' : 'classic',
       seed: crypto.randomBytes(8).toString('hex'),
       options: o.options || {},
       meta: o.meta,
@@ -116,7 +116,7 @@ export class Storage {
     const s = this.loadState(id);
     const fresh = createRoomState({
       id: s.id, name: s.name, image: s.image,
-      cols: s.puzzle.cols, rows: s.puzzle.rows, chaos: s.puzzle.chaos, style: s.puzzle.style,
+      cols: s.puzzle.cols, rows: s.puzzle.rows, chaos: s.puzzle.chaos, style: s.puzzle.style, cutV: s.puzzle.cutV ?? 1,
       seed: s.puzzle.seed + ':' + Date.now(),
       options: s.options,
       meta: s.meta,

@@ -13,7 +13,12 @@ export const CUT_STYLES = [
   { id: 2, name: 'Живая', desc: 'Заметно разные ключи и чуть кривая сетка' },
   { id: 3, name: 'Хаотичная', desc: 'Ключи разных размеров и форм, кусочки разного размера' },
   { id: 4, name: 'Безумная', desc: 'Максимальный разброс: почти нет похожих кусочков' },
+  { id: 5, name: 'Дикая', desc: 'Огромные и крошечные ключи, сильно кривая сетка' },
+  { id: 6, name: 'Абсурд', desc: 'Предел: каждый кусочек — отдельный зверь' },
 ];
+export const MAX_CHAOS = CUT_STYLES.length - 1;
+// название ближайшего уровня (уровень хаоса может быть дробным: ползунок)
+export const cutStyleName = (chaos) => CUT_STYLES[Math.max(0, Math.min(MAX_CHAOS, Math.round(+chaos || 0)))].name;
 
 const CHAOS = [
   //  j: волнистость края, tVar: разброс размера ключа, b: смещение ключа вдоль края,
@@ -23,7 +28,96 @@ const CHAOS = [
   { j: 0.035, tVar: 0.015, b: 0.07, d: 0.035, head: 0.14, height: 0.13, vj: 0.06 },
   { j: 0.055, tVar: 0.022, b: 0.11, d: 0.055, head: 0.24, height: 0.2, vj: 0.1 },
   { j: 0.075, tVar: 0.028, b: 0.14, d: 0.075, head: 0.32, height: 0.28, vj: 0.15 },
+  { j: 0.09, tVar: 0.034, b: 0.17, d: 0.09, head: 0.42, height: 0.38, vj: 0.19 },
+  { j: 0.1, tVar: 0.04, b: 0.2, d: 0.1, head: 0.52, height: 0.48, vj: 0.22 },
 ];
+
+// параметры для дробного уровня — плавно между соседними
+function chaosParams(level) {
+  const i = Math.floor(level), f = level - i;
+  if (f < 1e-9) return CHAOS[i];
+  const A = CHAOS[i], B = CHAOS[Math.min(CHAOS.length - 1, i + 1)], out = {};
+  for (const k of Object.keys(A)) out[k] = A[k] + (B[k] - A[k]) * f;
+  return out;
+}
+
+// ---- чтобы ключи не налезали друг на друга ----
+// размах ключа вдоль края (доли длины) и глубина поперёк (доли длины)
+function knobExt(p) {
+  const half = 2 * p.t * p.hw + Math.abs(p.d) + 0.012;
+  return { s0: 0.5 + p.b - half, s1: 0.5 + p.b + half, depth: 3 * p.t * p.hh + Math.abs(p.c) + Math.max(Math.abs(p.a), Math.abs(p.e)) * 0.5 + 0.015 };
+}
+function shrinkKnob(p) {
+  p.b *= 0.6; p.d *= 0.6; p.c *= 0.6;
+  if (p.hh > 0.8) p.hh *= 0.9; else p.t = Math.max(0.07, p.t * 0.93);
+  if (p.hw > 0.85) p.hw *= 0.94;
+}
+
+// Проход по всем узлам и кусочкам: где ключи двух краёв залезают в одну и ту же область
+// (у общего угла или навстречу друг другу внутри кусочка) — уменьшаем и сдвигаем к центру края.
+function untangle(V, Hp, Wp, rows, cols, margin) {
+  const len = (A, B) => Math.hypot(B[0] - A[0], B[1] - A[1]);
+  // расстояние между точками двух противоположных краёв на одной и той же доле длины
+  const gapAt = (A1, B1, A2, B2, l) => {
+    l = Math.max(0, Math.min(1, l));
+    return Math.hypot(A2[0] + (B2[0] - A2[0]) * l - (A1[0] + (B1[0] - A1[0]) * l), A2[1] + (B2[1] - A2[1]) * l - (A1[1] + (B1[1] - A1[1]) * l));
+  };
+  const hLen = (r, c) => len(V[r][c], V[r][c + 1]);
+  const wLen = (r, c) => len(V[r][c], V[r + 1][c]);
+  // ключ не должен подходить вплотную к углу — иначе он упирается в соседний (волнистый) край
+  for (const row of [...Hp, ...Wp]) for (const p of row) {
+    if (!p) continue;
+    for (let k = 0; k < 8; k++) { const e = knobExt(p); if (e.s0 >= 0.17 && e.s1 <= 0.83) break; p.b *= 0.7; if (k > 3) p.hw *= 0.94; }
+  }
+  for (let iter = 0; iter < 40; iter++) {
+    let changed = false;
+    // 1) у каждого узла: горизонтальный и вертикальный ключ в одной четверти вокруг узла
+    for (let r = 1; r < rows; r++) {
+      for (let c = 1; c < cols; c++) {
+        const hs = [];
+        for (const [cc, atStart] of [[c, true], [c - 1, false]]) {
+          const p = Hp[r][cc]; if (!p) continue;
+          const L = hLen(r, cc), e = knobExt(p);
+          hs.push({ p, qx: atStart ? 1 : -1, qy: p.sign > 0 ? 1 : -1, lat: (atStart ? e.s0 : 1 - e.s1) * L, dep: e.depth * L });
+        }
+        const vs = [];
+        for (const [rr, atStart] of [[r, true], [r - 1, false]]) {
+          const p = Wp[rr][c]; if (!p) continue;
+          const L = wLen(rr, c), e = knobExt(p);
+          vs.push({ p, qy: atStart ? 1 : -1, qx: p.sign > 0 ? -1 : 1, lat: (atStart ? e.s0 : 1 - e.s1) * L, dep: e.depth * L });
+        }
+        for (const h of hs) for (const v of vs) {
+          if (h.qx !== v.qx || h.qy !== v.qy) continue;
+          if (h.lat < v.dep + margin && v.lat < h.dep + margin) {
+            shrinkKnob(h.dep >= v.dep ? h.p : v.p);
+            changed = true;
+          }
+        }
+      }
+    }
+    // 2) внутри кусочка: верхний и нижний (левый и правый) ключи смотрят друг на друга
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const top = Hp[r][c], bot = Hp[r + 1][c];
+        if (top && bot && top.sign > 0 && bot.sign < 0) {
+          const et = knobExt(top), eb = knobExt(bot);
+          const lo = Math.max(et.s0, eb.s0), hi = Math.min(et.s1, eb.s1), overlap = hi > lo;
+          // настоящее расстояние между верхним и нижним краем там, где стоят ключи
+          const hgt = Math.min(gapAt(V[r][c], V[r][c + 1], V[r + 1][c], V[r + 1][c + 1], lo), gapAt(V[r][c], V[r][c + 1], V[r + 1][c], V[r + 1][c + 1], hi));
+          if (overlap && et.depth * hLen(r, c) + eb.depth * hLen(r + 1, c) > hgt - margin) { shrinkKnob(et.depth >= eb.depth ? top : bot); changed = true; }
+        }
+        const lf = Wp[r][c], rt = Wp[r][c + 1];
+        if (lf && rt && lf.sign < 0 && rt.sign > 0) {
+          const el = knobExt(lf), er = knobExt(rt);
+          const lo = Math.max(el.s0, er.s0), hi = Math.min(el.s1, er.s1), overlap = hi > lo;
+          const wid = Math.min(gapAt(V[r][c], V[r + 1][c], V[r][c + 1], V[r + 1][c + 1], lo), gapAt(V[r][c], V[r + 1][c], V[r][c + 1], V[r + 1][c + 1], hi));
+          if (overlap && el.depth * wLen(r, c) + er.depth * wLen(r, c + 1) > wid - margin) { shrinkKnob(el.depth >= er.depth ? lf : rt); changed = true; }
+        }
+      }
+    }
+    if (!changed) break;
+  }
+}
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
@@ -139,8 +233,10 @@ function reverseEdge(e) {
  */
 export function generatePuzzle(o) {
   const { cols, rows, width, height } = o;
-  const chaos = clamp(o.chaos | 0, 0, 4);
-  const ch = CHAOS[chaos];
+  // уровень хаоса — дробный (ползунок); старые комнаты хранят целое число и режутся как раньше
+  const chaos = clamp(+o.chaos || 0, 0, MAX_CHAOS);
+  const ch = chaosParams(chaos);
+  const safe = (o.cutV | 0) >= 2; // новые комнаты: ключи не налезают друг на друга
   const square = o.style === 'square';
   const rng = makeRng('cut:' + o.seed);
   const pw = width / cols, ph = height / rows;
@@ -152,7 +248,9 @@ export function generatePuzzle(o) {
     const row = [];
     for (let c = 0; c <= cols; c++) {
       let x = c * pw, y = r * ph;
-      const jx = rng.sym(ch.vj) * ms, jy = rng.sym(ch.vj) * ms;
+      // в новых комнатах сдвиг узлов ограничен: при очень кривой сетке углы кусочков становятся острыми, и ключи упираются в соседей
+      const vj = safe ? Math.min(ch.vj, 0.17) : ch.vj;
+      const jx = rng.sym(vj) * ms, jy = rng.sym(vj) * ms;
       if (c > 0 && c < cols) x += jx;
       if (r > 0 && r < rows) y += jy;
       row.push([x, y]);
@@ -160,19 +258,34 @@ export function generatePuzzle(o) {
     V.push(row);
   }
 
+  // Сначала параметры всех ключей (в том же порядке, что и раньше — нарезка старых комнат не меняется)
+  const Hp = [], Wp = [];
+  for (let r = 0; r <= rows; r++) {
+    Hp.push([]);
+    for (let c = 0; c < cols; c++) {
+      if (r === 0 || r === rows || square) { Hp[r].push(null); continue; }
+      const sign = rng.chance(0.5) ? 1 : -1;
+      Hp[r].push(makeKnobParams(rng, ch, sign));
+    }
+  }
+  for (let r = 0; r < rows; r++) {
+    Wp.push([]);
+    for (let c = 0; c <= cols; c++) {
+      if (c === 0 || c === cols || square) { Wp[r].push(null); continue; }
+      const sign = rng.chance(0.5) ? 1 : -1;
+      Wp[r].push(makeKnobParams(rng, ch, sign));
+    }
+  }
+  if (safe && !square) untangle(V, Hp, Wp, rows, cols, ms * 0.06);
+
   // Горизонтальные края: H[r][c] — от V[r][c] к V[r][c+1]; знак>0 — ключ вниз
   const H = [], Hs = [];
   for (let r = 0; r <= rows; r++) {
     H.push([]); Hs.push([]);
     for (let c = 0; c < cols; c++) {
-      const A = V[r][c], B = V[r][c + 1];
-      if (r === 0 || r === rows || square) {
-        H[r].push(straightEdge(A, B)); Hs[r].push(0);
-      } else {
-        const sign = rng.chance(0.5) ? 1 : -1;
-        const p = makeKnobParams(rng, ch, sign);
-        H[r].push(mapEdge(A, B, knobPoints(p), sign)); Hs[r].push(sign);
-      }
+      const A = V[r][c], B = V[r][c + 1], p = Hp[r][c];
+      if (!p) { H[r].push(straightEdge(A, B)); Hs[r].push(0); }
+      else { H[r].push(mapEdge(A, B, knobPoints(p), p.sign)); Hs[r].push(p.sign); }
     }
   }
   // Вертикальные края: W[r][c] — от V[r][c] к V[r+1][c]; знак>0 — ключ влево
@@ -180,14 +293,9 @@ export function generatePuzzle(o) {
   for (let r = 0; r < rows; r++) {
     W.push([]); Ws.push([]);
     for (let c = 0; c <= cols; c++) {
-      const A = V[r][c], B = V[r + 1][c];
-      if (c === 0 || c === cols || square) {
-        W[r].push(straightEdge(A, B)); Ws[r].push(0);
-      } else {
-        const sign = rng.chance(0.5) ? 1 : -1;
-        const p = makeKnobParams(rng, ch, sign);
-        W[r].push(mapEdge(A, B, knobPoints(p), sign)); Ws[r].push(sign);
-      }
+      const A = V[r][c], B = V[r + 1][c], p = Wp[r][c];
+      if (!p) { W[r].push(straightEdge(A, B)); Ws[r].push(0); }
+      else { W[r].push(mapEdge(A, B, knobPoints(p), p.sign)); Ws[r].push(p.sign); }
     }
   }
 

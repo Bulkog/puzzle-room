@@ -40,6 +40,7 @@ export class Game {
     this.hover = null;
     this.drag = null;
     this.pan = null;
+    this.flipAnims = new Map();
     this.rectView = null;
     this.anims = new Map();
     this.ghost = false;
@@ -268,7 +269,10 @@ export class Game {
       this.groupsChanged();
       this.pocket?.update();
       for (const id of m.del || []) this.selection.delete(id);
-      if (m.flip && m.by !== C.you && getSettings().remoteSounds) sfx.flip();
+      if (m.flip && m.by !== C.you) {
+        for (const g of m.upd || []) this.startFlipAnim(g.id, !g.flipped); // у других тоже плавно
+        if (getSettings().remoteSounds) sfx.flip();
+      }
       this.updateBox();
       this.updateTopbar();
     });
@@ -447,7 +451,9 @@ export class Game {
     if (S.fpsCap > 0 && now - (this.lastFrame || 0) < 1000 / S.fpsCap - 1) return;
     this.lastFrame = now;
     const spreading = this.spreadStep(now);
-    const animating = spreading || this.floats.length > 0 || this.anims.size > 0 || this.client.remoteDrags.size > 0 || (S.selectPulse && this.selection.size > 0) || this.flashes.length > 0 || !!this.celebrate;
+    const heldAnim = this.stepHeldLayout(now);
+    for (const [id, f] of this.flipAnims) if (now - f.t0 > f.dur) { this.flipAnims.delete(id); this.sceneChanged(); }
+    const animating = spreading || heldAnim || this.flipAnims.size > 0 || this.floats.length > 0 || this.anims.size > 0 || this.client.remoteDrags.size > 0 || (S.selectPulse && this.selection.size > 0) || this.flashes.length > 0 || !!this.celebrate;
     if (!this.isDirty && !animating) return;
     this.isDirty = false;
     for (const [gid, a] of this.anims) if (now > a.t0 + a.dur) { this.anims.delete(gid); this.sceneVersion++; }
@@ -459,14 +465,35 @@ export class Game {
 
   poseOf(g, now = performance.now()) {
     const a = this.anims.get(g.id);
+    let pose = g;
     if (a) {
       let t = (now - a.t0) / a.dur;
-      if (t < 0) return { x: a.fx, y: a.fy, rot: g.rot, table: g.table };
-      t = Math.min(1, t);
-      const e = 1 - Math.pow(1 - t, 3);
-      return { x: a.fx + (g.x - a.fx) * e, y: a.fy + (g.y - a.fy) * e, rot: g.rot, table: g.table };
+      if (a.spin) {
+        // поворот вокруг центра группы: угол и положение меняются вместе
+        t = Math.max(0, Math.min(1, t));
+        const e = 1 - Math.pow(1 - t, 3), th = a.spin.dir * e * Math.PI / 2;
+        const cs = Math.cos(th), sn = Math.sin(th), dx = a.fx - a.spin.cx, dy = a.fy - a.spin.cy;
+        pose = { x: a.spin.cx + cs * dx - sn * dy, y: a.spin.cy + sn * dx + cs * dy, rot: t >= 1 ? g.rot : a.spin.from, ang: t >= 1 ? undefined : a.spin.from * Math.PI / 2 + th, table: g.table };
+      } else if (t < 0) pose = { x: a.fx, y: a.fy, rot: g.rot, table: g.table };
+      else {
+        t = Math.min(1, t);
+        const e = 1 - Math.pow(1 - t, 3);
+        pose = { x: a.fx + (g.x - a.fx) * e, y: a.fy + (g.y - a.fy) * e, rot: g.rot, table: g.table };
+      }
     }
-    return g;
+    const f = this.flipAnims.get(g.id);
+    if (f) {
+      const t = Math.max(0, Math.min(1, (now - f.t0) / f.dur));
+      // кусочек «переворачивается»: сплющивается до ребра и раскрывается другой стороной
+      const c = this.client.groupCenter(g, pose);
+      pose = { ...pose, flipS: Math.max(0.02, Math.abs(Math.cos(Math.PI * t))), face: t < 0.5 ? f.from : !f.from, fcx: c.x, lift: 1 + Math.sin(Math.PI * t) * 0.08 };
+    }
+    return pose;
+  }
+
+  startFlipAnim(gid, from) {
+    this.flipAnims.set(gid, { t0: performance.now(), dur: 320, from });
+    this.sceneChanged();
   }
 
   isDraggingLocal(gid) { return !!this.drag && this.drag.ids.has(gid); }
@@ -611,6 +638,71 @@ export class Game {
     }
   }
 
+  // Кусочки в руке: Пробел — плавно расползаются в ровную сетку вокруг курсора,
+  // Shift+Пробел — плавно съёживаются обратно, как были.
+  heldLayout(mode) {
+    const D = this.drag, C = this.client;
+    if (!D || D.items.length < 2) return;
+    const now = performance.now();
+    const cur = new Map(D.items.map((it) => [it.gid, [it.offX, it.offY]]));
+    let to;
+    if (mode === 'back') {
+      if (!D.layoutHome) return;
+      to = D.layoutHome;
+    } else {
+      if (!D.layoutHome) D.layoutHome = cur;
+      // по строкам, в том порядке, как кусочки лежали в руке
+      const info = D.items.map((it) => {
+        const g = C.group(it.gid), b = C.groupImageBox(g);
+        const lx = (b.x0 + b.x1) / 2, ly = (b.y0 + b.y1) / 2, [cx, cy] = rotPoint(it.rot, lx, ly);
+        const wb = it.rot % 2 ? b.y1 - b.y0 : b.x1 - b.x0, hb = it.rot % 2 ? b.x1 - b.x0 : b.y1 - b.y0;
+        return { it, cx, cy, w: wb, h: hb, px: it.offX + cx, py: it.offY + cy };
+      }).sort((a, b) => (a.py - b.py) || (a.px - b.px));
+      const gap = Math.min(C.geo.pw, C.geo.ph) * 0.25;
+      const cols = Math.max(1, Math.round(Math.sqrt(info.length * 1.4)));
+      const rows = [];
+      for (let i = 0; i < info.length; i += cols) rows.push(info.slice(i, i + cols));
+      const rowH = rows.map((r) => Math.max(...r.map((x) => x.h)));
+      const rowW = rows.map((r) => r.reduce((a, x) => a + x.w, 0) + gap * (r.length - 1));
+      const totalH = rowH.reduce((a, b) => a + b, 0) + gap * (rows.length - 1);
+      to = new Map();
+      let y = -totalH / 2;
+      rows.forEach((r, ri) => {
+        let x = -rowW[ri] / 2;
+        for (const q of r) {
+          const ccx = x + q.w / 2, ccy = y + rowH[ri] / 2; // центр ячейки относительно курсора
+          to.set(q.it.gid, [ccx - q.cx, ccy - q.cy]);
+          x += q.w + gap;
+        }
+        y += rowH[ri] + gap;
+      });
+    }
+    // каждый кусочек ползёт на своё место со своей небольшой задержкой
+    const order = D.items.map((it) => it.gid);
+    D.layoutAnim = { t0: now, dur: 620, from: cur, to, delay: new Map(order.map((id, i) => [id, (i / Math.max(1, order.length - 1)) * 260])) };
+    if (mode === 'back') D.layoutAnim.done = () => { D.layoutHome = null; };
+    sfx.pour(Math.min(20, D.items.length));
+    this.dirty();
+  }
+
+  stepHeldLayout(now) {
+    const D = this.drag, A = D?.layoutAnim;
+    if (!A) return false;
+    let running = false;
+    for (const it of D.items) {
+      const f = A.from.get(it.gid), t2 = A.to.get(it.gid);
+      if (!f || !t2) continue;
+      let t = (now - A.t0 - (A.delay.get(it.gid) || 0)) / A.dur;
+      if (t < 1) running = true;
+      t = Math.max(0, Math.min(1, t));
+      const e = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+      it.offX = f[0] + (t2[0] - f[0]) * e; it.offY = f[1] + (t2[1] - f[1]) * e;
+    }
+    if (!running) { D.layoutAnim = null; A.done?.(); }
+    this.sendDrag();
+    return true;
+  }
+
   // Вторая кнопка мыши, пока кусочек в руке. Браузер не присылает pointerdown/pointerup для кнопки,
   // нажатой поверх уже зажатой, поэтому слушаем ещё и mousedown/mouseup.
   chordDown(e) {
@@ -626,15 +718,17 @@ export class Game {
     if (!r || e.button !== r.button) return;
     D.rpan = null;
     r.view.canvas.style.cursor = 'grabbing';
-    if (!r.moved) {
-      if (r.button === 2 && this.opt.rotation && getSettings().rotateWithClicks) this.rotateDrag(r.shift ? -1 : 1);
-      return;
-    }
-    // кусочек остался там, где был на экране; дальше он идёт за мышью без рывка
-    const w0 = r.view.toWorld(r.fx, r.fy), w1 = r.view.toWorld(e.clientX, e.clientY);
-    for (const it of D.items) { it.offX += w0.x - w1.x; it.offY += w0.y - w1.y; }
-    D.cx = e.clientX; D.cy = e.clientY;
+    if (r.moved) { D.cx = e.clientX; D.cy = e.clientY; this.dirty(); return; }
+    if (r.button !== 2) return;
+    // клик ПКМ, пока держишь кусочки, — кладём их на место и показываем меню для них
+    const ids = D.items.map((it) => it.gid);
+    D.overView = this.viewAt(e.clientX, e.clientY) || D.overView;
+    this.finishDrag(D);
+    const v = D.overView || r.view;
+    this.selection.clear();
+    for (const id of ids) if (this.client.group(id)) this.selection.add(id);
     this.dirty();
+    setTimeout(() => this.openContextMenu(v, e, { forSelection: true }), 30);
   }
 
   startPan(v, e) {
@@ -685,7 +779,7 @@ export class Game {
     const D = this.drag;
     if (!D) return;
     if (D.rpan) {
-      // кусочек замирает на экране, а стол едет за мышью — так кусочек переносится в любую часть стола
+      // стол едет за мышью, а кусочек остаётся под курсором
       const r = D.rpan, dx = e.clientX - r.sx, dy = e.clientY - r.sy;
       if (!r.moved && Math.abs(dx) + Math.abs(dy) > 4) { r.moved = true; r.view.canvas.style.cursor = 'move'; }
       if (r.moved) {
@@ -693,6 +787,7 @@ export class Game {
         r.view.cam.y = r.cam.y - dy / r.view.cam.zoom;
         r.view.clampCam();
         D.moved = true;
+        D.cx = e.clientX; D.cy = e.clientY; // кусочек летит вместе с курсором
         this.dirty();
         this.sendDrag();
       }
@@ -728,7 +823,12 @@ export class Game {
       const p = this.pan;
       this.pan = null;
       p.view.canvas.style.cursor = 'default';
-      if (p.right && !p.moved) this.openContextMenu(p.view, e);
+      if (p.right && !p.moved) {
+        const w = p.view.toWorld(e.clientX, e.clientY), hit = p.view.hitTest(w.x, w.y);
+        if (hit && this.opt.rotation && !hit.g.locked && !hit.g.flipped && getSettings().clickRotate !== false) {
+          this.rotate(this.selection.has(hit.g.id) ? [...this.selection] : [hit.g.id], 1);
+        } else this.openContextMenu(p.view, e);
+      }
       return;
     }
     if (this.rectView) {
@@ -752,11 +852,15 @@ export class Game {
       }
       if (S.pickMode === 'click') {
         D.clickMode = true;
-        this.showHint('Кусочек в руке: клик — положить, ПКМ или ← → — повернуть, Esc — вернуть на место');
+        this.showHint('Кусочек в руке: клик — положить, ← → — повернуть, ПКМ — меню, Esc — вернуть на место');
         return;
       }
       const rotated = D.items.some((it) => this.client.group(it.gid)?.rot !== it.rot);
-      if (rotated) this.finishDrag(D); else this.endDrag(true);
+      if (rotated) { this.finishDrag(D); return; }
+      const ids = D.items.map((it) => it.gid);
+      this.endDrag(true);
+      // клик ЛКМ по кусочку — поворот влево (ПКМ — вправо)
+      if (this.opt.rotation && S.clickRotate !== false) this.rotate(ids, -1);
       return;
     }
     this.finishDrag(D);
@@ -824,9 +928,15 @@ export class Game {
   rotateDrag(dir) {
     const D = this.drag;
     if (!D) return;
+    const C = this.client;
     for (const it of D.items) {
-      [it.offX, it.offY] = rotPoint(dir, it.offX, it.offY);
-      it.rot = (((it.rot + dir) % 4) + 4) % 4;
+      const g = C.group(it.gid);
+      const b = g ? C.groupImageBox(g) : null;
+      const lx = b ? (b.x0 + b.x1) / 2 : 0, ly = b ? (b.y0 + b.y1) / 2 : 0; // центр группы в координатах картинки
+      const nr = (((it.rot + dir) % 4) + 4) % 4;
+      const [ax, ay] = rotPoint(it.rot, lx, ly), [bx, by] = rotPoint(nr, lx, ly);
+      it.offX += ax - bx; it.offY += ay - by; // центр остаётся на месте
+      it.rot = nr;
     }
     sfx.rotate();
     this.dirty();
@@ -905,6 +1015,8 @@ export class Game {
       const c = C.groupCenter(g);
       const [vx, vy] = rotPoint(dir, g.x - c.x, g.y - c.y);
       items.push({ gid: id, x: c.x + vx, y: c.y + vy, rot: (((g.rot + dir) % 4) + 4) % 4 });
+      // плавно: группа поворачивается вокруг своего центра
+      this.anims.set(id, { fx: g.x, fy: g.y, t0: performance.now(), dur: 200, spin: { from: g.rot, dir, cx: c.x, cy: c.y } });
     }
     this.applyPlace(items, { snap: true });
     if (items.length) sfx.rotate();
@@ -920,7 +1032,7 @@ export class Game {
       if (ids.length && !this.opt.flip) toast('Переворот выключен в правилах комнаты', 'info', 1500);
       return;
     }
-    for (const id of singles) { const g = C.group(id); g.flipped = !g.flipped; }
+    for (const id of singles) { const g = C.group(id); this.startFlipAnim(id, g.flipped); g.flipped = !g.flipped; }
     this.pushUndo({ kind: 'flip', gids: singles });
     C.send({ t: 'flip', gids: singles });
     sfx.flip();
@@ -1241,10 +1353,15 @@ export class Game {
     ];
   }
 
-  openContextMenu(v, e) {
+  openContextMenu(v, e, opts = {}) {
     const C = this.client;
     const w = v.toWorld(e.clientX, e.clientY);
-    const hit = v.hitTest(w.x, w.y);
+    let hit = v.hitTest(w.x, w.y);
+    // меню для только что положенных кусочков (клик ПКМ, пока они были в руке)
+    if (opts.forSelection && this.selection.size && !(hit && this.selection.has(hit.g.id))) {
+      const g = C.group([...this.selection][0]);
+      if (g) hit = { g, pid: g.pieces[0] };
+    }
     const tablesSub = C.tableOrder().filter(({ t }) => t.id !== v.table).map(({ t, depth }) => ({
       label: '\u00a0\u00a0'.repeat(depth) + t.name, action: () => this.sendToTable(this.targets(), t.id),
     }));
@@ -1306,8 +1423,8 @@ export class Game {
       undo: () => this.undo(),
       selectAll: () => this.selectAll(v),
       deselect: () => { if (this.drag?.clickMode) this.endDrag(true); this.selection.clear(); closeMenu(); this.dirty(); },
-      align: () => !e.repeat && this.spread(this.targets(), v),
-      gather: () => !e.repeat && this.gather(this.targets()),
+      align: () => !e.repeat && (this.drag ? this.heldLayout('grid') : this.spread(this.targets(), v)),
+      gather: () => !e.repeat && (this.drag ? this.heldLayout('back') : this.gather(this.targets())),
       spreadApart: () => !e.repeat && this.spreadApart(this.targets()),
       rotL: () => this.rotate(t(), -1),
       rotR: () => this.rotate(t(), 1),

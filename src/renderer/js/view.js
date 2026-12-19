@@ -202,6 +202,7 @@ export class View {
     const live = new Set();
     if (G.drag) for (const id of G.drag.ids) live.add(id);
     for (const id of G.anims.keys()) live.add(id);
+    for (const id of G.flipAnims.keys()) live.add(id);
     if (G.spreadSim) for (const a of G.spreadSim.items) live.add(a.g.id);
     for (const id of remotePose.keys()) live.add(id);
     const sig = live.size > 300 ? 'n' + live.size + ':' + now : [...live].join(',');
@@ -391,20 +392,36 @@ export class View {
     const S = getSettings();
     const b = C.groupWorldBox(g, pose);
     if (lift === 1 && (b.x1 < vis.x0 || b.x0 > vis.x1 || b.y1 < vis.y0 || b.y0 > vis.y1)) return false;
-    const m = ROT[pose.rot], dpr = this.dpr, z = this.cam.zoom;
-    ctx.setTransform(k * m[0], k * m[1], k * m[2], k * m[3], dpr * (z * pose.x + offx), dpr * (z * pose.y + offy));
-    const useBack = g.flipped && art.backLevels;
+    let m = ROT[pose.rot];
+    const dpr = this.dpr, z = this.cam.zoom;
+    if (pose.ang !== undefined) { const c = Math.cos(pose.ang), s = Math.sin(pose.ang); m = [c, s, -s, c]; } // плавный поворот
+    const kk = k * (pose.lift || 1);
+    let a = kk * m[0], b2 = kk * m[1], c2 = kk * m[2], d = kk * m[3];
+    let e = dpr * (z * pose.x + offx), f = dpr * (z * pose.y + offy);
+    if (pose.lift && pose.lift !== 1) {
+      // приподнять при перевороте — масштаб вокруг центра группы
+      const cc = C.groupCenter(g, pose), cx = dpr * (z * cc.x + offx), cy = dpr * (z * cc.y + offy);
+      e = cx + (e - cx) * pose.lift; f = cy + (f - cy) * pose.lift;
+    }
+    if (pose.flipS !== undefined) {
+      // переворот: сжимаем по горизонтали экрана вокруг центра кусочка
+      const sx = dpr * (z * pose.fcx + offx);
+      a *= pose.flipS; c2 *= pose.flipS; e = sx + (e - sx) * pose.flipS;
+    }
+    ctx.setTransform(a, b2, c2, d, e, f);
+    const flipped = pose.face !== undefined ? pose.face : g.flipped;
+    const useBack = flipped && art.backLevels;
     const levels = useBack ? art.backLevels : art.levels;
     const L = this.mipLevel(levels);
     const atl = levels[L], ls = 1 / (1 << L);
     const pcs = sortedPieces(g);
-    if (g.flipped && !art.backLevels) {
+    if (flipped && !art.backLevels) {
       // запасной вариант (рубашки ещё не готовы)
       ctx.fillStyle = '#cdb48c';
       for (const pid of pcs) ctx.fill(art.paths[pid]);
       return true;
     }
-    const dim = G.edgesOnly && g.pieces.length === 1 && !g.flipped;
+    const dim = G.edgesOnly && g.pieces.length === 1 && !flipped;
     const lockA = g.locked && S.lockedDim > 0 ? 1 - S.lockedDim : 1;
     ctx.globalAlpha = lockA;
     for (const pid of pcs) {

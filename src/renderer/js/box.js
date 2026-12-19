@@ -2,7 +2,7 @@
 
 import { el, contextMenu } from './ui.js';
 import { getSettings } from './settings.js';
-import { CUT_STYLES } from '../../shared/geometry.js';
+import { CUT_STYLES, cutStyleName } from '../../shared/geometry.js';
 import { sfx } from './sound.js';
 import { MAIN_TABLE } from './client.js';
 import { backFill } from './sprites.js';
@@ -44,7 +44,7 @@ export class BoxOverlay {
       el('div', { class: 'lid-band' },
         el('div', { class: 'lid-name' }, C.state.name),
         el('div', { class: 'lid-meta' },
-          `${C.geo.cols} × ${C.geo.rows}`, ' · ', CUT_STYLES[C.state.puzzle.chaos]?.name || '',
+          `${C.geo.cols} × ${C.geo.rows}`, ' · ', cutStyleName(C.state.puzzle.chaos),
           C.state.options.rotation ? ' · с поворотом' : '', C.state.options.flip ? ' · с переворотом' : '')));
     this.bag = el('canvas', { class: 'bag', 'data-tip': 'Клик — высыпать весь пакет · ПКМ — горсть и другие варианты' });
     const tray = el('div', { class: 'box-tray' }, el('div', { class: 'tray-inner' }, this.bag));

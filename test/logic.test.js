@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRoomState, Room, parseJoinUrl } from '../src/shared/room-logic.js';
+const OLD_CUT_SUM = 124300.56177488825; // контрольная сумма нарезки версии 0.8 (хаос 4)
 import { generatePuzzle, rotPoint, rotateGroupAround, chooseGrid } from '../src/shared/geometry.js';
 import { tunnelAsset, extractTunnelUrl } from '../src/main/tunnel.js';
 import {
@@ -97,19 +98,29 @@ test('кусочек, поставленный в «похожее» место 
   const res = R.place('c', 'A', [putPiece(R, 1, 400, 300)], { snap: true });
   assert.equal(res.snaps, 0);
 });
-test('куча: если на соседе лежит другой кусочек — не прилипает', () => {
+test('один-два кусочка внахлёст — ещё не куча: прилипает', () => {
   const R = mkRoom();
   R.place('c', 'A', [putPiece(R, 0, 0, 0)]);
-  R.place('c', 'A', [putPiece(R, 40, 10, 5)]); // чужой кусочек поверх кусочка 0
+  R.place('c', 'A', [putPiece(R, 40, 10, 5)]); // один чужой кусочек поверх кусочка 0
+  const res = R.place('c', 'A', [putPiece(R, 1, 100, 0)], { snap: true });
+  assert.equal(res.snaps, 1, 'один кусочек сверху склейке не мешает');
+});
+test('куча из 5 кусочков на соседе — не прилипает', () => {
+  const R = mkRoom();
+  R.place('c', 'A', [putPiece(R, 0, 0, 0)]);
+  for (const [pid, dx] of [[40, 8], [41, 14], [42, 4], [43, 12]]) R.place('c', 'A', [putPiece(R, pid, dx, 6)]); // 4 сверху + сам = 5
   const res = R.place('c', 'A', [putPiece(R, 1, 100, 0)], { snap: true });
   assert.equal(res.snaps, 0, 'в куче прилипать нельзя');
 });
-test('куча: если ставим кусочек поверх лежащих — не прилипает', () => {
+test('ставим кусочек на кучу из 5 — не прилипает, на 1 лежащий — прилипает', () => {
   const R = mkRoom();
   R.place('c', 'A', [putPiece(R, 0, 0, 0)]);
-  R.place('c', 'A', [putPiece(R, 40, 105, 0)]); // лежит там, куда хотим положить 1
-  const res = R.place('c', 'A', [putPiece(R, 1, 100, 0)], { snap: true });
-  assert.equal(res.snaps, 0);
+  for (const pid of [40, 41, 42, 43]) R.place('c', 'A', [putPiece(R, pid, 105, 0)]); // там, куда хотим положить 1
+  assert.equal(R.place('c', 'A', [putPiece(R, 1, 100, 0)], { snap: true }).snaps, 0);
+  const R2 = mkRoom();
+  R2.place('c', 'A', [putPiece(R2, 0, 0, 0)]);
+  R2.place('c', 'A', [putPiece(R2, 40, 105, 0)]);
+  assert.equal(R2.place('c', 'A', [putPiece(R2, 1, 100, 0)], { snap: true }).snaps, 1);
 });
 test('кусочек, слегка задевающий краем соседа, не мешает прилипанию', () => {
   const R = mkRoom();
@@ -878,6 +889,38 @@ test('словарь i18n: все записи [ru, en, uk], все ачивки
   for (const s of mustHave) {
     assert.ok(seen.has(s), `нет перевода в DICT: "${s}"`);
   }
+});
+
+// ---------- нарезка: на любом уровне хаоса ключи соседей не налезают друг на друга ----------
+function rasterOverlap(g, W, H) {
+  const cnt = new Uint8Array(W * H);
+  for (const pc of g.pieces) {
+    const o = pc.outline, P = [[o[0], o[1]]];
+    for (let i = 2; i + 5 < o.length + 0; i += 6) {
+      const p0 = P[P.length - 1];
+      for (let k = 1; k <= 12; k++) { const t = k / 12, u = 1 - t;
+        P.push([u*u*u*p0[0] + 3*u*u*t*o[i] + 3*u*t*t*o[i+2] + t*t*t*o[i+4], u*u*u*p0[1] + 3*u*u*t*o[i+1] + 3*u*t*t*o[i+3] + t*t*t*o[i+5]]); }
+    }
+    for (let y = Math.max(0, Math.floor(pc.bbox.y0)); y <= Math.min(H - 1, Math.ceil(pc.bbox.y1)); y++) {
+      const yy = y + 0.5, xs = [];
+      for (let i = 0; i < P.length; i++) { const a = P[i], b = P[(i + 1) % P.length]; if ((a[1] <= yy) !== (b[1] <= yy)) xs.push(a[0] + (yy - a[1]) / (b[1] - a[1]) * (b[0] - a[0])); }
+      xs.sort((a, b) => a - b);
+      for (let k = 0; k + 1 < xs.length; k += 2) for (let x = Math.max(0, Math.ceil(xs[k] - 0.5)); x <= Math.min(W - 1, Math.floor(xs[k + 1] - 0.5)); x++) cnt[y * W + x]++;
+    }
+  }
+  let over = 0; for (const v of cnt) if (v > 1) over++;
+  return over;
+}
+test('нарезка: дробный хаос до 6, ключи не налезают друг на друга', () => {
+  for (const chaos of [0, 2.5, 4, 5.3, 6]) for (const seed of ['a', 'b', 'c']) {
+    const g = generatePuzzle({ cols: 10, rows: 8, width: 600, height: 480, seed, chaos, cutV: 2 });
+    assert.equal(rasterOverlap(g, 600, 480), 0, `хаос ${chaos}, нарезка ${seed}: кусочки налезают`);
+  }
+});
+test('нарезка: старые комнаты (без cutV) режутся как раньше', () => {
+  const g = generatePuzzle({ cols: 4, rows: 3, width: 400, height: 300, seed: 'old', chaos: 4 });
+  const sum = g.pieces.reduce((a, p) => a + p.outline.reduce((x, v) => x + v, 0), 0);
+  assert.ok(Math.abs(sum - OLD_CUT_SUM) < 1e-6, 'нарезка старой комнаты изменилась: ' + sum);
 });
 
 console.log(`\nВсе тесты пройдены: ${passed}`);

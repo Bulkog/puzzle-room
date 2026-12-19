@@ -4,7 +4,7 @@ import { LANGS, t } from './i18n.js';
 import { el, modal, toast, confirmBox, promptBox, contextMenu, fmtTime, fmtDate, PALETTE } from './ui.js';
 import { getSettings, setSettings } from './settings.js';
 import { openSettings } from './settings-ui.js';
-import { CUT_STYLES } from '../../shared/geometry.js';
+import { CUT_STYLES, cutStyleName } from '../../shared/geometry.js';
 import { parseJoinUrl } from '../../shared/room-logic.js';
 import { openCreateDialog } from './create.js';
 import { iconSvg } from './icons.js';
@@ -917,7 +917,7 @@ export class Lobby {
           el('div', { class: 'room-name', 'data-notr': '', title: meta.note || r.name }, r.name),
           folderChip),
         el('div', { class: 'room-meta' },
-          `${r.pieces} шт. · ${CUT_STYLES[r.chaos]?.name || ''}${r.style === 'square' ? ' · квадраты' : ''}${r.rotation ? ' · поворот' : ''}${r.flip ? ' · рубашка' : ''}`),
+          `${r.pieces} шт. · ${cutStyleName(r.chaos)}${r.style === 'square' ? ' · квадраты' : ''}${r.rotation ? ' · поворот' : ''}${r.flip ? ' · рубашка' : ''}`),
         tagRow,
         !compact && meta.note ? el('div', { class: 'room-note', 'data-notr': '' }, meta.note) : null,
         el('div', { class: 'pbar' }, el('div', { class: 'pbar-fill', style: { width: (r.progress * 100).toFixed(1) + '%' } })),
@@ -989,7 +989,7 @@ export class Lobby {
               }, el('span', { html: iconSvg(folder.icon || 'folder', 12) }), el('span', { 'data-notr': '' }, folder.name))
             : null),
         el('div', { class: 'row-sub' },
-          el('span', { class: 'room-meta' }, `${r.pieces} шт. · ${CUT_STYLES[r.chaos]?.name || ''}${r.rotation ? ' · поворот' : ''}${r.flip ? ' · рубашка' : ''}`),
+          el('span', { class: 'room-meta' }, `${r.pieces} шт. · ${cutStyleName(r.chaos)}${r.rotation ? ' · поворот' : ''}${r.flip ? ' · рубашка' : ''}`),
           meta.note ? el('span', { class: 'row-note', 'data-notr': '' }, `· ${meta.note}`) : null),
         tags.length ? el('div', { class: 'room-tags' }, ...tags) : null),
       el('div', { class: 'row-status', style: { '--sc': stInfo?.color || 'var(--muted)' } },
