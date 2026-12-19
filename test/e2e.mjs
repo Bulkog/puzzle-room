@@ -54,6 +54,15 @@ win.setSize(1600, 1000);
 win.webContents.on('console-message', (_e, level, msg) => { if (level >= 2) log('console:', msg); });
 await waitFor(win, `!!document.querySelector('.room-grid')`);
 await sleep(300);
+check(await js(win, `__pr.getSettings().language === 'en' && document.body.textContent.includes('New room') && !document.body.textContent.includes('Новая комната')`), 'по умолчанию интерфейс на английском');
+await shot(win, '00-lobby-en');
+await js(win, `__pr.setSettings({ language: 'uk' })`);
+await sleep(200);
+check(await js(win, `document.body.textContent.includes('Нова кімната')`), 'украинский язык переключается на лету');
+await shot(win, '00-lobby-uk');
+await js(win, `__pr.setSettings({ language: 'ru' })`); // дальше тест проверяет русские подписи
+await sleep(200);
+check(await js(win, `document.body.textContent.includes('Новая комната')`), 'обратно на русский');
 await shot(win, '01-lobby-empty');
 
 const b64 = fs.readFileSync(imgPath).toString('base64');
@@ -181,6 +190,15 @@ await shot(win, '05-rect-selection');
   const synced = await js(win, `(async () => { const C=__pr.client; await new Promise(r=>setTimeout(r,300)); return [...__pr.game.selection].every(id => { const g=C.group(id); return g && Math.abs(g.x - C.state.groups[id].x) < 1; }); })()`);
   check(synced, 'после расползания позиции ушли на сервер');
 }
+// Пробел — ровная раскладка, но плавно: кусочки по очереди едут на места
+{
+  await js(win, `__pr.game.spread([...__pr.game.selection])`);
+  await sleep(120);
+  const r = await js(win, `__pr.game.anims.size`);
+  check(r > 3, `ровная раскладка анимируется (в движении ${r} кусочков)`);
+  await sleep(2200);
+  check(await js(win, `__pr.game.anims.size === 0`), 'ровная раскладка доехала до конца');
+}
 // кусочки упираются в край стола, а не уезжают за него и не сбиваются в кучу
 {
   await js(win, `__pr.game.mainView.fitBoard()`);
@@ -224,6 +242,16 @@ await sleep(1500);
 const tables = await js(win, `__pr.client.state.tables.map(t => t.name + ':' + __pr.client.tablePieceCount(t.id))`);
 log('столы:', tables.join(', '));
 check(tables.length === 3, 'созданы мини-столы «края» и «середина»');
+// перевёрнутые остались на главном — переворачиваем их и сортируем ещё раз: должны лечь на те же столы
+{
+  // возвращаем часть кусочков с мини-столов на главный (как будто остались несортированными)
+  const flipped = await js(win, `(() => { const C=__pr.client; const ids = Object.values(C.state.groups).filter(g => g.table!=='main' && g.pieces.length===1).slice(0, 12); C.send({t:'place', items: ids.map(g => ({gid:g.id, table:'main', x: g.x, y: g.y}))}); return ids.length; })()`);
+  await sleep(700);
+  await js(win, `__pr.game.autoSort('edges')`);
+  await sleep(1500);
+  const t2 = await js(win, `(() => { const C=__pr.client; return { n: C.state.tables.length, left: Object.values(C.state.groups).filter(g => g.table==='main' && g.pieces.length===1 && !g.locked).length }; })()`);
+  check(flipped > 0 && t2.n === 3 && t2.left <= 2, `повторная авто-сортировка (${flipped} шт.) легла на старые столы: столов ${t2.n}, осталось ${t2.left}`);
+}
 await js(win, `__pr.game.panel.open(true)`);
 await sleep(500);
 await shot(win, '06-sorted-windows');
@@ -338,7 +366,7 @@ const guest = new BrowserWindow({
 });
 guest.loadFile(path.join(path.dirname(new URL(import.meta.url).pathname), '../src/renderer/index.html'));
 await waitFor(guest, `!!document.querySelector('.room-grid')`);
-await js(guest, `localStorage.setItem('puzzleroom.settings.v1', JSON.stringify({nickname:'Друг', color:'#3fa3d8'}))`);
+await js(guest, `localStorage.setItem('puzzleroom.settings.v2', JSON.stringify({nickname:'Друг', color:'#3fa3d8', language:'ru'}))`);
 await guest.webContents.reload();
 await waitFor(guest, `!!document.querySelector('.room-grid')`);
 await js(guest, `[...document.querySelectorAll('.lobby-head .btn')].find(b=>b.textContent.includes('К другу')).click()`);
@@ -443,6 +471,41 @@ await waitFor(win, `document.querySelectorAll('.room-card:not(.new)').length ===
 await sleep(400);
 await shot(win, '19-lobby-after');
 
+// английский в игре и меню
+await js(win, `__pr.setSettings({ language: 'en' })`);
+await sleep(300);
+await shot(win, '20-lobby-en');
+{
+  const leftovers = await js(win, `(() => { const out=[]; const tw=document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); let n; while((n=tw.nextNode())) { if (/[А-Яа-яЁё]/.test(n.data) && !n.parentElement.closest('[data-notr]')) out.push(n.data.trim()); } return out; })()`);
+  log('непереведённое в лобби:', JSON.stringify(leftovers));
+}
+{
+  const left = `(() => { const out=new Set(); const tw=document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT|NodeFilter.SHOW_ELEMENT); let n; while((n=tw.nextNode())) { if (n.nodeType===3) { if (/[А-Яа-яЁё]/.test(n.data) && !n.parentElement.closest('[data-notr]')) out.add(n.data.trim()); } else for (const a of ['data-tip','placeholder','title']) { const v=n.getAttribute(a); if (v && /[А-Яа-яЁё]/.test(v)) out.add('@'+v); } } return [...out]; })()`;
+  await js(win, `document.querySelector('.room-card:not(.new)').click()`);
+  await waitFor(win, `!!(__pr.game && document.querySelector('.hud'))`, 30000);
+  await sleep(1500);
+  const all = new Set(await js(win, left));
+  await shot(win, '21-game-en');
+  await js(win, `__pr.game.sortMenu(document.querySelector('.hud-btn'))`); await sleep(200);
+  (await js(win, left)).forEach((x) => all.add(x));
+  await js(win, `document.body.dispatchEvent(new PointerEvent('pointerdown', {bubbles:true}))`);
+  for (const tab of ['theme','table','pieces','controls','sound','ui','keys','perf']) {
+    await js(win, `(async () => { const m = await import('./js/settings-ui.js'); document.querySelectorAll('.modal-back').forEach(e=>e.remove()); m.openSettings(__pr.game, '${tab}'); })()`);
+    await sleep(250);
+    (await js(win, left)).forEach((x) => all.add(x));
+    if (tab === 'pieces') await shot(win, '22-settings-en');
+  }
+  for (const f of ['openRoomSettings', 'openHelp', 'openStats', 'openInvite']) {
+    await js(win, `(async () => { const m = await import('./js/dialogs.js'); document.querySelectorAll('.modal-back').forEach(e=>e.remove()); m.${f}(__pr.game); })()`);
+    await sleep(300);
+    (await js(win, left)).forEach((x) => all.add(x));
+    if (f === 'openRoomSettings') await shot(win, '23-rules-en');
+  }
+  await js(win, `document.querySelectorAll('.modal-back').forEach(e=>e.remove())`);
+  log('непереведённое в игре:', JSON.stringify([...all]));
+  await js(win, `__pr.game.exit(true)`);
+  await sleep(800);
+}
 log(failures ? `ОШИБОК: ${failures}` : 'ВСЁ ОК');
 app.exit(failures ? 1 : 0);
 }

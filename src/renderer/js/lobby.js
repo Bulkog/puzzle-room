@@ -1,5 +1,6 @@
 // Список комнат, создание новой, подключение к другу
 
+import { LANGS } from './i18n.js';
 import { el, modal, toast, confirmBox, promptBox, contextMenu, fmtTime, fmtDate, PALETTE } from './ui.js';
 import { getSettings, setSettings } from './settings.js';
 import { openSettings } from './settings-ui.js';
@@ -28,6 +29,12 @@ export class Lobby {
       el('button', { class: 'btn ghost', onclick: () => this.openGlobalStats(), html: iconSvg('trophy', 17) + '<span>Статистика</span>' }),
       el('button', { class: 'btn ghost', onclick: () => this.openJoin(), html: iconSvg('wifi', 17) + '<span>К другу</span>' }),
       el('button', { class: 'btn ghost', onclick: () => this.openSettings(), html: iconSvg('palette', 17) + '<span>Вид</span>' }),
+      (() => {
+        const sel = el('select', { class: 'lang-select', 'data-tip': 'Язык интерфейса', 'data-notr': '' },
+          ...LANGS.map(([k, name]) => el('option', { value: k, selected: (S.language || 'en') === k }, name)));
+        sel.addEventListener('change', () => setSettings({ language: sel.value }));
+        return sel;
+      })(),
       this.profile,
     );
     const hero = el('div', { class: 'lobby-hero' },

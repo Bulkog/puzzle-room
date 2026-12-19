@@ -226,6 +226,17 @@ export async function planSort(C, game, table, mode, param) {
       const outs = p.tabs.filter((t) => t === 1).length;
       add('o' + outs, { name: names[outs], color: colors[outs], marker: 'none', order: outs }, g);
     }
+  } else if (mode === 'color' && C.state.tables.some((t) => t.parent === table && t.sortKey?.startsWith('color:'))) {
+    // столы по цвету уже есть — раскладываем оставшиеся по ближайшему цвету
+    const cols = pieceColors(C);
+    const ts = C.state.tables.filter((t) => t.parent === table && t.sortKey?.startsWith('color:'));
+    const tl = ts.map((t) => toLab([1, 3, 5].map((q) => parseInt(t.color.slice(q, q + 2), 16))));
+    for (const g of singles) {
+      const L = toLab(cols[g.pieces[0]]);
+      let bi = 0, bd = Infinity;
+      tl.forEach((x, i) => { const d = (x[0] - L[0]) ** 2 + (x[1] - L[1]) ** 2 + (x[2] - L[2]) ** 2; if (d < bd) { bd = d; bi = i; } });
+      add(ts[bi].sortKey.slice(6), { name: ts[bi].name, color: ts[bi].color, marker: 'circle', order: bi }, g);
+    }
   } else if (mode === 'color') {
     if (singles.length < 2) return { tables: [], items: [], skipped };
     const k = Math.min(param || 4, singles.length);
@@ -246,12 +257,25 @@ export async function planSort(C, game, table, mode, param) {
     }
   }
 
-  const tables = [], items = [];
+  // Повторная сортировка того же вида кладёт кусочки на уже созданные столы (под ними), а не создаёт новые
+  const tables = [], items = [], reused = [];
+  const children = C.state.tables.filter((t) => t.parent === table && !t.pocket);
+  const findExisting = (key, b) => children.find((t) => t.sortKey === mode + ':' + key)
+    || children.find((t) => !t.sortKey && t.name === b.name);
+  const cell = pieceSize(C) * 1.5;
   const list = [...buckets.entries()].sort((a, b) => a[1].order - b[1].order);
   list.forEach(([key, b], i) => {
+    const ex = findExisting(key, b);
+    if (ex) {
+      const bb = C.tableBounds(ex.id);
+      const at = bb ? gridAt(C, b.groups, bb.x0, bb.y1 + cell * 0.4) : gridAt(C, b.groups, 0, 0, true);
+      for (const it of at) items.push({ ...it, table: ex.id });
+      reused.push(ex.id);
+      return;
+    }
     const tmp = 'tmp' + i;
-    tables.push({ tmp, name: b.name, color: b.color, marker: b.marker, parent: table });
+    tables.push({ tmp, name: b.name, color: b.color, marker: b.marker, parent: table, sortKey: mode + ':' + key });
     for (const it of gridAt(C, b.groups, 0, 0, true)) items.push({ ...it, table: tmp });
   });
-  return { tables, items, skipped, openFirst: true };
+  return { tables, items, skipped, reused, openFirst: true };
 }

@@ -2,6 +2,7 @@
 // В запись попадают только моменты, когда кусочки двигались, — простой комнаты не тратит время видео.
 
 import { el, modal, toast } from './ui.js';
+import { t } from './i18n.js';
 import { getSettings, setSettings } from './settings.js';
 import { ROT, rectToWorld } from '../../shared/geometry.js';
 import { backgroundTile } from './backgrounds.js';
@@ -83,7 +84,7 @@ export async function openVideo(game) {
       if (!res) { status.textContent = 'Отменено'; return; }
       status.textContent = 'Сохраняю…';
       const safe = C.state.name.replace(/[^\p{L}\p{N} _-]+/gu, '').trim() || 'puzzle';
-      const path = await window.api.saveFile({ name: `${safe} — сборка.${res.ext}`, data: res.buffer, ext: res.ext, label: res.ext === 'mp4' ? 'Видео MP4' : 'Видео WebM' });
+      const path = await window.api.saveFile({ name: t(`${safe} — сборка.${res.ext}`), data: res.buffer, ext: res.ext, label: t(res.ext === 'mp4' ? 'Видео MP4' : 'Видео WebM') });
       if (path) {
         status.innerHTML = '';
         status.append(el('span', {}, 'Готово! '), el('a', { href: '#', onclick: (e) => { e.preventDefault(); window.api.showFile(path); } }, 'Показать в папке'));
@@ -232,7 +233,7 @@ export async function renderVideo(game, lines, S, onProgress, cancel) {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       const u = H / 1080;
       const prog = total <= 1 ? 1 : (total - groups.size) / (total - 1);
-      const label = `${C.state.name}`, sub = holding && prog >= 0.999 ? 'Собрано!' : `${Math.floor(prog * 100)}%  ·  ${total} кусочков`;
+      const label = t(`${C.state.name}`), sub = holding && prog >= 0.999 ? t('Собрано!') : t(`${Math.floor(prog * 100)}%  ·  ${total} кусочков`);
       ctx.font = `700 ${Math.round(30 * u)}px system-ui, 'Segoe UI', sans-serif`;
       const tw1 = ctx.measureText(label).width;
       ctx.font = `500 ${Math.round(22 * u)}px system-ui, 'Segoe UI', sans-serif`;

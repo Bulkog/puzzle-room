@@ -727,13 +727,25 @@ export class Game {
   }
 
   // применить позиции локально + отправить
-  applyPlace(items, { snap = false, undo = true } = {}) {
+  applyPlace(items, { snap = false, undo = true, animate = null } = {}) {
     const C = this.client;
     if (!items.length) return;
     if (undo) this.pushUndo({ kind: 'place', before: this.snapshotOf(items.map((i) => i.gid)) });
+    // плавно: каждый кусочек по очереди «доезжает» на своё место, ряд за рядом
+    let order = null;
+    const now = performance.now();
+    if (animate) {
+      order = new Map([...items].sort((a, b) => (Math.round(a.y / 40) - Math.round(b.y / 40)) || (a.x - b.x)).map((it, i) => [it.gid, i]));
+    }
     for (const it of items) {
       const g = C.group(it.gid);
       if (!g) continue;
+      if (animate) {
+        const from = this.poseOf(g, now);
+        const n = items.length, i = order.get(it.gid);
+        const total = Math.min(animate.stagger ?? 1100, n * 28);
+        this.anims.set(g.id, { fx: from.x, fy: from.y, t0: now + (n > 1 ? (i / (n - 1)) * total : 0), dur: animate.dur ?? 560 });
+      }
       Object.assign(g, { x: it.x, y: it.y });
       if (it.rot !== undefined) g.rot = it.rot;
       if (it.table) g.table = it.table;
@@ -828,7 +840,7 @@ export class Game {
   spreadBy(ids, f) { this.spreadKick(ids, 'scale', f > 1 ? 1 : -1); }
   spreadRelax(ids, f) { this.spreadKick(ids, 'relax', f > 1 ? 1 : -1); }
 
-  spreadKick(ids, mode, dir, kick = 1) {
+  spreadKick(ids, mode, dir, kick = 1, chaos = false) {
     const C = this.client;
     const gs = ids.map((id) => C.group(id)).filter((g) => g && !g.locked);
     if (gs.length < 2) return;
@@ -841,7 +853,8 @@ export class Game {
         sig, mode, dir, energy: 0, lastSend: 0, size,
         items: gs.map((g) => {
           const b = C.groupWorldBox(g, g, false);
-          return { g, x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2, r: Math.max(b.x1 - b.x0, b.y1 - b.y0) * 0.58 };
+          const ang = Math.random() * Math.PI * 2, sp = chaos ? size * (0.25 + Math.random() * 0.75) / Math.sqrt(Math.max(1, g.pieces.length)) : 0;
+          return { g, x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp, r: Math.max(b.x1 - b.x0, b.y1 - b.y0) * 0.58 };
         }),
       };
       if (!this.wheelUndoLock) this.pushUndo({ kind: 'place', before: this.snapshotOf(gs.map((g) => g.id)) });
@@ -864,7 +877,7 @@ export class Game {
     cx /= n; cy /= n;
     // общее движение: от центра (раздвинуть) или к центру (собрать)
     const k = (S.mode === 'scale' ? 0.018 : 0.006) * e * S.dir;
-    for (const a of it) { a.x += (a.x - cx) * k; a.y += (a.y - cy) * k; }
+    for (const a of it) { a.x += (a.x - cx) * k + a.vx * 0.05 * e; a.y += (a.y - cy) * k + a.vy * 0.05 * e; }
     // мягкое расталкивание соседей, через сетку — быстро даже для сотен кусочков
     if (S.mode === 'relax') {
       const cell = S.size * 1.3, grid = new Map();
@@ -948,7 +961,7 @@ export class Game {
       const c = C.groupCenter(g);
       const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * R;
       return { gid: g.id, x: g.x + p.x + Math.cos(a) * r - c.x, y: g.y + p.y + Math.sin(a) * r - c.y };
-    }));
+    }), { animate: { stagger: 260, dur: 420 } });
     sfx.drop();
   }
 
@@ -962,7 +975,7 @@ export class Game {
     const C = this.client;
     const gs = ids.map((id) => C.group(id)).filter((g) => g && !g.locked && g.table === view.table);
     if (!gs.length) return;
-    this.applyPlace(planSpread(C, gs));
+    this.applyPlace(planSpread(C, gs), { animate: {} });
     sfx.pour(Math.min(30, gs.length));
   }
 
@@ -970,7 +983,7 @@ export class Game {
     const C = this.client;
     const gs = ids.map((id) => C.group(id)).filter((g) => g && !g.locked);
     if (gs.length < 2) return;
-    this.spreadKick(ids, 'relax', 1, 3.5); // плавно расползаются, а не прыгают
+    this.spreadKick(ids, 'relax', 1, 3.5, true); // хаотично и плавно расползаются, а не прыгают
     sfx.pour(Math.min(20, gs.length));
   }
 
@@ -979,7 +992,7 @@ export class Game {
     const C = this.client;
     const singles = this.sortedGroups(view.table).filter((g) => g.pieces.length === 1 && !g.locked && !(g.heldBy && g.heldBy !== C.you));
     if (!singles.length) { toast('На этом столе нет отдельных кусочков', 'info'); return; }
-    this.applyPlace(planGrid(C, singles, view.table));
+    this.applyPlace(planGrid(C, singles, view.table), { animate: { stagger: 1600 } });
     sfx.pour(Math.min(40, singles.length));
   }
 
@@ -1058,11 +1071,12 @@ export class Game {
     this.selection.clear();
     const r = await C.request({ t: 'batch', tables: plan.tables, items: plan.items }, 'batchDone');
     sfx.pour(40);
-    toast(`Разложено по ${plan.tables.length} мини-столам`, 'info');
+    const nTables = plan.tables.length + new Set(plan.reused).size;
+    toast(plan.tables.length ? `Разложено по ${nTables} мини-столам` : `Добавлено на уже созданные столы: ${plan.items.length} шт.`, 'info');
     this.panel.open(true);
     if (r?.map) {
-      const ids = plan.tables.map((t) => r.map[t.tmp]).filter(Boolean).slice(0, 6);
-      ids.forEach((id, i) => this.openWindow(id, { tile: { i, n: ids.length } }));
+      const ids = [...plan.tables.map((t) => r.map[t.tmp]), ...new Set(plan.reused)].filter(Boolean).slice(0, 6);
+      ids.forEach((id, i) => { if (!this.windows.has(id)) this.openWindow(id, { tile: { i, n: ids.length } }); });
     }
   }
 
@@ -1075,8 +1089,8 @@ export class Game {
     const t = this.targets();
     return [
       this.opt.noSpreadAll ? null : { icon: 'grid', label: 'Разложить ровно все отдельные кусочки', action: () => this.spreadAllLoose() },
-      this.opt.noAlign ? null : { icon: 'layout', label: 'Разложить выделенные ровно', key: 'Пробел', action: () => this.spread(t), disabled: !t.length },
-      { icon: 'spread', label: 'Раздвинуть выделенные', key: 'Alt+Пробел', action: () => this.spreadApart(t), disabled: t.length < 2 },
+      this.opt.noAlign ? null : { icon: 'layout', label: 'Разложить выделенные ровно (плавно)', key: 'Пробел', action: () => this.spread(t), disabled: !t.length },
+      { icon: 'spread', label: 'Раскидать выделенные (хаотично)', key: 'Alt+Пробел', action: () => this.spreadApart(t), disabled: t.length < 2 },
       { icon: 'gather', label: 'Собрать выделенные в кучку', key: 'Shift+Пробел', action: () => this.gather(t), disabled: !t.length },
       '-',
       this.opt.noAutoEdges ? null : { icon: 'frame', label: 'Авто: края и середина', action: () => this.autoSort('edges') },
@@ -1110,7 +1124,7 @@ export class Game {
         { icon: 'add', label: 'Новый мини-стол из выделенного', key: 'N', action: () => this.newTableFromSelection(), disabled: !n },
         '-',
         this.opt.noAlign ? null : { icon: 'layout', label: 'Разложить ровно', key: 'Пробел', action: () => this.spread(ids), disabled: n < 2 },
-        { icon: 'spread', label: 'Раздвинуть', key: 'Alt+Пробел', action: () => this.spreadApart(ids), disabled: n < 2 },
+        { icon: 'spread', label: 'Раскидать хаотично', key: 'Alt+Пробел', action: () => this.spreadApart(ids), disabled: n < 2 },
         { icon: 'gather', label: 'Собрать в кучку', key: 'Shift+Пробел', action: () => this.gather(ids), disabled: n < 2 },
       ]);
     } else {

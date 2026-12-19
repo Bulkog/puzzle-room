@@ -469,6 +469,7 @@ export class Room {
       marker: String(t.marker || 'none').slice(0, 20),
     };
     if (t.pocket) table.pocket = String(t.pocket).slice(0, 24);
+    if (t.sortKey) table.sortKey = String(t.sortKey).slice(0, 40);
     this.s.tables.push(table);
     return table;
   }

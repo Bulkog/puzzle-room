@@ -6,7 +6,12 @@ import { Client } from './client.js';
 import { el, toast } from './ui.js';
 import { getSettings, setSettings } from './settings.js';
 import { applyTheme } from './theme.js';
+import { setLang, startTranslator } from './i18n.js';
+import { onSettings } from './settings.js';
 
+setLang(getSettings().language || 'en');
+startTranslator();
+onSettings((S, p) => { if ('language' in p) setLang(S.language); });
 applyTheme();
 
 const root = document.getElementById('app');

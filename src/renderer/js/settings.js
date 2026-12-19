@@ -53,6 +53,7 @@ export const THEMES = {
 
 export const DEFAULTS = {
   // профиль
+  language: 'en',
   nickname: '',
   color: '#e9a84c',
   // интерфейс
@@ -181,7 +182,7 @@ export function getSettings() {
     let cur = null;
     try { cur = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch {}
     cache = { ...DEFAULTS, ...(cur || { nickname: old.nickname || '', color: old.color || DEFAULTS.color, lastPort: old.lastPort || 47800, lastJoinAddress: old.lastJoinAddress || '' }) };
-    if (!cache.nickname) cache.nickname = 'Игрок' + Math.floor(Math.random() * 900 + 100);
+    if (!cache.nickname) cache.nickname = ({ ru: 'Игрок', uk: 'Гравець' }[cache.language] || 'Player') + Math.floor(Math.random() * 900 + 100);
   }
   return cache;
 }

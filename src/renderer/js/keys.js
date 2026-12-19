@@ -9,7 +9,7 @@ export const ACTIONS = [
     ['lock', 'Закрепить / открепить', ['KeyL']],
     ['align', 'Разложить выделенные ровно', ['Space']],
     ['gather', 'Собрать выделенные в кучку', ['Shift+Space']],
-    ['spreadApart', 'Раздвинуть выделенные', ['Alt+Space']],
+    ['spreadApart', 'Раскидать выделенные хаотично', ['Alt+Space']],
     ['selectAll', 'Выделить всё на столе', ['Ctrl+KeyA']],
     ['deselect', 'Снять выделение / вернуть из руки', ['Escape']],
     ['undo', 'Отменить', ['Ctrl+KeyZ']],

@@ -38,7 +38,7 @@ export class ChatBox {
     setTimeout(() => node.classList.add('old'), (getSettings().chatFade || 12) * 1000);
   }
   add(m) {
-    this.push(el('div', { class: 'chat-msg' }, el('b', { style: { color: m.color } }, m.from + ': '), m.text));
+    this.push(el('div', { class: 'chat-msg', 'data-notr': '' }, el('b', { style: { color: m.color } }, m.from + ': '), m.text));
     if (m.from !== getSettings().nickname && !getSettings().muteChat) sfx.message();
   }
   system(text) { this.push(el('div', { class: 'chat-msg sys' }, text)); }

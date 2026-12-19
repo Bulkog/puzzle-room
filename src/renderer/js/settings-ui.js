@@ -1,5 +1,6 @@
 // Окно «Внешний вид и настройки» — большая кастомизация
 
+import { LANGS } from './i18n.js';
 import { el, modal, toast, confirmBox, PALETTE } from './ui.js';
 import { getSettings, setSettings, THEMES, DEFAULTS, applyThemePreset } from './settings.js';
 import { TEXTURES, backgroundTile } from './backgrounds.js';
@@ -285,6 +286,9 @@ const BUILD = {
     const nick = el('input', { class: 'input', value: S.nickname, maxlength: 24 });
     nick.addEventListener('input', () => setSettings({ nickname: nick.value.trim() || S.nickname }));
     return el('div', {},
+      section('Язык',
+        row('Язык интерфейса', el('div', { 'data-notr': '' }, segmented('language', LANGS))),
+      ),
       section('Профиль',
         row('Ник', nick),
         row('Цвет курсора', colors('color', ['#ff5bb6', '#de3bff', '#9879ff', '#4676ff', '#46baff', '#2cf7d5', '#37d973', '#97ff40', '#f4f41a', '#ffaf00', '#ff7200', '#ff4043'])),
