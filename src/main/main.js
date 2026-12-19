@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { Storage } from './storage.js';
 import { RoomHost, DEFAULT_PORT } from './host.js';
+import { CloudflareTunnel } from './tunnel.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -26,6 +27,7 @@ if (app.isPackaged) {
 let win = null;
 let storage = null;
 let host = null;
+let tunnel = null;
 let saveTimer = null;
 let pendingState = null;
 
@@ -44,6 +46,7 @@ function scheduleSave(state) {
 }
 
 function closeHost() {
+  tunnel?.stop();
   if (host) {
     flushSave();
     try { storage.saveState(host.room.s); } catch {}
@@ -85,6 +88,14 @@ function createWindow() {
 
 app.whenReady().then(() => {
   storage = new Storage(app.getPath('userData'));
+  tunnel = new CloudflareTunnel({
+    resourcesPath: app.isPackaged ? process.resourcesPath : null,
+    appDir: path.join(__dirname, '../..'),
+    userDataDir: app.getPath('userData'),
+    onStatus: (st) => {
+      if (win && !win.isDestroyed()) win.webContents.send('tunnel:status', st);
+    },
+  });
 
   ipcMain.handle('rooms:list', () => storage.list());
   ipcMain.handle('rooms:create', (_e, o) => storage.create(o));
@@ -127,8 +138,24 @@ app.whenReady().then(() => {
       throw e;
     }
   });
-  ipcMain.handle('lan:stop', () => { host?.stopLan(); return true; });
+  ipcMain.handle('lan:stop', () => { tunnel?.stop(); host?.stopLan(); return true; });
   ipcMain.handle('lan:status', () => (host ? host.lanStatus() : { open: false }));
+  ipcMain.handle('tunnel:start', async (_e, port) => {
+    if (!host) throw new Error('Комната не открыта');
+    let st = host.lanStatus();
+    if (!st.open) {
+      try {
+        await host.startLan(port || DEFAULT_PORT);
+        st = host.lanStatus();
+      } catch (e) {
+        if (e.code === 'EADDRINUSE') throw new Error(`Порт ${port || DEFAULT_PORT} уже занят. Попробуй другой.`);
+        throw e;
+      }
+    }
+    return await tunnel.start(st.port);
+  });
+  ipcMain.handle('tunnel:stop', () => { tunnel?.stop(); return true; });
+  ipcMain.handle('tunnel:status', () => (tunnel ? tunnel.status() : { state: 'idle' }));
 
   ipcMain.handle('win:fullscreen', () => { if (win) win.setFullScreen(!win.isFullScreen()); return win?.isFullScreen(); });
   ipcMain.handle('win:zoom', (_e, f) => { const z = Math.max(0.5, Math.min(2, +f || 1)); win?.webContents.setZoomFactor(z); return z; });

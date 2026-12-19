@@ -89,6 +89,7 @@
           packages = [
             pkgs.nodejs
             pkgs.electron
+            pkgs.cloudflared
           ];
 
           env = {
