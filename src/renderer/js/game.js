@@ -128,7 +128,7 @@ export class Game {
     this.root.append(this.workspace);
 
     this.mainView = this.addView(new View(this, this.mainHost, MAIN_TABLE, { main: true }));
-    this.mainView.fitBoard();
+    this.mainView.fitAll();
 
     this.panel = new SidePanel(this);
     this.workspace.append(this.panel.root);
@@ -172,7 +172,7 @@ export class Game {
       b('chart', 'Статистика', () => openStats(this)),
       this.btnVideo,
       b('palette', 'Внешний вид и настройки', () => openSettings(this)),
-      b('sliders', 'Правила комнаты', () => openRoomSettings(this)),
+      b('sliders', 'Правила комнаты — читы и ограничения для всех игроков', () => this.openRules()),
       b('help', 'Управление (F1)', () => openHelp()),
       el('span', { class: 'hud-sep' }),
       b('expand', 'Полный экран (F11)', () => window.api.toggleFullscreen()),
@@ -356,6 +356,7 @@ export class Game {
     for (const [gid, a] of this.anims) if (now > a.t0 + a.dur) { this.anims.delete(gid); this.sceneVersion++; }
     for (const v of this.views) v.render(now);
     this.minimap?.tick(now);
+    this.box?.tick();
     this.updateZoomLabel();
   }
 
@@ -1107,6 +1108,8 @@ export class Game {
   }
 
   // ======================= столы и окна =======================
+  openRules() { openRoomSettings(this); }
+
   showTable(id) {
     const C = this.client;
     if (!C.table(id)) return;
@@ -1114,7 +1117,6 @@ export class Game {
     this.mainView.setTable(id);
     const cam = this.cams.get(id);
     if (cam) this.mainView.cam = { ...cam };
-    else if (id === MAIN_TABLE) this.mainView.fitBoard();
     else this.mainView.fitAll();
     this.updateCrumbs();
     this.panel.render();

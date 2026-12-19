@@ -160,7 +160,7 @@ await sleep(200);
 // рамка выделения по ЛКМ на пустом месте
 await js(win, `__pr.game.mainView.fitBoard()`);
 await sleep(200);
-const sel = await js(win, `(() => { const v=__pr.game.mainView, C=__pr.client; v.updateBounds(); const B=C.board; const a=v.toScreen(B.x0+20, B.y0+20), b=v.toScreen(B.x0+(B.x1-B.x0)*0.3, B.y0+(B.y1-B.y0)*0.25); return {a:{x:a.x+v.bounds.left,y:a.y+v.bounds.top}, b:{x:b.x+v.bounds.left,y:b.y+v.bounds.top}}; })()`);
+const sel = await js(win, `(() => { const v=__pr.game.mainView, C=__pr.client; v.updateBounds(); const B=C.board, A=C.assembly; const a=v.toScreen(B.x0+20, A.y0), b=v.toScreen(A.x0-5, A.y1); return {a:{x:a.x+v.bounds.left,y:a.y+v.bounds.top}, b:{x:b.x+v.bounds.left,y:b.y+v.bounds.top}}; })()`);
 await drag(win, sel.a, sel.b, 10);
 const selCount = await js(win, `__pr.game.selection.size`);
 check(selCount > 5, `рамка ЛКМ выделила: ${selCount}`);
@@ -368,13 +368,30 @@ await js(win, `document.querySelector('.modal .btn.primary.big').click()`);
 await waitFor(win, `!!document.querySelector('.box-overlay:not(.hidden)')`, 40000);
 await sleep(600);
 await shot(win, '15-box-closed');
-await js(win, `document.querySelector('.box-actions .btn.primary').click()`);
+const clickAt = async (sel) => {
+  const p = await js(win, `(() => { const r = document.querySelector('${sel}').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  mouse(win, 'mouseMove', p.x, p.y); await sleep(60);
+  mouse(win, 'mouseDown', p.x, p.y); await sleep(60);
+  mouse(win, 'mouseUp', p.x, p.y);
+};
+check(!(await js(win, `!!document.querySelector('.box-actions')`)), 'у коробки нет кнопок снизу');
+await clickAt('.box-lid');
 await sleep(1500);
+check(await js(win, `__pr.game.box.opened`), 'коробка открылась кликом по крышке');
 await shot(win, '16-box-open');
-await js(win, `document.querySelector('.box-actions .btn.primary').click()`);
+{
+  const r = await js(win, `(() => { const B=__pr.game.box; return { n: B.bagZoom > 0, z: __pr.game.mainView.cam.zoom.toFixed(4), bz: B.bagZoom.toFixed(4) }; })()`);
+  check(r.n && r.z === r.bz, 'кусочки в пакете нарисованы в масштабе стола');
+  await js(win, `__pr.game.mainView.cam.zoom *= 1.6; __pr.game.dirty()`);
+  await sleep(500);
+  check(await js(win, `Math.abs(__pr.game.box.bagZoom / __pr.game.mainView.cam.zoom - 1) < 0.01`), 'при зуме пакет перерисовался с новым размером кусочков');
+  await shot(win, '16b-bag-zoomed');
+}
+await clickAt('.bag');
 await sleep(2200);
 await shot(win, '17-poured');
-check(await js(win, `__pr.client.boxCount() === 0`), 'коробка высыпана');
+check(await js(win, `__pr.client.boxCount() === 0`), 'пакет высыпан кликом по пакету');
+check(await js(win, `(() => { const C=__pr.client, B=C.board, A=C.assembly; return (B.x1-B.x0) >= (A.x1-A.x0)*3.5; })()`), 'стол больше зоны сборки в 3.5 раза');
 await js(win, `__pr.game.mainView.fit({x0:-300,y0:-220,x1:300,y1:220})`);
 await sleep(300);
 await shot(win, '18-poured-zoom');

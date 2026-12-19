@@ -1,5 +1,6 @@
 // Окно создания комнаты
 
+import { CHEATS } from './rules.js';
 import { el, modal, toast } from './ui.js';
 import { CUT_STYLES, generatePuzzle, chooseGrid } from '../../shared/geometry.js';
 import { DEFAULT_OPTIONS } from '../../shared/room-logic.js';
@@ -40,8 +41,9 @@ export function openCreateDialog(onCreated, initialFile) {
     chaos: 1, square: false,
     order: 85, box: false,
     rotation: false, flip: false,
-    noStacking: true, noPreview: false, noLock: false, noMultiSelect: false, noRectSelect: false,
+    noStacking: true, noLock: false, noMultiSelect: false, noRectSelect: false, fairLight: true, record: true,
   };
+  for (const [k] of CHEATS) st[k] = false;
 
   // ---------- левая часть: картинка и обрезка ----------
   const fileInput = el('input', { type: 'file', accept: 'image/*', style: { display: 'none' } });
@@ -100,12 +102,28 @@ export function openCreateDialog(onCreated, initialFile) {
   });
   renderBack();
 
-  const restr = el('details', { class: 'restr' }, el('summary', {}, 'Ограничения'),
+  // правила комнаты — общие для всех игроков, их потом можно поменять в игре (кнопка «Правила комнаты»)
+  const cheatInputs = [];
+  const allow = (k, label, hint) => {
+    const i = el('input', { type: 'checkbox', checked: !st[k] });
+    i.addEventListener('change', () => { st[k] = !i.checked; });
+    cheatInputs.push([k, i]);
+    return el('label', { class: 'check' }, i, el('span', {}, label, hint ? el('div', { class: 'set-hint' }, hint) : null));
+  };
+  const setAll = (v) => { for (const [k, i] of cheatInputs) { st[k] = v; i.checked = !v; } };
+  const restr = el('details', { class: 'restr' }, el('summary', {}, 'Правила комнаты (читы и ограничения)'),
+    el('div', { class: 'set-hint' }, 'Правила действуют для всех игроков в этой комнате. Потом их можно поменять в игре кнопкой «Правила комнаты».'),
     check('Запретить сборку в куче', st.noStacking, (v) => { st.noStacking = v; }, 'Кусочек не прилипает, если лежит поверх других или накрыт другим'),
-    check('Без картинки-образца', st.noPreview, (v) => { st.noPreview = v; }),
+    check('Честный свет', st.fairLight, (v) => { st.fairLight = v; }, 'По блику нельзя понять, как повёрнут кусочек'),
+    el('div', { class: 'rules-head' }, el('b', {}, 'Помощники — галочка значит «разрешено»'),
+      el('div', { class: 'row' },
+        el('button', { class: 'btn small', type: 'button', onclick: () => setAll(true) }, 'Честная игра'),
+        el('button', { class: 'btn small', type: 'button', onclick: () => setAll(false) }, 'Разрешить всё'))),
+    el('div', { class: 'rules-grid' }, ...CHEATS.map(([k, label, hint]) => allow(k, label, hint))),
     check('Запретить закрепление кусочков', st.noLock, (v) => { st.noLock = v; }),
     check('Запретить выделять несколько кусочков', st.noMultiSelect, (v) => { st.noMultiSelect = v; }),
-    check('Запретить рамку выделения', st.noRectSelect, (v) => { st.noRectSelect = v; }));
+    check('Запретить рамку выделения', st.noRectSelect, (v) => { st.noRectSelect = v; }),
+    check('Записывать ходы для видео сборки', st.record, (v) => { st.record = v; }, 'Пишется только когда кусочки двигаются'));
 
   const createBtn = el('button', { class: 'btn primary big wide', disabled: true }, 'Создать комнату');
 
@@ -292,8 +310,10 @@ export function openCreateDialog(onCreated, initialFile) {
       const options = { ...DEFAULT_OPTIONS };
       Object.assign(options, {
         rotation: st.rotation, flip: st.flip, boxMode: st.box, order: st.order / 100,
-        noStacking: st.noStacking, noPreview: st.noPreview, noLock: st.noLock, noMultiSelect: st.noMultiSelect, noRectSelect: st.noRectSelect,
+        noStacking: st.noStacking, noLock: st.noLock, noMultiSelect: st.noMultiSelect, noRectSelect: st.noRectSelect,
+        fairLight: st.fairLight, record: st.record,
       });
+      for (const [k] of CHEATS) options[k] = !!st[k];
       const id = await window.api.createRoom({
         name: nameIn.value.trim() || 'Пазл',
         image: await blob.arrayBuffer(), thumb: await tblob.arrayBuffer(), mime: 'image/jpeg',

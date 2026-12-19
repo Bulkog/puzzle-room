@@ -1,6 +1,6 @@
 // Коробка с пазлом (режим «Начать с коробки»): крышка, лоток и прозрачный пакет с кусочками
 
-import { el } from './ui.js';
+import { el, contextMenu } from './ui.js';
 import { getSettings } from './settings.js';
 import { CUT_STYLES } from '../../shared/geometry.js';
 import { sfx } from './sound.js';
@@ -46,40 +46,48 @@ export class BoxOverlay {
         el('div', { class: 'lid-meta' },
           `${C.geo.cols} × ${C.geo.rows}`, ' · ', CUT_STYLES[C.state.puzzle.chaos]?.name || '',
           C.state.options.rotation ? ' · с поворотом' : '', C.state.options.flip ? ' · с переворотом' : '')));
-    this.bag = el('canvas', { class: 'bag' });
+    this.bag = el('canvas', { class: 'bag', 'data-tip': 'Клик — высыпать весь пакет · ПКМ — горсть и другие варианты' });
     const tray = el('div', { class: 'box-tray' }, el('div', { class: 'tray-inner' }, this.bag));
     const scene = el('div', { class: 'box-scene' + (this.opened ? ' opened' : '') }, tray, lid);
-    const actions = el('div', { class: 'box-actions' });
-    if (!this.opened) {
-      actions.append(el('button', { class: 'btn primary big', onclick: () => this.open(scene, actions) }, '📦 Открыть коробку'));
-    } else this.fillActions(actions);
-    this.root.append(scene, actions,
-      el('div', { class: 'box-hint' }, this.opened ? 'Пакет можно высыпать целиком или горстями — остаток всегда в панели слева (Tab)' : 'Внутри — пакет с перемешанными кусочками'));
+    lid.setAttribute('data-tip', 'Нажми, чтобы открыть коробку');
+    lid.addEventListener('click', () => { if (!this.opened) this.open(scene); });
+    this.bag.addEventListener('click', (e) => { if (this.opened && e.button === 0) G.pour(C.boxCount()); });
+    this.bag.addEventListener('contextmenu', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      if (!this.opened) return;
+      const h = getSettings().handful;
+      contextMenu(e.clientX, e.clientY, [
+        { icon: 'box', label: 'Высыпать весь пакет', action: () => G.pour(C.boxCount()) },
+        { icon: 'spread', label: `Высыпать горсть (${Math.min(h, C.boxCount())})`, key: 'H', action: () => G.pour(h) },
+        C.state.options.noSpreadAll ? null : { icon: 'grid', label: 'Высыпать и разложить вокруг зоны сборки', action: () => { G.pour(C.boxCount()); setTimeout(() => G.spreadAllLoose(G.mainView), 1300); } },
+      ].filter(Boolean));
+    });
+    this.hint = el('div', { class: 'box-hint' }, this.hintText());
+    this.root.append(scene, this.hint);
     requestAnimationFrame(() => this.redrawBag());
   }
 
-  open(scene, actions) {
+  hintText() {
+    return this.opened
+      ? 'Нажми на пакет, чтобы высыпать всё · ПКМ по пакету или H — горсть · остаток всегда в панели слева (Tab)'
+      : 'Нажми на коробку, чтобы открыть';
+  }
+
+  open(scene) {
     this.opened = true;
     this.state = 'open';
     sfx.open();
     scene.classList.add('opened');
-    actions.innerHTML = '';
-    this.fillActions(actions);
-    this.root.querySelector('.box-hint').textContent = 'Пакет можно высыпать целиком или горстями — остаток всегда в панели слева (Tab)';
+    this.hint.textContent = this.hintText();
     this.game.saveLayout();
+    setTimeout(() => this.redrawBag(), 650);
   }
 
-  fillActions(actions) {
-    const G = this.game, C = G.client;
-    const h = getSettings().handful;
-    actions.append(...[
-      el('button', { class: 'btn primary big', onclick: () => G.pour(C.boxCount()) }, 'Высыпать пакет на стол'),
-      el('button', { class: 'btn big', onclick: () => G.pour(h) }, `Горсть (${Math.min(h, C.boxCount())})`),
-      C.state.options.noSpreadAll ? null : el('button', {
-        class: 'btn big', title: 'Высыпать и сразу аккуратно разложить вокруг зоны сборки',
-        onclick: () => { G.pour(C.boxCount()); setTimeout(() => G.spreadAllLoose(G.mainView), 1300); },
-      }, 'Высыпать и разложить'),
-    ].filter(Boolean));
+  // пакет перерисовываем, когда меняется зум: кусочки в нём такого же размера, как на столе
+  tick() {
+    if (this.state !== 'open' || !this.bag) return;
+    const z = this.game.mainView.cam.zoom;
+    if (!this.bagZoom || Math.abs(z / this.bagZoom - 1) > 0.03) this.redrawBag();
   }
 
   // точка на столе, откуда «летят» кусочки при высыпании
@@ -120,26 +128,37 @@ export class BoxOverlay {
     g.clip(bagPath);
     g.fillStyle = 'rgba(255,255,255,0.05)';
     g.fillRect(0, 0, W, H);
-    const lvl = art.levels[Math.min(2, art.levels.length - 1)], ls = 1 / (1 << Math.min(2, art.levels.length - 1));
-    const n = Math.min(160, C.geo.count);
-    const size = Math.min(C.geo.pw, C.geo.ph);
-    const target = Math.max(22, Math.min(40, Math.sqrt((W * H * 1.9) / n)));
-    const k = target / size;
+    // кусочки в пакете ровно такого размера, какими они будут на столе при текущем зуме
+    const size = Math.max(C.geo.pw, C.geo.ph);
+    const zoom = G.mainView.cam.zoom;
+    this.bagZoom = zoom;
+    const k = Math.max(zoom, 7 / size);
+    const pieceArea = (size * k) * (size * k);
+    const n = Math.min(C.geo.count, 1400, Math.ceil(((W - 16) * (H - top)) / pieceArea * 0.9));
+    const ratio = (art.scale || 1) / k;
+    const L = Math.max(0, Math.min(art.levels.length - 1, Math.floor(Math.log2(Math.max(1, ratio)))));
+    const lvl = art.levels[L], ls = 1 / (1 << L);
     let seed = 7;
     const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
     const back = backFill(g, S.backColor, S.backPattern);
-    for (let i = 0; i < n * 1.6; i++) {
-      const pid = Math.floor(rnd() * C.geo.count);
+    // перемешанный набор настоящих кусочков, каждый не больше одного раза
+    const ids = Array.from({ length: C.geo.count }, (_, i) => i);
+    for (let i = ids.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [ids[i], ids[j]] = [ids[j], ids[i]]; }
+    for (let i = 0; i < n * 1.8; i++) {
+      const pid = ids[i % ids.length];
       const sp = art.sprites[pid];
       const x = 8 + rnd() * (W - 16);
-      const y = top + 6 + Math.pow(rnd(), 0.55) * (H - top - 6);
+      const y = top + 6 + Math.pow(rnd(), 0.5) * (H - top - 6);
       g.save();
       g.translate(x, y);
-      g.rotate(rnd() * Math.PI * 2);
+      g.rotate(C.state.options.rotation ? rnd() * Math.PI * 2 : (rnd() - 0.5) * 0.5);
       g.scale(k, k);
       const p = C.geo.pieces[pid];
       g.translate(-p.center.x, -p.center.y);
-      if (C.state.options.flip && rnd() < 0.45) {
+      const down = C.state.options.flip && rnd() < 0.45;
+      if (down && art.backLevels) {
+        g.drawImage(art.backLevels[L][sp.atlas], sp.sx * ls, sp.sy * ls, sp.sw * ls, sp.sh * ls, sp.ox, sp.oy, sp.w, sp.h);
+      } else if (down) {
         g.fillStyle = back;
         g.fill(art.paths[pid]);
         g.strokeStyle = 'rgba(60,45,25,0.5)'; g.lineWidth = art.lw; g.stroke(art.paths[pid]);

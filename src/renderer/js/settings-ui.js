@@ -28,6 +28,7 @@ export function openSettings(game = null, startTab = 'theme') {
     ['perf', 'sparkle', 'Качество'],
   ];
   const nav = el('div', { class: 'set-nav' });
+  let M = null;
   const pane = el('div', { class: 'set-pane' });
   const body = el('div', { class: 'set-wrap' }, nav, pane);
   let current = startTab;
@@ -39,6 +40,11 @@ export function openSettings(game = null, startTab = 'theme') {
     pane.scrollTop = 0;
   };
   for (const [id, ic, name] of tabs) nav.append(el('button', { class: 'set-tab', 'data-tab': id, onclick: () => show(id) }, el('span', { html: iconSvg(ic, 18) }), name));
+  // читы и ограничения — это правила комнаты, они общие для всех и живут не здесь
+  if (game?.openRules) nav.append(el('button', {
+    class: 'set-tab', 'data-tip': 'Читы и ограничения — общие для всех игроков этой комнаты',
+    onclick: () => { M?.close(); setTimeout(() => game.openRules(), 200); },
+  }, el('span', { html: iconSvg('sliders', 18) }), 'Правила комнаты →'));
   nav.append(el('div', { class: 'tb-spacer' }),
     el('button', {
       class: 'set-tab danger', onclick: async () => {
@@ -48,8 +54,8 @@ export function openSettings(game = null, startTab = 'theme') {
         show(current);
       },
     }, el('span', { html: iconSvg('reset', 18) }), 'Сбросить всё'));
-  modal({
-    title: 'Внешний вид и настройки', width: 900, cls: 'settings-modal', body,
+  M = modal({
+    title: 'Мои настройки (только у меня)', width: 900, cls: 'settings-modal', body,
     onClose: () => { if (game) game.client.send({ t: 'profile', name: getSettings().nickname, color: getSettings().color }); },
   });
   show(current);

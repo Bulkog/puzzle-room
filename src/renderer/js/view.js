@@ -124,7 +124,15 @@ export class View {
     this.game.dirty();
   }
   fitBoard() { this.fit(this.game.client.board, 0.02); }
-  fitAll() { this.fit(this.game.client.tableBounds(this.table) || this.game.client.board); }
+  fitAll() {
+    const C = this.game.client;
+    let b = C.tableBounds(this.table);
+    if (!b && this.table === 'main') { // стол пуст (всё в коробке) — показываем зону сборки с запасом
+      const A = C.assembly, m = (A.x1 - A.x0) * 0.35;
+      b = { x0: A.x0 - m, y0: A.y0 - m, x1: A.x1 + m, y1: A.y1 + m };
+    }
+    this.fit(b || C.board);
+  }
 
   // 9 частей стола: 0..8 слева-направо, сверху-вниз
   jumpSection(i) {

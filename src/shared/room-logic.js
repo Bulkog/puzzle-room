@@ -49,7 +49,9 @@ export const RIGHTS = {
 export const DEFAULT_RIGHTS = { move: true, lock: true, flip: true, tables: true, pour: true, rules: false, chat: true };
 
 // Стол: в 2 раза больше картинки по каждой стороне, центр (0,0) — зона сборки
-export function boardFor(width, height, scale = 2) {
+// стол как на jiggie: много места вокруг зоны сборки
+export const BOARD_SCALE = 3.6;
+export function boardFor(width, height, scale = BOARD_SCALE) {
   return { x0: -width * scale / 2, y0: -height * scale / 2, x1: width * scale / 2, y1: height * scale / 2 };
 }
 export function assemblyFor(width, height) {
@@ -170,9 +172,11 @@ export function createRoomState(o) {
 export function migrateState(s) {
   s.options = { ...DEFAULT_OPTIONS, ...(s.options || {}) };
   if (s.options.flipPercent) { s.options.flip = true; delete s.options.flipPercent; }
-  if (!s.board) {
+  {
+    // старые комнаты со столом 2× картинки — расширяем до нового размера (кусочки остаются где лежали)
     const b = boardFor(s.image.width, s.image.height);
-    s.board = b;
+    const o = s.board || b;
+    s.board = { x0: Math.min(o.x0, b.x0), y0: Math.min(o.y0, b.y0), x1: Math.max(o.x1, b.x1), y1: Math.max(o.y1, b.y1) };
   }
   if (!s.assembly) s.assembly = assemblyFor(s.image.width, s.image.height);
   if (!s.perms) s.perms = { default: { ...DEFAULT_RIGHTS }, byName: {} };

@@ -314,7 +314,11 @@ input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; f
 .lid-band { position: absolute; left: 10px; right: 10px; bottom: 10px; padding: 26px 18px 12px; background: linear-gradient(transparent, rgba(0,0,0,.85)); border-radius: 0 0 6px 6px; color: #fff; }
 .lid-name { font-size: 22px; font-weight: 800; text-shadow: 0 2px 8px #000; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lid-meta { font-size: 12px; opacity: .85; margin-top: 2px; }
-.box-actions { display: flex; gap: 12px; flex-wrap: wrap; justify-content: center; }
+.box-lid { cursor: pointer; transition: transform .8s cubic-bezier(.5,-.15,.3,1.1), left .8s cubic-bezier(.5,-.15,.3,1.1), filter .2s; }
+.box-scene:not(.opened) .box-lid:hover { filter: brightness(1.06); transform: rotateX(14deg) translateY(-6px); }
+.box-scene.opened .box-lid { cursor: default; pointer-events: none; }
+.box-scene.opened .bag { cursor: pointer; }
+.box-scene.opened .bag:hover { filter: drop-shadow(0 10px 18px rgba(0,0,0,.55)) brightness(1.08); transform: translateY(-3px); }
 .box-hint { color: rgba(255,255,255,.75); font-size: 13px; text-shadow: 0 1px 3px #000; }
 
 /* таблицы */
