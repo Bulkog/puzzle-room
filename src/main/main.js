@@ -228,8 +228,6 @@ app.whenReady().then(() => {
   ipcMain.handle('gallery:savePacks', (_e, packs) => gallery.savePacks(packs));
   const sendBooruProg = (p) => { if (win && !win.isDestroyed()) win.webContents.send('gallery:booruProgress', p); };
   gallery.setBooruListener(sendBooruProg);
-  ipcMain.handle('gallery:lookupTags', (_e, ids, opts = {}) => gallery.lookupBooruTags(ids, opts || {}, sendBooruProg));
-  ipcMain.handle('gallery:downloadBooru', (_e, opts = {}) => gallery.downloadFromBooru(opts || {}, sendBooruProg));
   ipcMain.handle('gallery:cancelBooru', (_e, jobId = null) => gallery.cancelBooruJob(jobId));
   ipcMain.handle('gallery:booruQueueState', () => gallery.getBooruQueueState());
   ipcMain.handle('gallery:booruEnqueueDownload', (_e, opts = {}) => gallery.enqueueBooruDownload(opts || {}));

@@ -314,7 +314,7 @@ const BUILD = {
   controls() {
     const root = el('div', {});
     const S = getSettings();
-    const curNav = S.keyNavMode || (S.boardKeys ? 'zones' : 'wasd');
+    const curNav = S.keyNavMode;
     const curGrab = S.keymap?.grab || ['KeyG'];
     const presetCards = el('div', { class: 'ctrl-presets' }, ...CONTROL_PRESETS.map((p) => {
       const pGrab = p.patch.keymap?.grab || ['KeyG'];
@@ -347,7 +347,7 @@ const BUILD = {
         row('Drag threshold', slider('dragThreshold', 1, 12, 1, (v) => v + ' px'), 'Pixels of movement before a click becomes a drag'),
       ),
       section('Keyboard',
-        row('Table navigation keys', segmented('keyNavMode', [['wasd', 'Smooth pan (rebindable)'], ['zones', '9-zone jump'], ['off', 'Off']], (v) => setSettings({ boardKeys: v === 'zones' })), 'Pan keys (W/A/S/D) and rotate keys (Q/E) can all be remapped in Keybindings · Shift pans faster'),
+        row('Table navigation keys', segmented('keyNavMode', [['wasd', 'Smooth pan (rebindable)'], ['zones', '9-zone jump'], ['off', 'Off']]), 'Pan keys (W/A/S/D) and rotate keys (Q/E) can all be remapped in Keybindings · Shift pans faster'),
         row('Keyboard pan speed', slider('panSpeed', 0.2, 5, 0.1, (v) => '×' + v.toFixed(1)), 'Camera movement speed when holding pan keys (Shift gives ×1.85 boost)'),
         row('Keyboard LMB mode', segmented('keyGrabMode', [['hold', 'Hold like mouse'], ['toggle', 'Tap to pick / drop']]), 'Use Left Mouse key (G / Space) to drag pieces or draw a selection box on empty space, and Right Mouse key (C) to pan the table with a trackpad'),
         row('Handful size (H)', (() => {
@@ -482,8 +482,8 @@ const BUILD = {
         row('Default room rules', segmented('defaultRulePreset', RULE_PRESETS.map((p) => [p.id, p.name])), 'Initial helpers preset selected when creating a new puzzle room'),
       ),
       section('Library & Gallery',
-        row('Show names on puzzle cards', toggle('showPuzzleNames'), 'Hidden by default for a cleaner card grid; hover still shows the name'),
-        row('Show names on gallery cards', toggle('showGalleryNames'), 'Hidden by default so file hashes do not clutter the gallery'),
+        row('Show names on puzzle cards', toggle('showPuzzleNames'), 'When off, the name shows on hover'),
+        row('Show names on gallery cards', toggle('showGalleryNames'), 'When off, the name shows on hover'),
       ),
       section('HUD and overlays',
         row('Player list', toggle('showUserList')),

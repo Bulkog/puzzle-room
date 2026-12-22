@@ -90,7 +90,7 @@ await js(win, `__pr.setSettings({ language: 'uk' })`);
 await sleep(200);
 check(await js(win, `document.body.textContent.includes('Новий пазл')`), 'украинский язык переключается на лету');
 await shot(win, '00-lobby-uk');
-await js(win, `__pr.setSettings({ language: 'ru', defaultRulePreset: 'all' })`); // дальше тест проверяет русские подписи и помощники
+await js(win, `__pr.setSettings({ language: 'ru' })`); // дальше тест проверяет русские подписи
 await sleep(200);
 check(await js(win, `document.body.textContent.includes('Новый пазл')`), 'обратно на русский');
 await shot(win, '01-lobby-empty');
@@ -266,6 +266,7 @@ await shot(win, '05-rect-selection');
   const inside = held.every(c => c.x <= B.x1 && c.x >= B.x0);
   const same = after.every((c, i) => Math.hypot(c.x - held[i].x, c.y - held[i].y) < 2);
   const spreadKept = Math.abs((after[0].x - after[1].x)) + Math.abs(after[0].y - after[1].y) > 10;
+  if (!(inside && same && spreadKept)) log('край стола:', JSON.stringify({ inside, same, spreadKept, held, after, B }));
   check(inside && same && spreadKept, 'за краем стола кусочки прижимаются к краю и остаются там же после отпускания');
   await shot(win, '05b-edge');
 }
@@ -394,7 +395,7 @@ await js(win, `(() => { const s = JSON.parse(localStorage.getItem('puzzleroom.se
 }
 await js(win, `__pr.client.send({t:'options', patch:{ noEdgeHighlight: true, noAutoColor: true }})`);
 await sleep(500);
-check(await js(win, `__pr.game.btnEdges.style.display === 'none' && !__pr.game.sortItems().some(i => i && i.label && i.label.includes('by color'))`), 'читы выключаются правилами: кнопка краёв скрыта, сортировки по цвету нет в меню');
+check(await js(win, `__pr.game.btnEdges.style.display === 'none' && !__pr.game.sortItems().some(i => i && i.label && /colou?r/i.test(i.label))`), 'читы выключаются правилами: кнопка краёв скрыта, сортировки по цвету нет в меню');
 await js(win, `__pr.client.send({t:'options', patch:{ noEdgeHighlight: false, noAutoColor: false }})`);
 await js(win, `__pr.game.pocket.toggle(true)`);
 await sleep(800);
@@ -452,11 +453,12 @@ check(lan.port === 47811, 'комната открыта для сети на п
 // защита: без секретного ключа на локальный вход (права хозяина) не пустит; флуд по сети обрывается
 {
   const r = await js(win, `(async () => {
+    const { PROTOCOL_VERSION } = await import('../shared/room-logic.js');
     const u = new URL(__pr.client.url); u.search = '';
     const noKey = await new Promise((res) => { const w = new WebSocket(u.toString()); w.onclose = (e) => res(e.code); w.onopen = () => {}; setTimeout(() => res('open'), 3000); });
     const flood = await new Promise((res) => {
       const w = new WebSocket('ws://127.0.0.1:47811');
-      w.onopen = () => { w.send(JSON.stringify({ t: 'hello', proto: 3, name: 'Флудер' })); const big = JSON.stringify({ t: 'cursor', x: 1, y: 1 }); const iv = setInterval(() => { for (let i = 0; i < 400; i++) w.send(big); }, 50); setTimeout(() => clearInterval(iv), 9000); };
+      w.onopen = () => { w.send(JSON.stringify({ t: 'hello', proto: PROTOCOL_VERSION, name: 'Флудер' })); const big = JSON.stringify({ t: 'cursor', x: 1, y: 1 }); const iv = setInterval(() => { if (w.readyState === 1) for (let i = 0; i < 400; i++) w.send(big); }, 50); setTimeout(() => clearInterval(iv), 9000); };
       w.onclose = (e) => res(e.code);
       setTimeout(() => res('still open'), 10000);
     });

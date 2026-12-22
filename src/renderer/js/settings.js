@@ -54,11 +54,10 @@ export const THEMES = {
 export const DEFAULTS = {
   // профиль
   language: 'en',
-  defaultRulePreset: 'fair', // fair | normal | assisted | all
-  defaultCreateMode: 'random', // random | exact
-  showPuzzleNames: false,      // show names on puzzle cards (off by default)
+  defaultRulePreset: 'all',    // fair | normal | assisted | all
+  defaultCreateMode: 'exact',  // random | exact
+  showPuzzleNames: true,       // names on puzzle cards
   showGalleryNames: false,     // show file names on gallery cards (off by default)
-  booruCreds: {},              // optional per-site API credentials for Booru downloads
   dismissedHolidays: [],
   nickname: '',
   color: '#e9a84c',
@@ -115,11 +114,9 @@ export const DEFAULTS = {
   maxZoom: 4,
   rotateWithClicks: true,
   clickRotate: true,       // клик по кусочку: ЛКМ - повернуть влево, ПКМ - вправо
-  keyNavMode: 'wasd',      // wasd (smooth pan) | zones (QWEASDZXC 9-zone jump) | off
-  wasdRotateQE: true,      // Q/E rotate pieces while in WASD camera mode
+  keyNavMode: 'zones',     // zones (QWEASDZXC jump over the table, like on jiggie) | wasd (smooth pan) | off
   panSpeed: 1,             // smooth keyboard pan speed multiplier
   keyGrabMode: 'hold',     // hold (acts like LMB) | toggle (tap to pick / drop)
-  boardKeys: false,        // legacy alias kept in sync with keyNavMode === 'zones'
   // звук
   sound: true,
   volume: 0.6,
@@ -226,22 +223,14 @@ export function getSettings() {
       cache.settingsRev = 3;
     }
     if ((cache.settingsRev || 0) < 4) {
-      cache.defaultCreateMode = 'random';
-      cache.keyNavMode = 'wasd';
-      cache.wasdRotateQE = true;
-      cache.keyGrabMode = 'toggle';
-      cache.panSpeed = 1;
-      cache.boardKeys = false;
-      if (cache.libraryView && typeof cache.libraryView === 'object') {
-        cache.libraryView.hideCompleted = false;
-        if (cache.libraryView.status === 'all') cache.libraryView.status = 'playing';
-      }
-      cache.settingsRev = 4;
+      // раньше была только галочка «прыжки по столу»: выключенная остаётся выключенной
+      cache.keyNavMode = cache.boardKeys === false ? 'off' : 'zones';
+      if (cache.libraryView && typeof cache.libraryView === 'object') cache.libraryView.hideCompleted = false;
     }
-    if ((cache.settingsRev || 0) < 5) {
-      cache.showPuzzleNames = false;
-      cache.showGalleryNames = false;
-      cache.settingsRev = 5;
+    if ((cache.settingsRev || 0) < 6) {
+      // лишнее из прошлых версий
+      for (const k of ['boardKeys', 'wasdRotateQE', 'booruCreds']) delete cache[k];
+      cache.settingsRev = 6;
     }
   }
   return cache;

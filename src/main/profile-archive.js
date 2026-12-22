@@ -13,7 +13,7 @@ import crypto from 'node:crypto';
 import { createProfile, migrateProfile, levelFromXp } from '../shared/profile-logic.js';
 import { migrateState } from '../shared/room-logic.js';
 import { sanitizeFolders } from '../shared/library-logic.js';
-import { sanitizeGalleryPacks } from '../shared/gallery-logic.js';
+import { sanitizeGalleryPacks, sanitizeGalleryItem, extForMime } from '../shared/gallery-logic.js';
 
 export const ARCHIVE_MAGIC = Buffer.from('PRPF', 'ascii');
 export const ARCHIVE_VERSION = 1;
@@ -742,6 +742,47 @@ function uniqueRoomId(roomsDir, preferredId) {
   return Date.now().toString(36) + '-' + crypto.randomBytes(6).toString('hex');
 }
 
+// Image gallery & packs: merges into what the profile already has, duplicates are found by SHA-256
+function importGallery(fd, blobBase, manifest, galDir, isNew) {
+  const filesDir = path.join(galDir, 'files');
+  const thumbsDir = path.join(galDir, 'thumbs');
+  const idxPath = path.join(galDir, 'index.json');
+  fs.mkdirSync(filesDir, { recursive: true });
+  fs.mkdirSync(thumbsDir, { recursive: true });
+
+  const cur = { v: 1, packs: [], items: [] };
+  if (!isNew && fs.existsSync(idxPath)) {
+    const parsed = JSON.parse(fs.readFileSync(idxPath, 'utf8'));
+    cur.packs = sanitizeGalleryPacks(parsed.packs);
+    cur.items = (Array.isArray(parsed.items) ? parsed.items : []).map(sanitizeGalleryItem).filter(Boolean);
+  }
+  const have = new Set(cur.packs.map((pk) => pk.id));
+  cur.packs = sanitizeGalleryPacks([...cur.packs, ...sanitizeGalleryPacks(manifest.gallery.packs).filter((pk) => !have.has(pk.id))]);
+  const packIds = new Set(cur.packs.map((pk) => pk.id));
+  const seenSha = new Set(cur.items.map((x) => x.sha256).filter(Boolean));
+  const seenIds = new Set(cur.items.map((x) => x.id));
+  let count = 0;
+  for (const it of Array.isArray(manifest.gallery.items) ? manifest.gallery.items : []) {
+    const fileBlob = typeof it?.blobs?.file === 'string' && Object.hasOwn(manifest.blobs, it.blobs.file) ? it.blobs.file : null;
+    const thumbBlob = typeof it?.blobs?.thumb === 'string' && Object.hasOwn(manifest.blobs, it.blobs.thumb) ? it.blobs.thumb : null;
+    const gid = 'g_' + Date.now().toString(36) + '_' + crypto.randomBytes(4).toString('hex');
+    const src = sanitizeGalleryItem({ ...it, id: validRoomId(it?.id) && !seenIds.has(it.id) ? it.id : gid });
+    if (!fileBlob || !src || (src.sha256 && seenSha.has(src.sha256))) continue;
+    const file = `${src.id}.${extForMime(src.mime)}`;
+    const thumb = thumbBlob ? `${src.id}.jpg` : null;
+    copyBlobToFile(fd, blobBase, manifest.blobs, fileBlob, path.join(filesDir, file));
+    if (thumb) copyBlobToFile(fd, blobBase, manifest.blobs, thumbBlob, path.join(thumbsDir, thumb));
+    seenIds.add(src.id);
+    if (src.sha256) seenSha.add(src.sha256);
+    cur.items.push({ ...src, file, thumb, packId: packIds.has(src.packId) ? src.packId : null });
+    count++;
+  }
+  const tmp = idxPath + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(cur, null, 2));
+  fs.renameSync(tmp, idxPath);
+  return count;
+}
+
 // Импорт профиля из файла PRPF
 export function importProfileArchive(profileStorage, filePath, options = {}) {
   const { fd, blobBase, manifest } = openArchiveForRead(filePath);
@@ -854,6 +895,7 @@ export function importProfileArchive(profileStorage, filePath, options = {}) {
 
     // Комнаты с картинками
     let importedRoomsCount = 0;
+    let importedGalleryCount = 0;
     try {
       if (doRooms && Array.isArray(manifest.rooms)) {
         for (const r of manifest.rooms) {
@@ -870,6 +912,7 @@ export function importProfileArchive(profileStorage, filePath, options = {}) {
 
             const imageFile = safeImageFile(r.imageFile || state.image?.file, 'image.jpg');
             state.image = { ...(state.image || {}), file: imageFile };
+            delete state.image.galleryId; // картинка едет вместе с комнатой, ссылка вела в чужую галерею
             copyBlobToFile(fd, blobBase, manifest.blobs, r.blobs.image, path.join(roomDir, imageFile));
 
             if (r.blobs.thumb) {
@@ -896,71 +939,15 @@ export function importProfileArchive(profileStorage, filePath, options = {}) {
           }
         }
       }
+      if (doGallery && manifest.gallery && typeof manifest.gallery === 'object') {
+        importedGalleryCount = importGallery(fd, blobBase, manifest, profileStorage.galleryDir(clean.id), isNew);
+      }
     } catch (e) {
       if (isNew) {
         profileStorage._removeAvatarFile(clean);
         try { fs.rmSync(path.join(profileStorage.baseDir, clean.id), { recursive: true, force: true }); } catch {}
       }
       throw e;
-    }
-
-    // Image gallery & packs (merges cleanly with SHA-256 deduplication)
-    let importedGalleryCount = 0;
-    if (doGallery && manifest.gallery && typeof manifest.gallery === 'object') {
-      const galDir = profileStorage.galleryDir(clean.id);
-      const filesDir = path.join(galDir, 'files');
-      const thumbsDir = path.join(galDir, 'thumbs');
-      const idxPath = path.join(galDir, 'index.json');
-      fs.mkdirSync(filesDir, { recursive: true });
-      fs.mkdirSync(thumbsDir, { recursive: true });
-
-      let curGal = { v: 1, packs: [], items: [] };
-      if (!isNew && fs.existsSync(idxPath)) {
-        try {
-          const parsed = JSON.parse(fs.readFileSync(idxPath, 'utf8'));
-          curGal = {
-            v: 1,
-            packs: sanitizeGalleryPacks(parsed.packs),
-            items: Array.isArray(parsed.items) ? parsed.items : [],
-          };
-        } catch {}
-      }
-      const existingPackIds = new Set(curGal.packs.map((pk) => pk.id));
-      for (const pk of sanitizeGalleryPacks(manifest.gallery.packs)) {
-        if (!existingPackIds.has(pk.id)) {
-          curGal.packs.push(pk);
-          existingPackIds.add(pk.id);
-        }
-      }
-      curGal.packs = sanitizeGalleryPacks(curGal.packs);
-
-      const seenSha = new Set(curGal.items.map((x) => x.sha256).filter(Boolean));
-      const seenIds = new Set(curGal.items.map((x) => x.id));
-      for (const it of Array.isArray(manifest.gallery.items) ? manifest.gallery.items : []) {
-        if (!it?.blobs?.file || !manifest.blobs?.[it.blobs.file]) continue;
-        if (it.sha256 && seenSha.has(it.sha256)) continue;
-        let gid = validRoomId(it.id) && !seenIds.has(it.id) ? it.id : ('g_' + Date.now().toString(36) + '_' + crypto.randomBytes(3).toString('hex'));
-        seenIds.add(gid);
-        if (it.sha256) seenSha.add(it.sha256);
-        const origExt = path.extname(safeImageFile(it.file, 'img.jpg')) || '.jpg';
-        const destFile = gid + origExt;
-        copyBlobToFile(fd, blobBase, manifest.blobs, it.blobs.file, path.join(filesDir, destFile));
-        let destThumb = null;
-        if (it.blobs.thumb && manifest.blobs?.[it.blobs.thumb]) {
-          destThumb = gid + '.jpg';
-          copyBlobToFile(fd, blobBase, manifest.blobs, it.blobs.thumb, path.join(thumbsDir, destThumb));
-        }
-        const { blobs: _b, ...cleanItem } = it;
-        curGal.items.push({
-          ...cleanItem,
-          id: gid,
-          file: destFile,
-          thumb: destThumb,
-          packId: cleanItem.packId && existingPackIds.has(cleanItem.packId) ? cleanItem.packId : null,
-        });
-        importedGalleryCount++;
-      }
-      fs.writeFileSync(idxPath, JSON.stringify(curGal, null, 2));
     }
 
     if (isNew) {

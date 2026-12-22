@@ -6,6 +6,8 @@ import { getLocalRoomSession } from './platform-mobile.js';
 
 export { MAIN_TABLE, BOX };
 
+const hex = (u8) => Array.from(u8, (b) => b.toString(16).padStart(2, '0')).join('');
+
 class Emitter {
   constructor() { this.h = new Map(); }
   on(ev, fn) { if (!this.h.has(ev)) this.h.set(ev, new Set()); this.h.get(ev).add(fn); return () => this.h.get(ev)?.delete(fn); }
@@ -26,58 +28,87 @@ export class Client extends Emitter {
     this.closedByUs = false;
   }
 
-  connect(url, profile) {
+  /**
+   * Подключиться и дождаться всего нужного для игры: состояния комнаты и картинки.
+   * onProgress(0..1) - сколько картинки уже пришло (по медленной сети это может быть минута).
+   */
+  connect(url, profile, { onProgress = null } = {}) {
     this.url = url;
-    if (typeof url === 'string' && url.startsWith('local://')) {
-      const roomId = url.slice('local://'.length);
-      const sess = getLocalRoomSession(roomId);
-      if (!sess) return Promise.reject(new Error('Local room session not found'));
-      this.localSession = sess;
-      return new Promise((resolve, reject) => {
-        let settled = false;
-        sess.onMsg = async (m) => {
-          if (m.t === 'welcome') {
-            try {
-              await this.init(m);
-              settled = true;
-              resolve(this);
-            } catch (e) { settled = true; reject(e); }
-            return;
-          }
-          this.handle(m);
-        };
-        sess.receive({ t: 'hello', proto: PROTOCOL_VERSION, name: profile.name, color: profile.color, card: profile.card || null });
-      });
-    }
+    const hello = { t: 'hello', proto: PROTOCOL_VERSION, name: profile.name, color: profile.color, card: profile.card || null };
     return new Promise((resolve, reject) => {
-      let settled = false;
+      let settled = false, welcome = null, image = null, started = false;
+      const early = []; // пришло, пока комната ещё готовится
+      const idle = { timer: 0, wait: (ms) => { clearTimeout(idle.timer); if (ms) idle.timer = setTimeout(() => fail('No answer from the host. Check the IP, the port and that the room is open to the network.'), ms); } };
+      const fail = (text) => {
+        if (settled) return;
+        settled = true;
+        idle.wait(0);
+        this.closedByUs = true;
+        try { this.ws?.close(); } catch {}
+        reject(new Error(text));
+      };
+      const ready = async () => {
+        if (started || !welcome || !image || image.got < image.size + image.backSize) return;
+        started = true;
+        idle.wait(0);
+        try {
+          const cut = (parts, mime) => (parts.length ? new Blob(parts, { type: mime }) : null);
+          await this.init(welcome, {
+            mime: image.mime,
+            blob: image.blob || cut(image.front, image.mime),
+            backBlob: image.backBlob || cut(image.back, 'image/jpeg'),
+          });
+        } catch (e) { fail(e.message); return; }
+        if (settled) return;
+        settled = true;
+        this.live = true;
+        for (const m of early) this.handle(m);
+        resolve(this);
+      };
+      const onJson = (m) => {
+        if (this.live) { this.handle(m); return; }
+        if (m.t === 'error' && m.fatal) { fail(m.text); return; }
+        if (m.t === 'kicked') { fail(m.reason || 'Connection closed'); return; }
+        if (m.t === 'welcome') welcome = m;
+        else if (m.t === 'image') image = { mime: m.mime, size: m.size || 0, backSize: m.backSize || 0, blob: m.blob, backBlob: m.backBlob, front: [], back: [], got: 0 };
+        else { early.push(m); return; }
+        ready();
+      };
+      const onBinary = (buf) => {
+        const kind = new Uint8Array(buf, 0, 1)[0];
+        if (kind === 3) { this.emit('mediaBytes', { mid: hex(new Uint8Array(buf, 1, 8)), bytes: new Uint8Array(buf, 9) }); return; }
+        if (!image || this.live) return;
+        const part = new Uint8Array(buf, 1);
+        (kind === 2 ? image.back : image.front).push(part);
+        image.got += part.length;
+        onProgress?.(Math.min(1, image.got / Math.max(1, image.size + image.backSize)));
+        ready();
+      };
+
+      if (typeof url === 'string' && url.startsWith('local://')) {
+        const sess = getLocalRoomSession(url.slice('local://'.length));
+        if (!sess) { fail('Local room session not found'); return; }
+        this.localSession = sess;
+        sess.connect(onJson);
+        sess.receive(hello);
+        return;
+      }
       const ws = new WebSocket(url);
+      ws.binaryType = 'arraybuffer';
       this.ws = ws;
-      const timer = setTimeout(() => {
-        if (!settled) { settled = true; reject(new Error('No answer from the host. Check the IP, the port and that the room is open to the network.')); try { ws.close(); } catch {} }
-      }, 15000);
-      ws.onopen = () => ws.send(JSON.stringify({ t: 'hello', proto: PROTOCOL_VERSION, name: profile.name, color: profile.color, card: profile.card || null }));
-      ws.onerror = () => {
-        if (!settled) { settled = true; clearTimeout(timer); reject(new Error('Couldn\'t connect. Check the IP and port, and that your friend\'s room is open to the network.')); }
-      };
+      idle.wait(15000);
+      ws.onopen = () => ws.send(JSON.stringify(hello));
+      ws.onerror = () => fail('Couldn\'t connect. Check the IP and port, and that your friend\'s room is open to the network.');
       ws.onclose = () => {
-        clearTimeout(timer);
-        if (!settled) { settled = true; reject(new Error('Connection closed')); return; }
-        if (!this.closedByUs) this.emit('close');
+        fail('Connection closed');
+        if (this.live && !this.closedByUs) { this.live = false; this.emit('close'); }
       };
-      ws.onmessage = async (ev) => {
+      ws.onmessage = (ev) => {
+        if (!settled && !started) idle.wait(30000); // пока что-то приходит - ждём
+        if (typeof ev.data !== 'string') { onBinary(ev.data); return; }
         let m;
         try { m = JSON.parse(ev.data); } catch { return; }
-        if (m.t === 'welcome') {
-          try {
-            await this.init(m);
-            settled = true; clearTimeout(timer);
-            resolve(this);
-          } catch (e) { settled = true; clearTimeout(timer); reject(e); }
-          return;
-        }
-        if (m.t === 'error' && m.fatal && !settled) { settled = true; clearTimeout(timer); reject(new Error(m.text)); return; }
-        this.handle(m);
+        onJson(m);
       };
     });
   }
@@ -85,15 +116,15 @@ export class Client extends Emitter {
   close() {
     this.closedByUs = true;
     try { this.ws?.close(); } catch {}
-    if (this.localSession) {
-      this.localSession.onMsg = null;
-      this.localSession = null;
-    }
+    this.localSession?.disconnect();
+    this.localSession = null;
     if (this.video) {
       try { this.video.pause(); this.video.removeAttribute('src'); this.video.load(); } catch {}
       this.video = null;
     }
-    if (this.videoUrl) { try { URL.revokeObjectURL(this.videoUrl); } catch {} this.videoUrl = null; }
+    this.live = false;
+    for (const u of this.objUrls || []) URL.revokeObjectURL(u);
+    this.objUrls = [];
   }
 
   send(m) {
@@ -110,89 +141,69 @@ export class Client extends Emitter {
     });
   }
 
-  async init(m) {
+  async init(m, media) {
     this.you = m.you;
     if (m.now) this.serverNow = m.now;
     this.isHost = !!m.host;
     this.players = m.players || [];
     this.setState(m.state);
-    // картинка или видео (и вторая - на обороте, если пазл двусторонний)
-    const decodeB64 = (b64, mime) => {
-      const bin = atob(b64);
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      return URL.createObjectURL(new Blob([bytes], { type: mime }));
-    };
-    const toObjUrl = (blobOrB64, mime) => (blobOrB64 instanceof Blob ? URL.createObjectURL(blobOrB64) : decodeB64(blobOrB64, mime));
-    const loadImg = async (blobOrB64, mime) => {
-      const url = toObjUrl(blobOrB64, mime);
-      const img = await new Promise((res, rej) => {
-        const im = new Image();
-        im.onload = () => res(im);
-        im.onerror = () => rej(new Error('Couldn\'t load the room\'s picture'));
-        im.src = url;
-      });
-      return { url, img };
-    };
-    const imgMeta = this.state.image || {};
-    const targetW = imgMeta.width || 0;
-    const targetH = imgMeta.height || 0;
-    const crop = imgMeta.crop && imgMeta.crop.w > 0 && imgMeta.crop.h > 0 ? imgMeta.crop : null;
-    const frontSrc = m.image.blob || m.image.data;
+    this.objUrls = [];
+    const objUrl = (blob) => { const u = URL.createObjectURL(blob); this.objUrls.push(u); return u; };
+    const loadImg = (url) => new Promise((res, rej) => {
+      const im = new Image();
+      im.onload = () => res(im);
+      im.onerror = () => rej(new Error('Couldn\'t load the room\'s picture'));
+      im.src = url;
+    });
+    const meta = this.state.image || {};
+    const W = meta.width || 0, H = meta.height || 0;
+    const crop = meta.crop && meta.crop.w > 0 && meta.crop.h > 0 ? meta.crop : null;
+    const url = objUrl(media.blob);
 
-    if (String(m.image.mime || '').toLowerCase().startsWith('video/')) {
-      const url = toObjUrl(frontSrc, m.image.mime);
+    if (/^video\//i.test(media.mime || '')) {
       const vid = document.createElement('video');
       vid.muted = true;
       vid.loop = true;
       vid.playsInline = true;
       vid.preload = 'auto';
-      vid.src = url;
-      await new Promise((res, rej) => {
-        const ok = () => { cleanup(); res(); };
-        const err = () => { cleanup(); rej(new Error('Couldn\'t load the room\'s video')); };
-        const cleanup = () => { vid.removeEventListener('loadeddata', ok); vid.removeEventListener('error', err); };
-        vid.addEventListener('loadeddata', ok, { once: true });
-        vid.addEventListener('error', err, { once: true });
-      });
-      const cw = targetW || vid.videoWidth || 640;
-      const ch = targetH || vid.videoHeight || 480;
-      const cv = document.createElement('canvas');
-      cv.width = cw; cv.height = ch;
-      const ctx = cv.getContext('2d');
       this.video = vid;
-      this.videoUrl = url;
+      await new Promise((res, rej) => {
+        vid.onloadeddata = res;
+        vid.onerror = () => rej(new Error('Couldn\'t load the room\'s video'));
+        vid.src = url;
+      });
+      const cv = document.createElement('canvas');
+      cv.width = W || vid.videoWidth || 640; cv.height = H || vid.videoHeight || 480;
       this._videoCanvas = cv;
-      this._videoCtx = ctx;
-      this._videoCrop = crop || { x: 0, y: 0, w: vid.videoWidth || cw, h: vid.videoHeight || ch };
+      this._videoCtx = cv.getContext('2d');
+      this._videoCrop = crop || { x: 0, y: 0, w: vid.videoWidth || cv.width, h: vid.videoHeight || cv.height };
       this.image = cv;
       this.updateVideoFrame();
       this.imageUrl = cv.toDataURL('image/jpeg', 0.85);
       vid.play().catch(() => {});
     } else {
-      const front = await loadImg(frontSrc, m.image.mime);
-      const needTransform = crop || (targetW && targetH && (front.img.naturalWidth !== targetW || front.img.naturalHeight !== targetH));
-      if (needTransform && targetW > 0 && targetH > 0) {
+      const img = await loadImg(url);
+      if (W > 0 && H > 0 && (crop || img.naturalWidth !== W || img.naturalHeight !== H)) {
+        // в комнате хранится исходная картинка, а пазл сделан из её части или в другом размере
         const cv = document.createElement('canvas');
-        cv.width = targetW; cv.height = targetH;
+        cv.width = W; cv.height = H;
         const g = cv.getContext('2d');
-        g.fillStyle = '#ffffff'; g.fillRect(0, 0, targetW, targetH);
+        g.fillStyle = '#ffffff'; g.fillRect(0, 0, W, H);
         g.imageSmoothingQuality = 'high';
-        const sx = crop ? crop.x : 0;
-        const sy = crop ? crop.y : 0;
-        const sw = crop ? crop.w : front.img.naturalWidth;
-        const sh = crop ? crop.h : front.img.naturalHeight;
-        g.drawImage(front.img, sx, sy, sw, sh, 0, 0, targetW, targetH);
+        const c = crop || { x: 0, y: 0, w: img.naturalWidth, h: img.naturalHeight };
+        g.drawImage(img, c.x, c.y, c.w, c.h, 0, 0, W, H);
         this.image = cv;
-        this.imageUrl = cv.toDataURL('image/jpeg', 0.92);
-        try { URL.revokeObjectURL(front.url); } catch {}
+        const blob = await new Promise((res) => cv.toBlob(res, 'image/jpeg', 0.92));
+        this.imageUrl = blob ? objUrl(blob) : url;
       } else {
-        this.imageUrl = front.url;
-        this.image = front.img;
+        this.imageUrl = url;
+        this.image = img;
       }
     }
-    const backSrc = m.image.backBlob || m.image.back;
-    if (backSrc) { const b = await loadImg(backSrc, m.image.backMime || 'image/jpeg'); this.backImage = b.img; this.backImageUrl = b.url; }
+    if (media.backBlob) {
+      this.backImageUrl = objUrl(media.backBlob);
+      this.backImage = await loadImg(this.backImageUrl);
+    }
   }
 
   updateVideoFrame() {

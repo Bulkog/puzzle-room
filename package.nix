@@ -80,6 +80,7 @@ stdenv.mkDerivation {
   checkPhase = ''
     runHook preCheck
     node test/logic.test.js
+    node test/booru.test.js
     runHook postCheck
   '';
 

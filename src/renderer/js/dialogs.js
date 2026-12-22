@@ -4,7 +4,7 @@ import { CHEATS, RULE_PRESETS, matchRulePreset } from './rules.js';
 import { el, modal, toast, fmtTime, fmtDate, PALETTE, MARKERS, confirmBox } from './ui.js';
 import { iconSvg } from './icons.js';
 import { RIGHTS } from '../../shared/room-logic.js';
-import { ACTIONS, ZONE_ACTIONS, bindingsOf, zoneBindingsOf, prettyKey } from './keys.js';
+import { ACTIONS, ZONE_ACTIONS, activeBindingsOf, zoneBindingsOf, prettyKey } from './keys.js';
 import { getSettings, setSettings } from './settings.js';
 export { openSettings } from './settings-ui.js';
 import { sfx } from './sound.js';
@@ -154,6 +154,7 @@ export async function openInvite(game) {
       const row = el('div', { class: 'player' },
         pBtn, p.host ? el('span', { class: 'tag' }, 'host') : null, p.id === C.you ? el('span', { class: 'tag' }, 'you') : null);
       if (!C.isHost || p.host) return row;
+      row.append(el('button', { class: 'btn small', 'data-tip': 'Puts the pieces this player moved back where they were', onclick: () => C.send({ t: 'revert', id: p.id }), html: iconSvg('undo', 14) + '<span>Undo moves of the last 30 s</span>' }));
       row.append(el('button', { class: 'btn small danger', onclick: async () => { if (await confirmBox(`Kick ${p.name} from the room?`, 'Kick')) C.send({ t: 'kick', id: p.id }); }, html: iconSvg('kick', 14) + '<span>Kick</span>' }));
       const rights = el('div', { class: 'rights' }, ...Object.entries(RIGHTS).map(([k, label]) => {
         const i = el('input', { type: 'checkbox', checked: p.rights?.[k] !== false });
@@ -463,14 +464,14 @@ export function openHelp() {
   for (const [group, list] of ACTIONS) {
     rows.push(el('tr', { class: 'hk-head' }, el('td', { colspan: 2 }, group)));
     for (const [id, label] of list) {
-      const keys = bindingsOf(id);
+      const keys = activeBindingsOf(id);
       rows.push(el('tr', {}, el('td', {}, ...keys.map((k) => el('kbd', {}, prettyKey(k)))), el('td', {}, label)));
     }
   }
-  const zKeys = ZONE_ACTIONS.map(([id]) => zoneBindingsOf(id)[0]).filter(Boolean).map(prettyKey).join(' ');
+  const zKeys = getSettings().keyNavMode !== 'zones' ? '' : ZONE_ACTIONS.map(([id]) => zoneBindingsOf(id)[0]).filter(Boolean).map(prettyKey).join(' ');
   if (zKeys) {
-    rows.push(el('tr', { class: 'hk-head' }, el('td', { colspan: 2 }, 'Table zones (9-zone jump mode)')),
-      el('tr', {}, el('td', {}, el('kbd', {}, zKeys)), el('td', {}, '9 table zones (in 9-zone jump mode)')));
+    rows.push(el('tr', { class: 'hk-head' }, el('td', { colspan: 2 }, 'Table zones')),
+      el('tr', {}, el('td', {}, el('kbd', {}, zKeys)), el('td', {}, 'Jump to one of the 9 parts of the table')));
   }
   modal({
     title: 'Controls', width: 660, cls: 'help',

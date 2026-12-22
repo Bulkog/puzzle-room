@@ -9,6 +9,12 @@ import crypto from 'node:crypto';
 export const MAX_TRACK_BYTES = 40 * 1024 * 1024; // 40 МБ на файл
 const MAX_QUEUE = 50;
 const CHUNK = 256 * 1024;
+function titleFromUrl(u) {
+  const last = u.pathname.split('/').pop() || u.hostname;
+  let name = last;
+  try { name = decodeURIComponent(last); } catch {} // в ссылке бывает и просто знак процента
+  return name.slice(0, 120);
+}
 const AUDIO_MIME = /^audio\/[a-z0-9.+-]+$/i;
 
 export class Jukebox {
@@ -78,7 +84,7 @@ export class Jukebox {
         if (!/^https?:$/.test(u.protocol) || url.length > 2000) { this.host.send(c, { t: 'denied', text: 'Invalid link' }); return; }
         if (J.queue.length >= MAX_QUEUE) { this.host.send(c, { t: 'denied', text: 'The queue is full' }); return; }
         if (!this.pay(c)) return;
-        this.enqueue({ kind: 'url', url: u.toString(), title: String(m.title || '').trim().slice(0, 120) || decodeURIComponent(u.pathname.split('/').pop() || u.hostname).slice(0, 120), by: c.name });
+        this.enqueue({ kind: 'url', url: u.toString(), title: String(m.title || '').trim().slice(0, 120) || titleFromUrl(u), by: c.name });
         return;
       }
       case 'mediaBegin': {
@@ -114,15 +120,18 @@ export class Jukebox {
         return;
       }
       case 'mediaGet': {
-        // отдать файл трека тому, кто попросил, кусками
+        // отдать файл трека тому, кто попросил (не больше трёх раз - чтобы не гонять мегабайты по кругу)
         const mid = String(m.mid || '');
         if (!/^[0-9a-f]{16}$/.test(mid)) return;
         const known = (J.current && J.current.mid === mid) || J.queue.some((t) => t.mid === mid);
-        if (!known) return;
+        c.gotTracks ||= new Map();
+        const times = c.gotTracks.get(mid) || 0;
+        if (!known || times >= 3) return;
+        c.gotTracks.set(mid, times + 1);
         let data;
         try { data = fs.readFileSync(path.join(this.dir, mid + '.audio')); } catch { this.host.send(c, { t: 'mediaData', mid, error: 'no file' }); return; }
-        const n = Math.ceil(data.length / CHUNK);
-        for (let i = 0; i < n; i++) this.host.send(c, { t: 'mediaData', mid, i, n, data: data.subarray(i * CHUNK, (i + 1) * CHUNK).toString('base64') });
+        this.host.send(c, { t: 'mediaData', mid, size: data.length });
+        this.host.sendTrack(c, mid, data);
         return;
       }
       case 'jbEnded': {

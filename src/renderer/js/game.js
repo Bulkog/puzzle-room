@@ -109,13 +109,13 @@ export class Game {
     }
   }
 
+  // Новая отрисовка сначала готовится целиком и только потом заменяет старую: стол не пропадает ни на кадр
   async initRenderer(onProgress) {
-    const S = getSettings();
     const C = this.client;
-    if (this.gl) { this.gl.dispose(); this.gl = null; }
-    if (S.renderer !== 'canvas2d') {
+    const old = this.gl;
+    if (getSettings().renderer !== 'canvas2d') {
       try {
-        this.gl = new WebGLPuzzleRenderer({
+        const gl = new WebGLPuzzleRenderer({
           geo: C.geo,
           curveData: this.curveData,
           image: C.image,
@@ -123,22 +123,27 @@ export class Game {
           backTransform: C.state.image?.backTransform || null,
           onContextLost: () => this._fallbackToCanvas2D(),
         });
-        const size = Math.min(C.geo.pw, C.geo.ph);
-        this.art = { webgl: true, scale: 1, lw: Math.max(0.8, size * 0.014) };
+        this.gl = gl;
+        this.art = { webgl: true, scale: 1, lw: Math.max(0.8, Math.min(C.geo.pw, C.geo.ph) * 0.014) };
+        if (old && old !== gl) old.dispose();
         onProgress?.(1);
         return;
       } catch (e) {
         console.warn('WebGL2 unavailable, falling back to Canvas 2D:', e);
-        this.gl = null;
       }
     }
-    this.art = await this.makeSprites(onProgress);
+    const art = await this.makeSprites(onProgress);
+    this.art = art;
+    this.gl = null;
+    old?.dispose();
   }
 
   async _fallbackToCanvas2D() {
-    if (this.art && !this.art.webgl) return;
+    if (this.destroyed || (this.art && !this.art.webgl)) return;
     try {
-      this.art = await this.makeSprites();
+      const art = await this.makeSprites();
+      if (this.destroyed) return;
+      this.art = art;
       this.sceneChanged();
     } catch (e) { console.error(e); }
   }
@@ -207,6 +212,7 @@ export class Game {
   }
 
   destroy() {
+    this.destroyed = true;
     cancelAnimationFrame(this.raf);
     clearInterval(this.timer);
     clearTimeout(this.spriteTimer);
@@ -277,12 +283,14 @@ export class Game {
     this.btnLayout = b('layout', 'Layout and sorting', (e) => this.sortMenu(e.currentTarget));
     this.btnMinimap = b('map', 'Mini-map (M)', () => this.minimap.toggle());
     this.btnVideo = C.video ? b('pause', 'Pause / play video', () => this.toggleVideoPlay()) : null;
+    this.btnMusic = C.localSession ? null : b('music', 'Room player - music for points', () => this.jukebox.toggle());
     this.btnMore = b('more', 'More', (e) => this.moreMenu(e.currentTarget));
     this.rightPill = this.hud.add('right', el('div', { class: 'hud-pill hud-right' },
       this.btnVideo,
       this.btnPreview, this.btnEdges, this.btnGhost, this.btnLayout,
       b('pocket', 'Pocket (K)', () => this.pocket.toggle()),
       this.btnMinimap,
+      this.btnMusic,
       el('span', { class: 'hud-sep' }),
       this.playersEl,
       b('wifi', C.isHost ? 'Invite a friend and player rights' : 'Network', () => openInvite(this)),
@@ -1162,7 +1170,7 @@ export class Game {
       item('pocket', 'Pocket', () => { this.pocket.toggle(); this._setMobFabOpen(false); }),
       item('map', 'Mini-map', () => { this.minimap.toggle(); this._setMobFabOpen(false); }, { show: !o.noMinimap }),
       item('focus', 'Fit all', () => { this.mainView.fitAll(); this._setMobFabOpen(false); }),
-      item('eye', 'Zen mode', () => { this.toggleZen(); this._setMobFabOpen(false); }, { active: this.zenMode }),
+      item('eye', 'Zen mode', () => { this.toggleZen(); this._setMobFabOpen(false); }, { active: this.zen }),
     ].filter(Boolean);
 
     this.mobFabMenu.replaceChildren(...nodes);
@@ -1981,11 +1989,11 @@ export class Game {
 
   moreMenu(anchor) {
     const r = anchor.getBoundingClientRect();
+    const solo = !!this.client.localSession; // на телефоне и в браузере ходы не записываются
     contextMenu(r.right, r.bottom + 6, [
       { icon: 'eyeOff', label: this.zen ? 'Exit Zen mode' : 'Zen mode (hide UI)', key: 'F2', action: () => this.toggleZen() },
       '-',
-      { icon: 'music', label: 'Room player', action: () => this.jukebox.toggle() },
-      { icon: 'film', label: 'Assembly video', action: () => openVideo(this) },
+      solo ? null : { icon: 'film', label: 'Assembly video', action: () => openVideo(this) },
       { icon: 'user', label: 'Profile', action: () => openProfileModal({ game: this }) },
       '-',
       { icon: 'help', label: 'Controls', key: 'F1', action: () => openHelp() },
@@ -2102,15 +2110,10 @@ export class Game {
     this.unsub.push(() => window.removeEventListener('blur', this.onWinBlur));
   }
 
-  _keyNavMode(S = getSettings()) {
-    if (S.keyNavMode) return S.keyNavMode;
-    return S.boardKeys ? 'zones' : 'wasd';
-  }
-
   stepKeyPan(now) {
     if (!this.heldKeys.size) { this.lastPanStepAt = 0; return false; }
     const S = getSettings();
-    const nav = this._keyNavMode(S);
+    const nav = S.keyNavMode;
     if (nav === 'off') { this.lastPanStepAt = 0; return false; }
     const has = (code) => this.heldKeys.has(code);
     const anyBound = (id) => bindingsOf(id).some((c) => !c.includes('+') && has(c));
@@ -2196,7 +2199,7 @@ export class Game {
     const code = e.code;
     if (code === 'ShiftLeft' || code === 'ShiftRight') { this.heldKeys.add(code); return; }
     const action = actionFor(e);
-    const nav = this._keyNavMode(S);
+    const nav = S.keyNavMode;
     const t = () => (this.drag ? [] : this.targets());
     const run = {
       grab: () => this.onKeyLmbDown(e),

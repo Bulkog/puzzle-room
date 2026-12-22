@@ -38,11 +38,12 @@ import { CHEATS, RULE_PRESETS, matchRulePreset } from '../src/renderer/js/rules.
 import { analyzeImageData, rollSmartPuzzle } from '../src/shared/image-analysis.js';
 import { activeHoliday, gregorianEaster, HOLIDAYS } from '../src/shared/holidays.js';
 import {
-  parseImageMeta, parseSidecarText, parseBooruResponse, parseBooruPosts, parseBooruUrl, parseBooruHtml,
+  parseImageMeta, parseSidecarText, sanitizeGalleryItem, sniffMime,
   filterAndSortGallery, collectGalleryCounts, detectMime, isVideoMime, isItemUntagged,
-  sanitizeGalleryPacks, packSubtreeIds, packDisplayPath, cleanBooruPackLabel, INBOX_PACK_ID,
+  sanitizeGalleryPacks, packSubtreeIds, packDisplayPath, INBOX_PACK_ID,
 } from '../src/shared/gallery-logic.js';
 import { GalleryStorage } from '../src/main/gallery-storage.js';
+import { APP_VERSION } from '../src/shared/version.js';
 import { RoomHost, BACKPRESSURE_THRESHOLD } from '../src/main/host.js';
 
 let passed = 0;
@@ -1101,7 +1102,7 @@ test('RoomHost: 50Hz coalescing, backpressure queueing, targeted position_correc
     const mkClient = (id, local, bufferedAmount = 0) => {
       const sent = [];
       const ws = { readyState: 1, bufferedAmount, send: (s) => sent.push(JSON.parse(s)), close: () => {}, ping: () => {}, terminate: () => {} };
-      const c = { id, ws, local, name: id, color: '#ffffff', alive: true, ready: true, pendingDrags: new Map(), pendingCursors: new Map() };
+      const c = { id, ws, local, name: id, color: '#ffffff', ready: true, bulk: 0, streams: [], pendingDrags: new Map(), pendingCursors: new Map() };
       host.clients.set(id, c);
       return { c, sent };
     };
@@ -1298,16 +1299,7 @@ test('Gallery logic & storage: SHA-256 dedup, meta:animated, Booru/sidecar tags,
   assert.ok(meta.tags.includes('meta:wide'));
   assert.ok(meta.tags.includes('blue_sky'));
 
-  // 2. Booru response & sidecar parsing
-  const booru = parseBooruResponse('danbooru', [{
-    tag_string_general: 'blue_hair star_sky',
-    tag_string_meta: 'highres animated',
-    rating: 'q',
-    source: 'https://example.com/art',
-  }]);
-  assert.equal(booru.rating, 'nsfw');
-  assert.ok(booru.tags.includes('meta:animated'));
-  assert.ok(booru.tags.includes('blue_hair'));
+  // 2. Sidecar parsing
   const sidecar = parseSidecarText('forest, sunset, cabin', 'txt');
   assert.deepEqual(sidecar.tags.map((s) => s.trim()), ['forest', 'sunset', 'cabin']);
 
@@ -1362,63 +1354,8 @@ test('Gallery logic & storage: SHA-256 dedup, meta:animated, Booru/sidecar tags,
     assert.equal(dupImp.duplicates, 1);
     assert.deepEqual(dupImp.itemIds, [listed.items[0].id]);
 
-    // parseBooruUrl & parseBooruHtml for Gelbooru / Danbooru / direct MD5 URLs
-    const gPost = parseBooruUrl('https://gelbooru.com/index.php?page=post&s=view&id=9876543');
-    assert.equal(gPost.site, 'gelbooru');
-    assert.equal(gPost.postId, '9876543');
-    const gImg = parseBooruUrl('https://img3.gelbooru.com/images/aa/bb/0123456789abcdef0123456789abcdef.jpg');
-    assert.equal(gImg.md5, '0123456789abcdef0123456789abcdef');
-    assert.equal(gImg.isDirectImage, true);
-    const dPost = parseBooruUrl('https://danbooru.donmai.us/posts/123456');
-    assert.equal(dPost.site, 'danbooru');
-    assert.equal(dPost.postId, '123456');
-    const ePost = parseBooruUrl('https://e621.net/posts/4567890');
-    assert.equal(ePost.site, 'e621');
-    assert.equal(ePost.postId, '4567890');
-    const eParsed = parseBooruPosts('e621', {
-      posts: [{
-        id: 4567890,
-        rating: 's',
-        file: { url: 'https://static1.e621.net/data/aa/bb/0123456789abcdef0123456789abcdef.webm', md5: '0123456789abcdef0123456789abcdef', ext: 'webm' },
-        tags: { general: ['forest', 'night'], species: ['wolf'], artist: ['cool_artist'], meta: ['animated', 'highres'] },
-        sources: ['https://example.com/src'],
-      }],
-    });
-    assert.equal(eParsed.length, 1);
-    assert.equal(eParsed[0].isVideo, true);
-    assert.equal(eParsed[0].rating, 'sfw');
-    assert.ok(eParsed[0].tags.includes('wolf') && eParsed[0].tags.includes('cool_artist') && eParsed[0].tags.includes('meta:animated'));
-    // New e621 v2 schema: top-level array, files: { original, meta }, array tags
-    const eV2 = parseBooruPosts('e621', [{
-      id: 6943347,
-      rating: 'e',
-      files: {
-        meta: { md5: 'ee5a88fed98e38e29f96a276bd1d84d9', ext: 'jpg' },
-        original: { width: 1500, height: 2100, url: 'https://static1.e621.net/data/ee/5a/ee5a88fed98e38e29f96a276bd1d84d9.jpg' },
-      },
-      tags: ['anthro', 'antlers', 'seraziel'],
-      sources: ['https://x.com/Seraziel/status/1'],
-    }]);
-    assert.equal(eV2.length, 1);
-    assert.equal(eV2[0].imageUrl, 'https://static1.e621.net/data/ee/5a/ee5a88fed98e38e29f96a276bd1d84d9.jpg');
-    assert.equal(eV2[0].md5, 'ee5a88fed98e38e29f96a276bd1d84d9');
-    assert.equal(eV2[0].rating, 'nsfw');
-    assert.ok(eV2[0].tags.includes('seraziel'));
-    const eSearchUrl = parseBooruUrl('https://e621.net/posts?tags=seraziel+-male');
-    assert.equal(eSearchUrl.site, 'e621');
-    assert.equal(eSearchUrl.searchTags, 'seraziel -male');
     assert.equal(isItemUntagged({ tags: ['meta:mp4', 'meta:video'] }), true);
     assert.equal(isItemUntagged({ tags: ['meta:mp4', 'wolf'] }), false);
-    const htmlParsed = parseBooruHtml('gelbooru', `
-      <li class="tag-type-general"><a href="index.php?page=post&amp;s=list&amp;tags=starry_sky">starry sky</a></li>
-      <li class="tag-type-meta"><a href="index.php?page=post&amp;s=list&amp;tags=animated">animated</a></li>
-      <li>Rating: Safe</li>
-      <a href="https://img3.gelbooru.com/images/aa/bb/test.png">Original image</a>
-    `);
-    assert.ok(htmlParsed.tags.includes('starry_sky'));
-    assert.ok(htmlParsed.tags.includes('meta:animated'));
-    assert.equal(htmlParsed.rating, 'sfw');
-    assert.equal(htmlParsed.imageUrl, 'https://img3.gelbooru.com/images/aa/bb/test.png');
 
     // Room.tickActive advances activeMs smoothly when active
     const R = mkRoom({ cols: 2, rows: 2 });
@@ -1522,10 +1459,6 @@ test('Gallery Inbox nested packs, rollup counts, clean labels & skip already-tag
   assert.equal(packDisplayPath(packs, 'pk_a1'), 'Inbox / seraziel');
   assert.equal(packSubtreeIds(packs, INBOX_PACK_ID).size, 3);
 
-  // Clean author/query pack label strips excludes & rating qualifiers
-  assert.equal(cleanBooruPackLabel('https://e621.net/posts?tags=seraziel+-male+rating:e', 'e621'), 'seraziel');
-  assert.equal(cleanBooruPackLabel('wolf forest -monochrome', 'danbooru'), 'wolf forest');
-
   // Filtering by Inbox includes items from all child author packs, and counts roll up into Inbox
   const items = [
     { id: 'g1', name: 'a', packId: 'pk_a1', rating: 'sfw', tags: ['wolf'], addedAt: 1 },
@@ -1564,7 +1497,7 @@ test('Gallery Inbox nested packs, rollup counts, clean labels & skip already-tag
     assert.equal(allTaggedCheck.job, null);
 
     // Selecting ALL items (1 tagged + 1 untagged) -> skips tagged item automatically
-    gs._queueRunning = true; // hold runner to inspect queued job synchronously
+    gs.queue.running = true; // hold runner to inspect queued job synchronously
     const bulkRes = gs.enqueueBooruTag([idTagged, idUntagged]);
     assert.equal(bulkRes.toScan, 1);
     assert.equal(bulkRes.skippedAlreadyTagged, 1);
@@ -1626,6 +1559,31 @@ test('Nested Puzzles folders, rollup counts, tree drag-reorder & step move', () 
   const promoted = reorderTreeNode(folders, 'f_sub1', 'f_root', 'before');
   assert.equal(promoted.find((f) => f.id === 'f_sub1').parentId, null);
   assert.equal(promoted[0].id, 'f_sub1');
+});
+
+test('Версия одна и та же во всех местах, где она записана', () => {
+  const root = new URL('../', import.meta.url);
+  const read = (f) => fs.readFileSync(new URL(f, root), 'utf8');
+  const v = JSON.parse(read('package.json')).version;
+  assert.equal(APP_VERSION, v);
+  // при сборке пакета под Nix сюда попадают не все файлы - проверяем те, что есть
+  const has = (f, text) => { if (fs.existsSync(new URL(f, root))) assert.ok(read(f).includes(text), `${f}: ${text}`); };
+  has('package-lock.json', `"version": "${v}"`);
+  has('android/app/src/main/AndroidManifest.xml', `android:versionName="${v}"`);
+  has('android/app/src/main/java/fun/puzzleroom/app/MainActivity.java', `APP_VERSION = "${v}"`);
+  has('README.md', `**${v}**`);
+  has('README.en.md', `**${v}**`);
+  has('CHANGELOG.md', `## ${v}`);
+});
+
+test('Записи галереи с диска и из чужого архива чистятся', () => {
+  const good = sanitizeGalleryItem({ id: 'g_1abc', file: 'g_1abc.png', mime: 'image/png', name: 'A', tags: ['Blue Sky', 5], rating: 'nsfw', width: 10.4, height: 20, addedAt: 5, usedRoomIds: ['r-1', {}, '../x'] });
+  assert.deepEqual([good.width, good.height, good.rating, good.usedRoomIds], [10, 20, 'nsfw', ['r-1']]);
+  assert.equal(sanitizeGalleryItem({ id: 'g_1abc', file: '../../evil.png' }), null);
+  assert.equal(sanitizeGalleryItem({ id: '../x', file: 'a.png' }), null);
+  const odd = sanitizeGalleryItem({ id: 'g_2', file: 'g_2.png', mime: 'text/html', name: { a: 1 }, tags: 'x', rating: 'constructor', source: 5, md5: 'zz', extra: '<b>', thumb: '../t.jpg' });
+  assert.deepEqual([odd.mime, odd.name, odd.rating, odd.source, odd.md5, odd.thumb, 'extra' in odd], ['image/jpeg', 'Image', 'sfw', '', '', null, false]);
+  assert.equal(sniffMime(Buffer.from('<!doctype html><html>')), null);
 });
 
 console.log(`\nВсе тесты пройдены: ${passed}`);

@@ -85,7 +85,7 @@ export function openCreateDialog(onCreated, initialFile, opts = {}) {
 
   // ---------- left side: picture / video, crop, and live image complexity ----------
   const fileInput = el('input', { type: 'file', accept: 'image/*,video/*', style: { display: 'none' } });
-  const drop = el('div', { class: 'drop-zone' }, el('div', { class: 'dz-icon' }, '🖼'), el('div', { class: 'dz-title' }, 'Choose a picture or video'), el('div', { class: 'sp-muted' }, 'click, drop a file or Ctrl+V'));
+  const drop = el('div', { class: 'drop-zone' }, el('div', { class: 'dz-icon', html: iconSvg('image', 54) }), el('div', { class: 'dz-title' }, 'Choose a picture or video'), el('div', { class: 'sp-muted' }, 'click, drop a file or Ctrl+V'));
   const poolMysteryBox = el('div', { class: 'pool-mystery hidden' },
     el('div', { class: 'pool-mystery-q' }, '?'),
     el('div', { class: 'pool-mystery-title' }, galleryPool ? `${t('Mystery picture from')} ${galleryPool.length} ${t('images')}` : ''),
@@ -108,7 +108,7 @@ export function openCreateDialog(onCreated, initialFile, opts = {}) {
   vidAnimChk.addEventListener('change', () => { st.videoAnimated = vidAnimChk.checked; });
   const videoBar = el('div', { class: 'video-bar hidden' },
     el('div', { class: 'row', style: { margin: 0, width: '100%' } },
-      el('span', { class: 'sp-muted' }, 'Frame'),
+      el('span', { class: 'sp-muted' }, 'Video frame'),
       vidScrub,
       vidTimeLbl),
     el('label', { class: 'check', style: { margin: '4px 0 0' } },

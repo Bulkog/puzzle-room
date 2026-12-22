@@ -59,9 +59,9 @@ export class View {
   destroy() { this.ro.disconnect(); this.canvas.remove(); }
 
   resize() {
-    const r = this.host.getBoundingClientRect();
     this.dpr = (window.devicePixelRatio || 1) * (getSettings().renderScale || 1);
-    this.w = Math.max(1, r.width); this.h = Math.max(1, r.height);
+    // именно clientWidth: пока окно плавно появляется, оно чуть уменьшено, и getBoundingClientRect врёт
+    this.w = Math.max(1, this.host.clientWidth); this.h = Math.max(1, this.host.clientHeight);
     this.canvas.width = Math.round(this.w * this.dpr);
     this.canvas.height = Math.round(this.h * this.dpr);
     this.canvas.style.width = this.w + 'px';
@@ -223,6 +223,7 @@ export class View {
   // меняется сцена или камера. Каждый кадр поверх рисуется лишь то, что движется.
   render(now) {
     const G = this.game, C = G.client, art = G.art;
+    if (!art || (art.webgl && (!G.gl || G.gl.lost))) return; // видеокарта перезапустилась, кусочки готовятся заново
     this.clampCam();
     const S = getSettings();
     const ctx = this.ctx, dpr = this.dpr, z = this.cam.zoom;

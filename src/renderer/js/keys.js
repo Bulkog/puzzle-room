@@ -147,6 +147,14 @@ export function zoneKeymap() {
   return { map, rev };
 }
 
+/** Keys that really work for an action right now: in 9-zone mode QWEASDZXC belong to the zones. */
+export function activeBindingsOf(id) {
+  const keys = bindingsOf(id);
+  if (getSettings().keyNavMode !== 'zones') return keys;
+  const { rev } = zoneKeymap();
+  return keys.filter((k) => !rev.has(k));
+}
+
 export function zoneBindingsOf(id) { return zoneKeymap().map[id] || []; }
 
 export function zoneIndexFor(e) {
@@ -172,6 +180,25 @@ export function resetKeymap() { setSettings({ keymap: {}, zoneKeymap: {} }); }
 
 export const CONTROL_PRESETS = [
   {
+    id: 'classic',
+    name: 'Classic (9-zone jump)',
+    desc: 'Hold LMB to drag, QWE/ASD/ZXC jump across 9 table zones, arrows rotate',
+    patch: {
+      pickMode: 'hold',
+      emptyDrag: 'select',
+      keyNavMode: 'zones',
+      keyGrabMode: 'hold',
+      keymap: {
+        panUp: ['ArrowUp'],
+        panDown: ['ArrowDown'],
+        panLeft: [],
+        panRight: [],
+        rotL: ['ArrowLeft'],
+        rotR: ['ArrowRight'],
+      },
+    },
+  },
+  {
     id: 'wasd',
     name: 'WASD + Keyboard mouse',
     desc: 'Smooth W/A/S/D table pan, Q/E rotate, hold G as LMB (drag / select) and C as RMB (pan)',
@@ -179,8 +206,6 @@ export const CONTROL_PRESETS = [
       pickMode: 'hold',
       emptyDrag: 'select',
       keyNavMode: 'wasd',
-      wasdRotateQE: true,
-      boardKeys: false,
       keyGrabMode: 'hold',
       keymap: {},
     },
@@ -193,31 +218,8 @@ export const CONTROL_PRESETS = [
       pickMode: 'hold',
       emptyDrag: 'select',
       keyNavMode: 'wasd',
-      wasdRotateQE: true,
-      boardKeys: false,
       keyGrabMode: 'hold',
       keymap: { grab: ['Space', 'KeyG'], keyRmb: ['KeyC'], align: ['KeyT'] },
-    },
-  },
-  {
-    id: 'classic',
-    name: 'Classic (9-zone jump)',
-    desc: 'Hold LMB to drag, QWE/ASD/ZXC jump across 9 table zones, arrows rotate',
-    patch: {
-      pickMode: 'hold',
-      emptyDrag: 'select',
-      keyNavMode: 'zones',
-      wasdRotateQE: false,
-      boardKeys: true,
-      keyGrabMode: 'hold',
-      keymap: {
-        panUp: ['ArrowUp'],
-        panDown: ['ArrowDown'],
-        panLeft: [],
-        panRight: [],
-        rotL: ['ArrowLeft'],
-        rotR: ['ArrowRight'],
-      },
     },
   },
 ];

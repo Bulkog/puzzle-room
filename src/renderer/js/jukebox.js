@@ -12,12 +12,6 @@ function toB64(u8) {
   for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
   return btoa(s);
 }
-function fromB64(b64) {
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
 
 export class Jukebox {
   constructor(game) {
@@ -26,7 +20,7 @@ export class Jukebox {
     this.audio = new Audio();
     this.audio.preload = 'auto';
     this.blobs = new Map();    // mid -> objectURL
-    this.loading = new Map();  // mid -> { parts, got, n }
+    this.loading = new Map();  // mid -> { parts, got, size }
     this.playingId = null;
     this.offset = 0;           // время хозяина − моё
     this.upload = null;
@@ -39,6 +33,7 @@ export class Jukebox {
     this.unsubs = [
       C.on('jukebox', (m) => { this.offset = m.now - Date.now(); this.sync(); this.render(); }),
       C.on('mediaData', (m) => this.onMediaData(m)),
+      C.on('mediaBytes', (m) => this.onMediaBytes(m)),
       C.on('stats', () => this.render()),
       C.on('snap', () => this.render()),
       C.on('options', () => this.render()),
@@ -138,7 +133,7 @@ export class Jukebox {
 
   request(mid) {
     if (this.loading.has(mid) || this.blobs.has(mid)) return;
-    this.loading.set(mid, { parts: [], got: 0, n: 0 });
+    this.loading.set(mid, { parts: [], got: 0, size: 0 });
     this.C.send({ t: 'mediaGet', mid });
   }
 
@@ -146,13 +141,17 @@ export class Jukebox {
     const L = this.loading.get(m.mid);
     if (!L) return;
     if (m.error) { this.loading.delete(m.mid); toast(t('Couldn\'t load the track'), 'warn'); return; }
-    L.n = m.n; L.parts[m.i] = fromB64(m.data); L.got++;
-    if (L.got % 8 === 0) this.render();
-    if (L.got < L.n) return;
-    this.loading.delete(m.mid);
-    const tr = this.cur?.mid === m.mid ? this.cur : this.J.queue.find((x) => x.mid === m.mid);
-    this.blobs.set(m.mid, URL.createObjectURL(new Blob(L.parts, { type: tr?.mime || 'audio/mpeg' })));
-    if (this.cur?.mid === m.mid) { this.playingId = null; this.sync(); }
+    L.size = m.size;
+  }
+  onMediaBytes({ mid, bytes }) {
+    const L = this.loading.get(mid);
+    if (!L || !L.size) return;
+    L.parts.push(bytes); L.got += bytes.length;
+    if (L.got < L.size) { if (this.cur?.mid === mid) this.renderProgress(); return; }
+    this.loading.delete(mid);
+    const tr = this.cur?.mid === mid ? this.cur : this.J.queue.find((x) => x.mid === mid);
+    this.blobs.set(mid, URL.createObjectURL(new Blob(L.parts, { type: tr?.mime || 'audio/mpeg' })));
+    if (this.cur?.mid === mid) { this.playingId = null; this.sync(); }
     this.render();
   }
 
@@ -206,7 +205,7 @@ export class Jukebox {
     }
     if (!cur) { this.progFill.style.width = '0%'; this.progText.textContent = ''; return; }
     const L = cur.mid && this.loading.get(cur.mid);
-    if (L && L.n) { this.progFill.style.width = (L.got / L.n * 100) + '%'; this.progText.textContent = t(`Loading: ${Math.round(L.got / L.n * 100)}%`); return; }
+    if (L && L.size) { this.progFill.style.width = (L.got / L.size * 100) + '%'; this.progText.textContent = t(`Loading: ${Math.round(L.got / L.size * 100)}%`); return; }
     if (Number.isFinite(a.duration) && a.duration > 0) {
       this.progFill.style.width = (a.currentTime / a.duration * 100).toFixed(1) + '%';
       this.progText.textContent = `${fmtTime(a.currentTime * 1000)} / ${fmtTime(a.duration * 1000)}`;
@@ -260,7 +259,7 @@ export class Jukebox {
         el('button', { class: 'btn small', disabled: !C.can('music'), onclick: () => file.click(), html: iconSvg('add', 15) + '<span>File from computer</span>' }),
         file),
       el('div', { class: 'jb-row' }, urlIn,
-        el('button', { class: 'btn small', disabled: !C.can('music'), onclick: () => { if (this.addUrl(urlIn.value)) urlIn.value = ''; } }, 'Queue')),
+        el('button', { class: 'btn small', disabled: !C.can('music'), onclick: () => { if (this.addUrl(urlIn.value)) urlIn.value = ''; } }, 'Queue it')),
       el('div', { class: 'set-hint' }, C.can('music')
         ? 'The link must point straight to an audio file or internet radio (mp3, ogg, m4a…). YouTube and Spotify links won\'t work.'
         : 'The host doesn\'t allow you to queue music'));

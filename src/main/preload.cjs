@@ -52,8 +52,6 @@ contextBridge.exposeInMainWorld('api', {
   galleryMarkUsed: (id, roomId) => ipcRenderer.invoke('gallery:markUsed', id, roomId),
   galleryDelete: (ids) => ipcRenderer.invoke('gallery:delete', ids),
   gallerySavePacks: (packs) => ipcRenderer.invoke('gallery:savePacks', packs),
-  galleryLookupTags: (ids, opts) => ipcRenderer.invoke('gallery:lookupTags', ids, opts),
-  galleryDownloadBooru: (opts) => ipcRenderer.invoke('gallery:downloadBooru', opts),
   galleryCancelBooru: (jobId) => ipcRenderer.invoke('gallery:cancelBooru', jobId),
   galleryBooruQueueState: () => ipcRenderer.invoke('gallery:booruQueueState'),
   galleryBooruEnqueueDownload: (opts) => ipcRenderer.invoke('gallery:booruEnqueueDownload', opts),

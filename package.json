@@ -1,11 +1,11 @@
 {
   "name": "puzzle-room",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Desktop jigsaw puzzle app with custom images, mini-tables, and LAN multiplayer",
   "main": "src/main/main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node test/logic.test.js",
+    "test": "node test/logic.test.js && node test/booru.test.js && node test/net.test.js",
     "fetch:cloudflared": "node scripts/fetch-cloudflared.mjs",
     "dist:win": "node scripts/fetch-cloudflared.mjs win32 x64 && electron-builder --win zip --x64",
     "dist:mac": "node scripts/fetch-cloudflared.mjs darwin && electron-builder --mac",

@@ -175,6 +175,7 @@ input[type=checkbox]:disabled { opacity: .45; cursor: default; }
 .room-card:hover .room-menu { opacity: 1; }
 .room-info { flex: 1; padding: 12px 15px 14px; display: flex; flex-direction: column; gap: 6px; }
 .room-foot { margin-top: auto; padding-top: 4px; display: flex; flex-direction: column; gap: 5px; }
+.room-foot .pbar { flex: none; width: 100%; }
 .room-name { font-weight: 650; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .room-meta { color: var(--muted); font-size: 12px; }
 .lobby-foot { padding: 8px 30px; color: var(--muted); font-size: 12px; border-top: 1px solid var(--line); }
@@ -188,7 +189,7 @@ input[type=checkbox]:disabled { opacity: .45; cursor: default; }
 .preview-wrap { height: 420px; border: 2px dashed var(--line); border-radius: var(--radius); display: flex; align-items: center; justify-content: center; cursor: pointer; background: color-mix(in srgb, var(--bg) 70%, #000); transition: border-color .15s; overflow: hidden; }
 .preview-wrap:hover, .preview-wrap.over { border-color: var(--accent); }
 .drop-zone { text-align: center; display: flex; flex-direction: column; gap: 6px; color: var(--muted); }
-.dz-icon { font-size: 54px; }
+.dz-icon { color: var(--muted); }
 .dz-title { font-size: 16px; color: var(--text); }
 .cut-preview { border-radius: 4px; box-shadow: 0 4px 20px rgba(0,0,0,.5); cursor: move; }
 .crop-zoom { margin: 0; }
@@ -320,7 +321,7 @@ input[type=checkbox]:disabled { opacity: .45; cursor: default; }
 .lab-range { -webkit-appearance: none; appearance: none; height: 6px; border-radius: 3px; background: linear-gradient(90deg, var(--accent) var(--p, 0%), var(--bg) var(--p, 0%)); border: 1px solid var(--line); outline: none; }
 .lab-range::-webkit-slider-thumb { -webkit-appearance: none; width: 20px; height: 20px; border-radius: 50%; background: #fff; border: 3px solid var(--accent); cursor: pointer; box-shadow: 0 2px 6px rgba(0,0,0,.3); }
 .lab-marks { position: absolute; left: 8px; right: 8px; top: 20px; height: 20px; }
-.lab-mark { position: absolute; transform: translateX(-50%); font-size: 11px; color: var(--muted); white-space: nowrap; cursor: pointer; }
+.lab-mark { position: absolute; transform: translateX(-50%); font-size: 10.5px; color: var(--muted); white-space: nowrap; cursor: pointer; }
 .lab-mark:first-child { transform: none; left: 0 !important; }
 .lab-mark:last-child { transform: translateX(-100%); left: 100% !important; }
 .lab-mark.on { color: var(--accent2); font-weight: 650; }
@@ -340,7 +341,7 @@ input[type=checkbox]:disabled { opacity: .45; cursor: default; }
 /* ---------- окно настроек ---------- */
 .settings-modal .modal-body { padding: 0; overflow: hidden; display: flex; }
 .set-wrap { display: flex; height: min(640px, calc(100vh - 120px)); width: 100%; }
-.set-nav { width: 190px; flex: none; padding: 12px; border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 3px; background: color-mix(in srgb, var(--bg) 40%, var(--bg2)); }
+.set-nav { width: 208px; flex: none; padding: 12px; border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 3px; background: color-mix(in srgb, var(--bg) 40%, var(--bg2)); }
 .set-tab { display: flex; align-items: center; gap: 10px; background: none; border: 0; color: var(--muted); padding: 10px 12px; border-radius: var(--radius-s); font: inherit; cursor: pointer; text-align: left; }
 .set-tab span { width: 20px; text-align: center; }
 .set-tab:hover { background: var(--bg3); color: var(--text); }

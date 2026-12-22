@@ -9,6 +9,8 @@ import {
 
 export const GALLERY_MAX_TAGS = 60;
 export const INBOX_PACK_ID = 'pk_inbox';
+/** File types the gallery can store. */
+export const GALLERY_FILE_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'avif', 'mp4', 'm4v', 'webm', 'mov', 'ogv']);
 
 const PACK_ID_RE = /^[a-z0-9_-]{3,48}$/i;
 const PACK_COLORS = ['#e9a84c', '#52c480', '#4da6ff', '#b47cff', '#f472b6', '#fb923c', '#38bdf8', '#a3e635'];
@@ -46,7 +48,8 @@ export function isVideoMime(mime) {
   return typeof mime === 'string' && mime.toLowerCase().startsWith('video/');
 }
 
-export function detectMime(bytes, filename = '') {
+/** Type by the file's own signature; null when it is not a picture or a video we know. */
+export function sniffMime(bytes) {
   if (bytes && bytes.length >= 12) {
     if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
     if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
@@ -63,6 +66,12 @@ export function detectMime(bytes, filename = '') {
     if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) return 'video/webm';
     if (ascii(bytes, 0, 4) === 'OggS') return 'video/ogg';
   }
+  return null;
+}
+
+export function detectMime(bytes, filename = '') {
+  const sniffed = sniffMime(bytes);
+  if (sniffed) return sniffed;
   const ext = String(filename || '').split('.').pop().toLowerCase();
   if (ext === 'png') return 'image/png';
   if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
@@ -404,227 +413,19 @@ export function parseImageMeta(bytes, filename = '', hintMime = '') {
   };
 }
 
-export const BOORU_SITES = [
-  { id: 'e621', name: 'e621', desc: 'Images & videos (WebM/MP4)' },
-  { id: 'e926', name: 'e926 (SFW)', desc: 'SFW mirror of e621' },
-  { id: 'danbooru', name: 'Danbooru', desc: 'Anime & illustration booru' },
-  { id: 'gelbooru', name: 'Gelbooru', desc: 'Large general booru (optional API key)' },
-  { id: 'safebooru', name: 'Safebooru', desc: 'SFW anime & art booru' },
-  { id: 'yandere', name: 'Yande.re', desc: 'High-resolution artwork' },
-  { id: 'konachan', name: 'Konachan', desc: 'Wallpapers & illustrations' },
-  { id: 'rule34', name: 'Rule34', desc: 'NSFW booru (images & videos)' },
-];
-
 export function isItemUntagged(item) {
   return !(item?.tags || []).some((tg) => tg && !tg.startsWith('meta:'));
 }
 
-/**
- * Normalize a single post object from e621 / e926 / Danbooru / Gelbooru / Safebooru / Yande.re / Konachan / Rule34.
- */
-export function parseBooruPost(site, post) {
-  if (!post || typeof post !== 'object') return null;
-  const rawTags = [];
-  const pushTag = (tk, isMeta = false) => {
-    if (!tk || typeof tk !== 'string') return;
-    if (isMeta && (tk === 'animated' || tk === 'highres' || tk === 'absurdres' || tk === 'lowres')) {
-      rawTags.push('meta:' + tk);
-    } else if (tk === 'animated' || tk === 'animated_gif' || tk === 'animated_png' || tk === 'webm' || tk === 'mp4') {
-      rawTags.push('meta:animated');
-    } else {
-      rawTags.push(tk);
-    }
-  };
-
-  // e621 / e926 nested tags object: { general: [], species: [], character: [], copyright: [], artist: [], meta: [], lore: [] }
-  if (post.tags && typeof post.tags === 'object' && !Array.isArray(post.tags)) {
-    for (const [cat, list] of Object.entries(post.tags)) {
-      if (cat === 'invalid' || !Array.isArray(list)) continue;
-      const isMeta = cat === 'meta';
-      for (const tk of list) pushTag(tk, isMeta);
-    }
-  } else if (Array.isArray(post.tags)) {
-    for (const tk of post.tags) pushTag(tk, false);
-  }
-
-  // Danbooru / Gelbooru / Safebooru / Yande.re / Konachan / Rule34 string tag fields
-  if (typeof post.tag_string_meta === 'string') {
-    for (const tk of post.tag_string_meta.split(/\s+/).filter(Boolean)) pushTag(tk, true);
-  }
-  for (const field of ['tag_string_artist', 'tag_string_character', 'tag_string_copyright', 'tag_string_general', 'tags']) {
-    if (typeof post[field] === 'string') {
-      for (const tk of post[field].split(/\s+/).filter(Boolean)) pushTag(tk, false);
-    }
-  }
-
-  const tags = sanitizeGalleryTags(rawTags);
-  const rating = normalizeBooruRating(post.rating) || inferRatingFromTags(tags);
-  const source = typeof post.source === 'string'
-    ? post.source.trim().slice(0, 200)
-    : (Array.isArray(post.sources) && typeof post.sources[0] === 'string' ? post.sources[0].trim().slice(0, 200) : '');
-
-  let imageUrl = '';
-  const candidates = [
-    post.files?.original?.url,
-    post.files?.video?.original?.url,
-    post.files?.video?.variants?.mp4?.url,
-    post.files?.sample?.jpg,
-    post.file?.url,
-    post.file_url,
-    post.large_file_url,
-    post.sample?.url,
-    post.sample_url,
-  ];
-  for (const c of candidates) {
-    if (typeof c === 'string' && /^https?:\/\//i.test(c)) { imageUrl = c; break; }
-  }
-  const md5 = (
-    typeof post.files?.meta?.md5 === 'string' ? post.files.meta.md5
-      : typeof post.file?.md5 === 'string' ? post.file.md5
-        : typeof post.md5 === 'string' ? post.md5
-          : ''
-  ).toLowerCase();
-  const ext = String(
-    post.files?.meta?.ext || post.file?.ext || post.file_ext
-    || (imageUrl.match(/\.([a-z0-9]{2,5})(?:$|\?)/i)?.[1] || ''),
-  ).toLowerCase();
-  const isVideo = ['mp4', 'm4v', 'webm', 'mov', 'ogv'].includes(ext);
-  return {
-    id: post.id ? String(post.id) : '',
-    site,
-    tags,
-    rating,
-    source,
-    imageUrl,
-    md5: /^[0-9a-f]{32}$/.test(md5) ? md5 : '',
-    ext,
-    isVideo,
-  };
-}
-
-/**
- * Normalize an array/list JSON response from any supported Booru.
- */
-export function parseBooruPosts(site, data) {
-  let list = [];
-  if (Array.isArray(data)) list = data;
-  else if (Array.isArray(data?.posts)) list = data.posts;
-  else if (Array.isArray(data?.post)) list = data.post;
-  else if (data?.post && typeof data.post === 'object') list = [data.post];
-  else if (data && typeof data === 'object' && (data.id || data.tag_string || data.tags || data.file)) list = [data];
-  const out = [];
-  for (const p of list) {
-    const parsed = parseBooruPost(site, p);
-    if (parsed) out.push(parsed);
-  }
-  return out;
-}
-
-/**
- * Normalize a JSON response from e621 / Danbooru / Gelbooru / Safebooru / Yande.re / Konachan / Rule34 MD5 lookups.
- */
-export function parseBooruResponse(site, data) {
-  const posts = parseBooruPosts(site, data);
-  return posts[0] || null;
-}
-
-/**
- * Parse a Booru post URL or direct image/video URL to extract site, postId, and/or MD5 hash.
- */
-export function parseBooruUrl(rawUrl) {
-  const s = String(rawUrl || '').trim();
-  if (!/^https?:\/\//i.test(s)) return null;
-  let u;
-  try { u = new URL(s); } catch { return null; }
-  const host = u.hostname.toLowerCase();
-  const path = u.pathname;
-  const md5Match = path.match(/(?:^|[\/_-])([0-9a-f]{32})(?:\.[a-z0-9]{2,5}|$)/i)
-    || u.search.match(/(?:md5[=:]|%3A)([0-9a-f]{32})/i);
-  const md5 = md5Match ? md5Match[1].toLowerCase() : null;
-
-  let site = null, postId = null;
-  if (host.includes('e621.net')) {
-    site = 'e621';
-    const m = path.match(/\/posts\/(\d+)/);
-    if (m) postId = m[1];
-  } else if (host.includes('e926.net')) {
-    site = 'e926';
-    const m = path.match(/\/posts\/(\d+)/);
-    if (m) postId = m[1];
-  } else if (host.includes('gelbooru.com')) {
-    site = 'gelbooru';
-    const id = u.searchParams.get('id');
-    if (id && /^\d+$/.test(id)) postId = id;
-  } else if (host.includes('danbooru.donmai.us')) {
-    site = 'danbooru';
-    const m = path.match(/\/posts\/(\d+)/);
-    if (m) postId = m[1];
-  } else if (host.includes('safebooru.org')) {
-    site = 'safebooru';
-    const id = u.searchParams.get('id');
-    if (id && /^\d+$/.test(id)) postId = id;
-  } else if (host.includes('yande.re')) {
-    site = 'yandere';
-    const m = path.match(/\/post\/show\/(\d+)/);
-    if (m) postId = m[1];
-  } else if (host.includes('konachan.com') || host.includes('konachan.net')) {
-    site = 'konachan';
-    const m = path.match(/\/post\/show\/(\d+)/);
-    if (m) postId = m[1];
-  } else if (host.includes('rule34.xxx')) {
-    site = 'rule34';
-    const id = u.searchParams.get('id');
-    if (id && /^\d+$/.test(id)) postId = id;
-  }
-  const isDirectImage = /\.(?:jpe?g|png|webp|gif|bmp|avif|mp4|webm|mov|m4v|ogv)(?:$|\?)/i.test(path);
-  const searchTags = u.searchParams.get('tags') || '';
-  return { url: u.href, host, site, postId, md5, isDirectImage, searchTags };
-}
-
-/**
- * Fallback HTML tag/image parser for Gelbooru / Safebooru post pages when JSON API is gated.
- */
-export function parseBooruHtml(site, html) {
-  if (typeof html !== 'string' || !html) return null;
-  const rawTags = [];
-  // Gelbooru / Safebooru: <li class="tag-type-..."> ... <a ...>tag name</a>
-  const liRe = /<li[^>]+class=["'][^"']*tag-type-[a-z]+[^"']*["'][^>]*>([\s\S]*?)<\/li>/gi;
-  let m;
-  while ((m = liRe.exec(html))) {
-    const inner = m[1];
-    // Tag link is usually the link with tags=... in href
-    const aRe = /<a[^>]+href=["'][^"']*tags=([^"'&]+)[^"']*["'][^>]*>([^<]+)<\/a>/gi;
-    let am;
-    while ((am = aRe.exec(inner))) {
-      let tk = '';
-      try { tk = decodeURIComponent(am[1].replace(/\+/g, ' ')); } catch { tk = am[2]; }
-      tk = tk.trim();
-      if (tk && tk !== '?' && tk !== '+' && tk !== '-') {
-        if (tk === 'animated' || tk === 'animated_gif' || tk === 'animated_png') rawTags.push('meta:animated');
-        else rawTags.push(tk);
-      }
-    }
-  }
-  // Also check data-tags="..." attribute on #image or section
-  if (!rawTags.length) {
-    const dt = html.match(/data-tags=["']([^"']+)["']/i);
-    if (dt) rawTags.push(...dt[1].split(/\s+/));
-  }
-  // Rating
-  let rating = null;
-  const ratMatch = html.match(/Rating:\s*([A-Za-z]+)/i) || html.match(/data-rating=["']([^"']+)["']/i);
-  if (ratMatch) rating = normalizeBooruRating(ratMatch[1]);
-  // Original image or video URL
-  let imageUrl = '';
-  const origMatch = html.match(/<a[^>]+href=["'](https?:\/\/[^"']+\.(?:jpe?g|png|webp|gif|mp4|webm))["'][^>]*>\s*Original image\s*<\/a>/i)
-    || html.match(/<source[^>]+src=["'](https?:\/\/[^"']+\.(?:mp4|webm))["']/i)
-    || html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["'](https?:\/\/[^"']+)["']/i)
-    || html.match(/<img[^>]+id=["']image["'][^>]+src=["'](https?:\/\/[^"']+)["']/i);
-  if (origMatch) imageUrl = origMatch[1].replace(/&amp;/g, '&');
-
-  const tags = sanitizeGalleryTags(rawTags);
-  if (!tags.length && !imageUrl) return null;
-  return { site, tags, rating: rating || inferRatingFromTags(tags), source: '', imageUrl };
+/** Which of the chosen pictures need a tag lookup (already tagged ones are skipped in bulk runs). */
+export function pickItemsToTag(items, ids = [], opts = {}) {
+  const list = [...new Set((Array.isArray(ids) ? ids : [ids]).filter((x) => typeof x === 'string'))].slice(0, 1000);
+  const hintUrl = typeof opts?.hintUrl === 'string' ? opts.hintUrl.trim() : '';
+  const skipTagged = opts && 'skipTagged' in opts ? !!opts.skipTagged : (list.length > 1 && !opts?.force && !hintUrl);
+  const byId = new Map(items.map((x) => [x.id, x]));
+  const found = list.filter((id) => byId.has(id));
+  const pendingIds = found.filter((id) => !skipTagged || isItemUntagged(byId.get(id)));
+  return { pendingIds, skippedAlreadyTagged: found.length - pendingIds.length, hintUrl };
 }
 
 // ---------- Gallery filtering, search & sorting ----------
@@ -713,20 +514,6 @@ export function packDisplayPath(packs = [], packId) {
     cur = cur.parentId ? byId.get(cur.parentId) : null;
   }
   return parts.join(' / ');
-}
-
-export function cleanBooruPackLabel(rawTags = '', site = '') {
-  let s = String(rawTags || '').trim();
-  if (/^https?:\/\//i.test(s)) {
-    const pu = parseBooruUrl(s);
-    if (pu?.searchTags) s = pu.searchTags.trim();
-    if (!site && pu?.site) site = pu.site;
-  }
-  const tokens = s.split(/[\s,]+/).filter(Boolean);
-  const keep = tokens.filter((tk) => !tk.startsWith('-') && !/^(?:rating|order|score|favcount|status|type|date|id):/i.test(tk));
-  const label = (keep.length ? keep.join(' ') : tokens.join(' ')).trim();
-  if (label) return label.slice(0, 40);
-  return (site || 'Booru').slice(0, 40);
 }
 
 export function filterAndSortGallery(items = [], viewInput = {}, packs = []) {
@@ -848,6 +635,47 @@ export function collectGalleryTagCounts(items = [], view = {}) {
   return [...map.entries()]
     .map(([tag, count]) => ({ tag, count }))
     .sort((a, b) => (b.count - a.count) || a.tag.localeCompare(b.tag));
+}
+
+const MEDIA_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/bmp', 'image/avif', 'video/mp4', 'video/webm', 'video/quicktime', 'video/ogg']);
+const SAFE_FILE_RE = /^[a-z0-9_-]{3,64}\.[a-z0-9]{2,5}$/i;
+const HASH_RE = /^[0-9a-f]{32}(?:_\d+)?$|^[0-9a-f]{64}$/i;
+
+/** A gallery record read from disk or from someone's profile archive: keep only known, valid fields. */
+export function sanitizeGalleryItem(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = typeof raw.id === 'string' && PACK_ID_RE.test(raw.id) ? raw.id : null;
+  const file = typeof raw.file === 'string' && SAFE_FILE_RE.test(raw.file) ? raw.file : null;
+  if (!id || !file) return null;
+  const int = (v, max) => { const n = Math.round(Number(v)); return Number.isFinite(n) && n > 0 ? Math.min(max, n) : 0; };
+  const hash = (v) => (typeof v === 'string' && HASH_RE.test(v) ? v.toLowerCase() : '');
+  const mime = MEDIA_MIMES.has(raw.mime) ? raw.mime : 'image/jpeg';
+  const dur = Number(raw.duration);
+  const out = {
+    id,
+    name: (typeof raw.name === 'string' ? raw.name.trim().slice(0, 80) : '') || 'Image',
+    file,
+    thumb: typeof raw.thumb === 'string' && SAFE_FILE_RE.test(raw.thumb) ? raw.thumb : null,
+    mime,
+    isVideo: isVideoMime(mime),
+    width: int(raw.width, 100000),
+    height: int(raw.height, 100000),
+    size: int(raw.size, 1e12),
+    animated: !!raw.animated,
+    sha256: hash(raw.sha256),
+    md5: hash(raw.md5),
+    md5FromName: hash(raw.md5FromName) || null,
+    packId: typeof raw.packId === 'string' && PACK_ID_RE.test(raw.packId) ? raw.packId : null,
+    tags: sanitizeGalleryTags(raw.tags),
+    rating: Object.hasOwn(CONTENT_RATING_MAP, raw.rating) ? raw.rating : 'sfw',
+    source: typeof raw.source === 'string' ? raw.source.slice(0, 200) : '',
+    addedAt: int(raw.addedAt, 1e14) || Date.now(),
+    usedRoomIds: Array.isArray(raw.usedRoomIds) ? raw.usedRoomIds.filter((x) => typeof x === 'string' && PACK_ID_RE.test(x)).slice(0, 1000) : [],
+    lastUsedAt: int(raw.lastUsedAt, 1e14) || null,
+  };
+  if (Number.isFinite(dur) && dur > 0) out.duration = Math.round(Math.min(dur, 1e6) * 10) / 10;
+  if (typeof raw.booruSource === 'string' && raw.booruSource) out.booruSource = raw.booruSource.slice(0, 24);
+  return out;
 }
 
 export function sanitizeGalleryPacks(raw) {

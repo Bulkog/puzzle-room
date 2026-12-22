@@ -5,6 +5,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.net.Uri;
@@ -44,7 +45,7 @@ import java.util.Map;
 public class MainActivity extends Activity {
     private static final String TAG = "PuzzleRoom";
     private static final String WEB_TAG = "PuzzleRoomWeb";
-    private static final String APP_VERSION = "0.9.0";
+    private static final String APP_VERSION = "0.10.0";
     private static final String APP_HOST = "app.puzzleroom.local";
     private static final String APP_ORIGIN = "https://" + APP_HOST;
     private static final String START_URL = APP_ORIGIN + "/renderer/index.html";
@@ -94,7 +95,8 @@ public class MainActivity extends Activity {
         });
         webView.requestApplyInsets();
 
-        WebView.setWebContentsDebuggingEnabled(true);
+        // remote debugging of the page only in debuggable builds: otherwise any computer with USB access could drive the app
+        WebView.setWebContentsDebuggingEnabled((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0);
 
         WebSettings ws = webView.getSettings();
         ws.setJavaScriptEnabled(true);
@@ -321,7 +323,6 @@ public class MainActivity extends Activity {
         if (target == null || target.trim().isEmpty()) {
             return textResponse(400, "Bad Request", "Missing url");
         }
-        String auth = reqUri.getQueryParameter("auth");
         String ref = reqUri.getQueryParameter("ref");
 
         HttpURLConnection conn = null;
@@ -339,9 +340,6 @@ public class MainActivity extends Activity {
                 conn.setRequestMethod("GET");
                 conn.setRequestProperty("User-Agent", "PuzzleRoom/" + APP_VERSION + " (Android)");
                 conn.setRequestProperty("Accept", "*/*");
-                if (auth != null && !auth.isEmpty() && hop == 0) {
-                    conn.setRequestProperty("Authorization", auth);
-                }
                 if (ref != null && !ref.isEmpty()) {
                     conn.setRequestProperty("Referer", ref);
                 }

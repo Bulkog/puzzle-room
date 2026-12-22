@@ -29,10 +29,20 @@ const lobby = new Lobby({
 
 function busy(text) {
   root.innerHTML = '';
-  root.append(el('div', { class: 'loading' }, el('div', { class: 'loading-title' }, text), el('div', { class: 'spinner' })));
+  const fill = el('div', { class: 'bar-fill' });
+  const bar = el('div', { class: 'bar hidden' }, fill);
+  const title = el('div', { class: 'loading-title' }, text);
+  const spin = el('div', { class: 'spinner' });
+  root.append(el('div', { class: 'loading' }, title, spin, bar));
+  return (p) => { // картинка комнаты по сети может идти долго - показываем, сколько уже пришло
+    if (p >= 1) return;
+    title.textContent = 'Downloading the picture…';
+    spin.classList.add('hidden'); bar.classList.remove('hidden');
+    fill.style.width = Math.round(p * 100) + '%';
+  };
 }
 
-async function startGame(url, isHostRoom, joinAddress = '') {
+async function startGame(url, onProgress, joinAddress = '') {
   const S = getSettings();
   const prof = getProfile();
   client = new Client();
@@ -40,10 +50,10 @@ async function startGame(url, isHostRoom, joinAddress = '') {
     name: prof?.name || S.nickname,
     color: prof?.color || S.color,
     card: getProfileCard(),
-  });
-  hosting = isHostRoom;
+  }, { onProgress });
   game = new Game(client, { onExit: () => leave(), joinAddress });
   await game.start(root);
+  if (!client?.live) throw new Error('Connection closed');
 }
 
 async function openRoom(id) {
@@ -51,7 +61,8 @@ async function openRoom(id) {
   busy('Opening the room…');
   try {
     const { url } = await platform.openRoom(id);
-    await startGame(url, true);
+    hosting = true;
+    await startGame(url, null);
   } catch (e) {
     console.error(e);
     toast('Could not open room: ' + cleanErr(e), 'error', 6000);
@@ -61,9 +72,9 @@ async function openRoom(id) {
 
 async function joinRoom(url, rawAddr = '') {
   lobby.hide();
-  busy('Connecting to your friend…');
+  const onProgress = busy('Connecting to your friend…');
   try {
-    await startGame(url, false, rawAddr);
+    await startGame(url, onProgress, rawAddr);
     toast('Connected! You\'re in the same room', 'info');
   } catch (e) {
     console.error(e);
@@ -86,7 +97,7 @@ function cleanErr(e) {
 
 window.addEventListener('error', (e) => console.error('UI error', e.error || e.message));
 
-// Notify when a background Booru download/auto-tag finishes (works even while assembling a puzzle)
+// A background download or tag search has finished (also while a puzzle is being assembled)
 if (platform.caps.gallery) {
   platform.onBooruProgress((msg) => {
     const ev = msg?.event;
@@ -100,7 +111,7 @@ if (platform.caps.gallery) {
       toast(txt, j.status === 'error' ? 'error' : (j.downloaded > 0 ? 'info' : 'warn'), 4500);
     } else if (j.kind === 'tag') {
       const skipTxt = j.skippedAlreadyTagged > 0 ? ` · ${t('Skipped already tagged')}: ${j.skippedAlreadyTagged}` : '';
-      toast(`${t('Booru tags matched')}: ${j.matched} / ${j.done}${skipTxt}`, j.matched > 0 ? 'info' : 'warn', 4200);
+      toast(`${t('Tags found')}: ${j.matched} / ${j.done}${skipTxt}`, j.matched > 0 ? 'info' : 'warn', 4200);
     }
   });
 }

@@ -10,9 +10,9 @@ import { t } from './i18n.js';
 import { CONTENT_RATINGS, CONTENT_RATING_MAP, reorderTreeNode, moveTreeNodeStep } from '../../shared/library-logic.js';
 import {
   defaultGalleryView, filterAndSortGallery, collectGalleryCounts,
-  collectGalleryTagCounts, isGalleryItemUsed, isVideoMime, BOORU_SITES, isItemUntagged,
-  INBOX_PACK_ID, packDisplayPath, cleanBooruPackLabel,
+  collectGalleryTagCounts, isGalleryItemUsed, isVideoMime, isItemUntagged, INBOX_PACK_ID, packDisplayPath,
 } from '../../shared/gallery-logic.js';
+import { BOORU_SITES, BOORU_DEFAULT_SITE, BOORU_MAX_LIMIT, cleanBooruPackLabel } from '../../shared/booru.js';
 import {
   createTagEditor, createRatingPicker, openFolderDialog,
   openContentPolicyPopover, closeLibraryPopover,
@@ -100,7 +100,7 @@ export class GalleryView {
 
   _jobSummaryText(j) {
     if (j.kind === 'download') {
-      const parts = [j.statusText || `${t('Downloading')} ${j.downloaded} / ${j.limit}`];
+      const parts = [j.statusText ? t(j.statusText) : `${t('Downloading')} ${j.downloaded} / ${j.limit}`];
       if (j.status !== 'running' && j.status !== 'queued') {
         parts[0] = `${t('Downloaded')}: ${j.downloaded} / ${j.limit}`;
         if (j.caughtUp) parts.push(t('Caught up'));
@@ -386,18 +386,18 @@ export class GalleryView {
       html: iconSvg('folderPlus', 16) + '<span>Add pack</span>',
     }) : null;
 
-    const importUrlBtn = el('button', {
+    const importUrlBtn = !platform.caps.booru ? null : el('button', {
       class: 'btn lib-tool-btn',
-      'data-tip': 'Import image and Booru tags from a post or image URL (or Ctrl+V a link)',
+      'data-tip': 'Add a picture by its address (or just press Ctrl+V with a link)',
       onclick: () => this.promptImportUrl(),
       html: iconSvg('link', 16) + '<span>Add URL</span>',
     });
 
-    const booruDlBtn = el('button', {
+    const booruDlBtn = !platform.caps.booru ? null : el('button', {
       class: 'btn lib-tool-btn',
-      'data-tip': 'Hydrus-style bulk download by tags or artist from e621, Gelbooru, Danbooru…',
+      'data-tip': 'Find and download art by tags or artist from safe-for-work art boards',
       onclick: () => this.openBooruDownloadModal(),
-      html: iconSvg('download', 16) + '<span>Booru</span>',
+      html: iconSvg('download', 16) + '<span>Find art</span>',
     });
 
     this.queueBtn = el('button', {
@@ -409,7 +409,7 @@ export class GalleryView {
 
     this.tagUntaggedBtn = el('button', {
       class: 'btn lib-tool-btn hidden',
-      'data-tip': 'Auto-tag all untagged images and videos via Booru MD5 lookup',
+      'data-tip': 'Look up tags for all untagged pictures (by file hash, on art boards)',
       onclick: () => this.tagAllUntagged(),
       html: iconSvg('tag', 16) + '<span>Tag untagged</span>',
     });
@@ -421,7 +421,7 @@ export class GalleryView {
       html: iconSvg('shuffle', 16) + '<span>Random puzzle</span>',
     });
 
-    this.toolbarEl.replaceChildren(
+    this.toolbarEl.replaceChildren(...[
       this.sidebarBtn,
       searchWrap,
       el('div', { class: 'lib-sort-grp' }, this.sortSel, this.sortDirBtn),
@@ -434,7 +434,7 @@ export class GalleryView {
       this.queueBtn,
       this.tagUntaggedBtn,
       this.randomBtn,
-    );
+    ].filter(Boolean));
   }
 
   _currentTargetPackId() {
@@ -534,7 +534,7 @@ export class GalleryView {
   }
 
   async promptImportUrl() {
-    const url = await promptBox('Paste a Gelbooru / Danbooru / Safebooru / Rule34 post URL or direct image URL', '');
+    const url = await promptBox('Paste a link to a picture or a video', '');
     if (url && url.trim()) await this.importFromUrl(url.trim());
   }
 
@@ -543,7 +543,7 @@ export class GalleryView {
     toast('Downloading image from URL…', 'info', 2500);
     try {
       const res = await platform.galleryImportUrl(url, { packId: this._currentTargetPackId() });
-      if (res?.booruMatched) toast('Imported with Booru tags', 'info', 3200);
+      if (res?.booruMatched) toast('Added together with its tags', 'info', 3200);
       else this._toastImportResult(res);
       await this.refresh();
     } catch (e) {
@@ -580,21 +580,19 @@ export class GalleryView {
   }
 
   openBooruDownloadModal() {
-    let site = 'e621';
+    let site = BOORU_DEFAULT_SITE;
     let mediaFilter = 'all';
-    let ratingFilter = 'any';
     let syncMode = 'fill';
-    let limit = 100;
-    const S = getSettings();
-    const creds = { ...(S.booruCreds || {}) };
+    let limit = 50;
     const hasActive = (this.jobs || []).some((j) => j.status === 'running' || j.status === 'queued');
 
     const siteSel = el('select', { class: 'input' }, ...BOORU_SITES.map((s) =>
-      el('option', { value: s.id, selected: s.id === site }, `${s.name} - ${s.desc}`)));
-    const tagsIn = el('input', { class: 'input', placeholder: 'e.g. artist_name or paste e621 / gelbooru search URL' });
+      el('option', { value: s.id, selected: s.id === site }, `${s.name} - ${t(s.desc)}`)));
+    siteSel.addEventListener('change', () => { site = siteSel.value; });
+    const tagsIn = el('input', { class: 'input', placeholder: 'landscape sunset, or a link to a search page' });
     const excIn = el('input', { class: 'input', placeholder: 'e.g. comic monochrome lowres' });
-    const limitIn = el('input', { class: 'input small', type: 'number', min: 1, max: 1000, value: limit });
-    const limitChips = el('div', { class: 'presets' }, ...[20, 50, 100, 250, 500, 1000].map((n) =>
+    const limitIn = el('input', { class: 'input small', type: 'number', min: 1, max: BOORU_MAX_LIMIT, value: limit });
+    const limitChips = el('div', { class: 'presets' }, ...[10, 20, 50, 100, 250, 500].map((n) =>
       el('button', {
         type: 'button',
         class: 'chip' + (n === limit ? ' on' : ''),
@@ -605,7 +603,7 @@ export class GalleryView {
           e.currentTarget.classList.add('on');
         },
       }, String(n))));
-    limitIn.addEventListener('input', () => { limit = Math.max(1, Math.min(1000, +limitIn.value || 1)); });
+    limitIn.addEventListener('input', () => { limit = Math.max(1, Math.min(BOORU_MAX_LIMIT, +limitIn.value || 1)); });
 
     const packSel = el('select', { class: 'input' },
       el('option', { value: '__inbox_auto__', selected: true }, 'Inbox / author subfolder (auto)'),
@@ -630,16 +628,6 @@ export class GalleryView {
       return box;
     };
 
-    const userIn = el('input', { class: 'input', placeholder: 'User ID (Gelbooru) or Login (e621 / Danbooru)' });
-    const keyIn = el('input', { class: 'input', type: 'password', placeholder: 'API key' });
-    const syncCreds = () => {
-      const c = creds[site] || {};
-      userIn.value = c.userId || c.login || '';
-      keyIn.value = c.apiKey || '';
-    };
-    siteSel.addEventListener('change', () => { site = siteSel.value; syncCreds(); });
-    syncCreds();
-
     const startDownload = async () => {
       const q = tagsIn.value.trim();
       const ex = excIn.value.trim();
@@ -647,13 +635,6 @@ export class GalleryView {
         toast('Enter at least one tag or artist name', 'warn', 2400);
         tagsIn.focus();
         return false;
-      }
-      const uVal = userIn.value.trim(), kVal = keyIn.value.trim();
-      let siteCred = null;
-      if (uVal && kVal) {
-        siteCred = site === 'gelbooru' ? { userId: uVal, apiKey: kVal } : { login: uVal, apiKey: kVal };
-        creds[site] = siteCred;
-        setSettings({ booruCreds: creds });
       }
       const packChoice = packSel.value;
       const useInbox = packChoice === '__inbox_auto__';
@@ -669,12 +650,10 @@ export class GalleryView {
           excludeTags: ex,
           limit,
           mediaFilter,
-          ratingFilter,
           syncMode,
           packId,
           useInbox,
           autoPackName,
-          credentials: siteCred,
         });
         toast('Added to download queue - continues while you solve puzzles', 'info', 3400);
         await this._syncQueueState();
@@ -686,10 +665,10 @@ export class GalleryView {
     };
 
     modal({
-      title: 'Booru downloader',
+      title: 'Find art',
       width: 580,
       body: el('div', { class: 'settings' },
-        el('div', { class: 'set-hint', style: { marginBottom: '8px' } }, 'Queue multiple downloads by tags or artist. Duplicates are skipped before downloading, and jobs keep running while you solve puzzles.'),
+        el('div', { class: 'set-hint', style: { marginBottom: '8px' } }, 'Downloads pictures by tags or artist from art boards. Only pictures the board itself rates as safe are taken. Duplicates are skipped, and downloads go on while you solve puzzles.'),
         el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Site'), siteSel),
         el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Tags / artist (space-separated)'), tagsIn),
         el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Exclude tags (optional)'), excIn),
@@ -697,20 +676,12 @@ export class GalleryView {
           el('span', { class: 'field-label' }, 'Media type'),
           seg([['all', 'Images & videos'], ['image', 'Images only'], ['video', 'Videos / animated']], mediaFilter, (v) => { mediaFilter = v; })),
         el('div', { class: 'field' },
-          el('span', { class: 'field-label' }, 'Content rating'),
-          seg([['any', 'Any'], ['sfw', 'SFW only'], ['nsfw', 'NSFW only']], ratingFilter, (v) => { ratingFilter = v; })),
-        el('div', { class: 'field' },
           el('span', { class: 'field-label' }, 'If some posts already exist'),
           seg([['fill', 'Skip duplicates & get N new'], ['new_only', 'New posts only (stop when caught up)']], syncMode, (v) => { syncMode = v; })),
         el('div', { class: 'field' },
           el('span', { class: 'field-label' }, 'Maximum files to download'),
           el('div', { class: 'row' }, limitIn, limitChips)),
-        el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Save into pack'), packSel),
-        el('details', { class: 'restr' },
-          el('summary', {}, 'API credentials (optional)'),
-          el('div', { class: 'set-hint', style: { marginBottom: '6px' } }, 'Needed for Gelbooru JSON API or higher limits on e621 / Danbooru. Stored only on your device.'),
-          el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'User ID / Login'), userIn),
-          el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'API key'), keyIn))),
+        el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Save into pack'), packSel)),
       buttons: [
         { label: 'Cancel' },
         { label: hasActive ? 'Add to queue' : 'Start download', kind: 'primary', onClick: startDownload },
@@ -742,7 +713,7 @@ export class GalleryView {
       if (res.skippedAlreadyTagged > 0) {
         toast(`${t('Queued for auto-tag')}: ${res.toScan} (${t('Skipped already tagged')}: ${res.skippedAlreadyTagged})`, 'info', 3400);
       } else {
-        toast(`${t('Looking up Booru tags')} (${res.toScan})…`, 'info', 2600);
+        toast(`${t('Looking up tags')} (${res.toScan})…`, 'info', 2600);
       }
       await this._syncQueueState();
     } catch (e) {
@@ -794,7 +765,7 @@ export class GalleryView {
 
     const selCount = this.selectedIds.size;
     const untaggedCnt = filtered.filter(isItemUntagged).length;
-    this.tagUntaggedBtn.classList.toggle('hidden', untaggedCnt === 0);
+    this.tagUntaggedBtn.classList.toggle('hidden', untaggedCnt === 0 || !platform.caps.booru);
     this.tagUntaggedBtn.disabled = false;
     this.tagUntaggedBtn.innerHTML = iconSvg('tag', 16) + `<span>${t('Tag untagged')} (${untaggedCnt})</span>`;
     this.randomBtn.disabled = filtered.length === 0;
@@ -1109,7 +1080,7 @@ export class GalleryView {
       }, el('span', {}, tag), el('span', { class: 'lib-tag-cnt' }, String(count))));
     }
     if (!filteredTags.length) {
-      tagBox.append(el('div', { class: 'lib-sb-empty' }, 'No tags yet. Import images or use Booru MD5 auto-tag.'));
+      tagBox.append(el('div', { class: 'lib-sb-empty' }, 'No tags yet. They come from file names, .txt files next to pictures and the tag search.'));
     }
 
     const tagSearchIn = el('input', {
@@ -1180,8 +1151,8 @@ export class GalleryView {
     const selIds = sel.map((x) => x.id);
     const untaggedSelCount = sel.filter(isItemUntagged).length;
     const tagBtnLabel = selIds.length > 1 && untaggedSelCount < selIds.length
-      ? `${t('Auto-tag (Booru)')} (${untaggedSelCount})`
-      : t('Auto-tag (Booru)');
+      ? `${t('Find tags')} (${untaggedSelCount})`
+      : t('Find tags');
     this.batchBarEl.replaceChildren(
       el('span', { class: 'lib-batch-cnt' }, `${t('Selected')}: ${selIds.length}`),
       el('button', {
@@ -1210,7 +1181,7 @@ export class GalleryView {
       el('button', {
         class: 'btn small',
         disabled: !selIds.length || (selIds.length > 1 && untaggedSelCount === 0),
-        'data-tip': selIds.length > 1 ? 'Automatically skips items that already have tags' : 'Look up tags via Booru MD5',
+        'data-tip': selIds.length > 1 ? 'Automatically skips items that already have tags' : 'Look the picture up by its file hash',
         onclick: () => this.runBooruLookup(selIds),
         html: iconSvg('tag', 14) + `<span data-notr>${tagBtnLabel}</span>`,
       }),
@@ -1296,7 +1267,7 @@ export class GalleryView {
             onclick: (e) => { e.stopPropagation(); this.onCreateFromGallery?.([item]); },
           }),
           el('button', {
-            type: 'button', class: 'gal-qbtn', 'data-tip': 'Auto-tag (Booru MD5)',
+            type: 'button', class: 'gal-qbtn', 'data-tip': 'Find tags',
             html: iconSvg('tag', 14),
             onclick: (e) => { e.stopPropagation(); this.runBooruLookup([item.id]); },
           }),
@@ -1377,7 +1348,7 @@ export class GalleryView {
     const booruHintIn = el('input', {
       class: 'input',
       value: item.source || '',
-      placeholder: 'https://gelbooru.com/index.php?page=post&s=view&id=… or MD5',
+      placeholder: 'https://safebooru.org/index.php?page=post&s=view&id=…',
     });
 
     modal({
@@ -1389,13 +1360,13 @@ export class GalleryView {
         el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Content rating'), ratingPicker.root),
         el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Tags'), tagEd.root),
         el('label', { class: 'field' },
-          el('span', { class: 'field-label' }, 'Booru post URL or MD5 (optional)'),
+          el('span', { class: 'field-label' }, 'Link to the post this picture is from (optional)'),
           booruHintIn,
-          el('div', { class: 'set-hint' }, 'Useful for clipboard-pasted images whose file hash changed during copy')),
+          el('div', { class: 'set-hint' }, 'Helps to find tags for pictures that were pasted from the clipboard')),
         usedRow,
         el('div', { class: 'sp-muted', 'data-notr': '' }, `MD5: ${item.md5} · ${item.width}×${item.height}`)),
       buttons: [
-        { label: 'Auto-tag (Booru)', onClick: () => { this.runBooruLookup([item.id], { hintUrl: booruHintIn.value.trim() }); } },
+        { label: 'Find tags', onClick: () => { this.runBooruLookup([item.id], { hintUrl: booruHintIn.value.trim() }); } },
         { label: 'Cancel' },
         {
           label: 'Save', kind: 'primary',

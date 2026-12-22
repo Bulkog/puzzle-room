@@ -5,7 +5,7 @@ import { generatePuzzle, rectToWorld, rotateGroupAround } from './geometry.js';
 import { makeRng } from './rng.js';
 import { sanitizeRoomMeta } from './library-logic.js';
 
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4; // 4: картинка комнаты и треки идут двоичными кусками, видео-пазлы
 export const MAIN_TABLE = 'main';
 export const PILE_MIN = 5; // столько кусочков в одном месте - уже куча (там не склеивается)
 export const BOX = 'box';

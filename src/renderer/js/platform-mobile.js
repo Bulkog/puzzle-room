@@ -1,26 +1,21 @@
 // Mobile & Web platform backend (IndexedDB + in-process LocalRoomHost + Android native bridge).
-// Enables full offline solo play, local image/video gallery, profiles, Booru downloading (via AndroidBridge),
+// Full offline solo play, local image/video gallery, profiles, picture downloads (via AndroidBridge),
 // and LAN/tunnel multiplayer joining via standard WebSocket on Android / GrapheneOS / mobile browsers.
 
+import { createRoomState, migrateState } from '../../shared/room-logic.js';
+import { RoomCore } from '../../shared/room-core.js';
+import { sanitizeRoomMeta, CONTENT_RATING_MAP, effectiveRoomStatus } from '../../shared/library-logic.js';
+import { createProfile, migrateProfile } from '../../shared/profile-logic.js';
 import {
-  createRoomState, Room, PROTOCOL_VERSION, migrateState,
-} from '../../shared/room-logic.js';
-import {
-  sanitizeRoomMeta, CONTENT_RATING_MAP, effectiveRoomStatus,
-} from '../../shared/library-logic.js';
-import {
-  createProfile, migrateProfile,
-} from '../../shared/profile-logic.js';
-import {
-  parseImageMeta, parseBooruResponse, parseBooruPosts, parseBooruUrl, parseBooruHtml,
-  sanitizeGalleryTags, sanitizeGalleryPacks, extForMime, isVideoMime, buildAutoMetaTags,
-  isItemUntagged, INBOX_PACK_ID, cleanBooruPackLabel,
+  parseImageMeta, sanitizeGalleryTags, sanitizeGalleryPacks, sanitizeGalleryItem, extForMime, isVideoMime,
+  buildAutoMetaTags, pickItemsToTag, sniffMime, INBOX_PACK_ID,
 } from '../../shared/gallery-logic.js';
+import { BooruQueue, resolveImageUrl } from '../../shared/booru.js';
+import { APP_VERSION } from '../../shared/version.js';
 
 const DB_NAME = 'puzzleroom_v1';
 const DB_VER = 1;
 const PACK_PALETTE = ['#e9a84c', '#52c480', '#4da6ff', '#b47cff', '#f472b6', '#fb923c', '#38bdf8', '#a3e635'];
-const BOORU_SUPPORTED_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'avif', 'mp4', 'm4v', 'webm', 'mov', 'ogv']);
 const MAX_IMPORT_BYTES = 150 * 1024 * 1024;
 
 // ---------- Compact pure-JS RFC 1321 MD5 (for Booru MD5 lookup & dedup) ----------
@@ -184,59 +179,11 @@ async function makeThumbBlob(srcBlob, mime) {
 }
 
 // ---------- Native Android CORS-free HTTP fetch helper ----------
-const BOORU_ENDPOINTS = [
-  { id: 'e621', url: (md5) => `https://e621.net/posts.json?tags=md5:${md5}` },
-  { id: 'danbooru', url: (md5) => `https://danbooru.donmai.us/posts.json?md5=${md5}` },
-  { id: 'gelbooru', url: (md5) => `https://gelbooru.com/index.php?page=dapi&s=post&q=index&json=1&tags=md5:${md5}` },
-  { id: 'safebooru', url: (md5) => `https://safebooru.org/index.php?page=dapi&s=post&q=index&json=1&tags=md5:${md5}` },
-  { id: 'yandere', url: (md5) => `https://yande.re/post.json?tags=md5:${md5}` },
-  { id: 'konachan', url: (md5) => `https://konachan.com/post.json?tags=md5:${md5}` },
-  { id: 'rule34', url: (md5) => `https://api.rule34.xxx/index.php?page=dapi&s=post&q=index&json=1&tags=md5:${md5}` },
-];
-
-const BOORU_POST_ENDPOINTS = {
-  e621: (id) => `https://e621.net/posts/${id}.json`,
-  e926: (id) => `https://e926.net/posts/${id}.json`,
-  danbooru: (id) => `https://danbooru.donmai.us/posts/${id}.json`,
-  gelbooru: (id) => `https://gelbooru.com/index.php?page=dapi&s=post&q=index&json=1&id=${id}`,
-  safebooru: (id) => `https://safebooru.org/index.php?page=dapi&s=post&q=index&json=1&id=${id}`,
-  yandere: (id) => `https://yande.re/post.json?tags=id:${id}`,
-  konachan: (id) => `https://konachan.com/post.json?tags=id:${id}`,
-  rule34: (id) => `https://api.rule34.xxx/index.php?page=dapi&s=post&q=index&json=1&id=${id}`,
-};
-
-const BOORU_SEARCH_BUILDERS = {
-  e621: (tags, limit, page) => `https://e621.net/posts.json?tags=${encodeURIComponent(tags)}&limit=${limit}&page=${page}`,
-  e926: (tags, limit, page) => `https://e926.net/posts.json?tags=${encodeURIComponent(tags)}&limit=${limit}&page=${page}`,
-  danbooru: (tags, limit, page) => `https://danbooru.donmai.us/posts.json?tags=${encodeURIComponent(tags)}&limit=${limit}&page=${page}`,
-  gelbooru: (tags, limit, page, cred) => {
-    const auth = cred?.userId && cred?.apiKey ? `&user_id=${encodeURIComponent(cred.userId)}&api_key=${encodeURIComponent(cred.apiKey)}` : '';
-    return `https://gelbooru.com/index.php?page=dapi&s=post&q=index&json=1&tags=${encodeURIComponent(tags)}&limit=${limit}&pid=${page - 1}${auth}`;
-  },
-  safebooru: (tags, limit, page) => `https://safebooru.org/index.php?page=dapi&s=post&q=index&json=1&tags=${encodeURIComponent(tags)}&limit=${limit}&pid=${page - 1}`,
-  yandere: (tags, limit, page) => `https://yande.re/post.json?tags=${encodeURIComponent(tags)}&limit=${limit}&page=${page}`,
-  konachan: (tags, limit, page) => `https://konachan.com/post.json?tags=${encodeURIComponent(tags)}&limit=${limit}&page=${page}`,
-  rule34: (tags, limit, page) => `https://api.rule34.xxx/index.php?page=dapi&s=post&q=index&json=1&tags=${encodeURIComponent(tags)}&limit=${limit}&pid=${page - 1}`,
-};
-
-const BOORU_HTML_POST = {
-  gelbooru: (id) => `https://gelbooru.com/index.php?page=post&s=view&id=${id}`,
-  safebooru: (id) => `https://safebooru.org/index.php?page=post&s=view&id=${id}`,
-};
-
-function proxyUrl(targetUrl, { auth = '', referer = '' } = {}) {
+function proxyUrl(targetUrl, { referer = '' } = {}) {
   if (!hasAndroidBridge()) return targetUrl;
   const p = new URLSearchParams({ url: targetUrl });
-  if (auth) p.set('auth', auth);
   if (referer) p.set('ref', referer);
   return `${location.origin}/__fetch__?${p.toString()}`;
-}
-
-function authString(site, cred) {
-  if (cred?.login && cred?.apiKey && (site === 'e621' || site === 'e926' || site === 'danbooru')) {
-    return 'Basic ' + btoa(`${cred.login}:${cred.apiKey}`);
-  }
-  return '';
 }
 
 async function fetchTextSafe(url, opts = {}, timeoutMs = 12000) {
@@ -274,36 +221,6 @@ async function fetchBytesSafe(url, opts = {}, timeoutMs = 25000) {
   }
 }
 
-async function lookupBooruByPost(site, postId) {
-  if (!site || !postId) return null;
-  const apiFn = BOORU_POST_ENDPOINTS[site];
-  if (apiFn) {
-    const json = await fetchJsonSafe(apiFn(postId));
-    const parsed = json ? parseBooruResponse(site, json) : null;
-    if (parsed && (parsed.tags.length || parsed.imageUrl)) return parsed;
-  }
-  const htmlFn = BOORU_HTML_POST[site];
-  if (htmlFn) {
-    const html = await fetchTextSafe(htmlFn(postId));
-    const parsed = html ? parseBooruHtml(site, html) : null;
-    if (parsed && (parsed.tags.length || parsed.imageUrl)) return parsed;
-  }
-  return null;
-}
-
-async function lookupBooruByMd5(md5, preferredSite = null) {
-  if (!md5 || !/^[0-9a-f]{32}$/.test(md5)) return null;
-  const eps = preferredSite
-    ? [...BOORU_ENDPOINTS.filter((e) => e.id === preferredSite), ...BOORU_ENDPOINTS.filter((e) => e.id !== preferredSite)]
-    : BOORU_ENDPOINTS;
-  for (const ep of eps) {
-    const json = await fetchJsonSafe(ep.url(md5));
-    const parsed = json ? parseBooruResponse(ep.id, json) : null;
-    if (parsed && parsed.tags.length) return parsed;
-  }
-  return null;
-}
-
 // ---------- Profiles State ----------
 let profilesCache = null;
 
@@ -331,64 +248,57 @@ async function activeProfileId() {
   return d.activeId;
 }
 
-// ---------- Gallery State & Background Booru Queue ----------
+// ---------- Gallery and its background queue ----------
 const booruListeners = new Set();
-let activeGalProfile = null;
+let galProfile = null;      // whose gallery is loaded
+let galLoading = null;
 let galData = { v: 1, packs: [], items: [] };
-let booruJobs = [];
-const jobCreds = new Map();
-let queueRunning = false;
-let queueGen = 0;
+let queue = null;
+
+function emitQueue(msg) {
+  for (const fn of booruListeners) { try { fn(msg); } catch (e) { console.error(e); } }
+}
+
+function makeQueue(pid, saved) {
+  return new BooruQueue({
+    fetchJson: (url) => fetchJsonSafe(url),
+    fetchBytes: (url) => fetchBytesSafe(url),
+    knownMd5: () => new Set(galData.items.map((x) => x.md5).filter(Boolean)),
+    item: (id) => galData.items.find((x) => x.id === id) || null,
+    packFor: (job) => {
+      if (!job.packId && job.autoPackName) job.packId = ensurePackByName(job.autoPackName, { parentId: job.parentPackId });
+      else if (job.packId === INBOX_PACK_ID) ensureInboxPack();
+      return job.packId;
+    },
+    add: async (bytes, meta) => (sniffMime(bytes) ? addGalleryBuffer(bytes, meta) : { status: 'invalid' }),
+    save: () => saveGalleryData(),
+    storeJobs: (jobs) => idbPut('kv', 'booruJobs_' + pid, jobs).catch((e) => console.error('gallery queue', e)),
+    onChange: emitQueue,
+  }, saved || []);
+}
 
 async function ensureGalleryLoaded() {
   const pid = await activeProfileId();
-  if (activeGalProfile === pid) return galData;
-  // Pause any active job before switching profiles
-  queueGen++;
-  for (const j of booruJobs) {
-    if (j.status === 'running') { j._req = 'pause'; j.status = 'paused'; j.statusText = 'Paused'; }
-  }
-  queueRunning = false;
-  activeGalProfile = pid;
-  const raw = await idbGet('gallery', pid);
-  if (raw && Array.isArray(raw.items)) {
-    galData = { v: 1, packs: sanitizeGalleryPacks(raw.packs), items: raw.items };
-  } else {
-    galData = { v: 1, packs: [], items: [] };
-  }
-  const savedJobs = await idbGet('kv', 'booruJobs_' + pid);
-  booruJobs = Array.isArray(savedJobs)
-    ? savedJobs.slice(-40).map((j) => {
-        const c = { ...j };
-        delete c._req;
-        if (c.status === 'running' || c.status === 'queued') { c.status = 'paused'; c.statusText = 'Paused'; }
-        return c;
-      })
-    : [];
-  emitBooruQueue();
-  return galData;
+  if (galProfile === pid) return galData;
+  // several callers at once must not load it twice (the second load would drop what the first one changed)
+  galLoading ||= (async () => {
+    queue?.close();
+    const raw = await idbGet('gallery', pid);
+    galData = {
+      v: 1,
+      packs: sanitizeGalleryPacks(raw?.packs),
+      items: (Array.isArray(raw?.items) ? raw.items : []).map(sanitizeGalleryItem).filter(Boolean),
+    };
+    galProfile = pid;
+    queue = makeQueue(pid, await idbGet('kv', 'booruJobs_' + pid));
+    queue.emit();
+  })().finally(() => { galLoading = null; });
+  await galLoading;
+  return ensureGalleryLoaded();
 }
 
 async function saveGalleryData() {
-  const pid = await activeProfileId();
-  await idbPut('gallery', pid, galData);
-}
-
-async function saveJobsData() {
-  const pid = await activeProfileId();
-  const clean = booruJobs.slice(-40).map(({ _req, ...rest }) => rest);
-  await idbPut('kv', 'booruJobs_' + pid, clean);
-}
-
-function publicJob(j) {
-  if (!j) return null;
-  const { _req, pendingIds, ...rest } = j;
-  return { ...rest, pendingCount: Array.isArray(pendingIds) ? pendingIds.length : 0 };
-}
-
-function emitBooruQueue(event = null) {
-  const payload = { jobs: booruJobs.map(publicJob), event };
-  for (const fn of booruListeners) { try { fn(payload); } catch {} }
+  if (galProfile) await idbPut('gallery', galProfile, galData);
 }
 
 function ensureInboxPack() {
@@ -429,7 +339,7 @@ async function addGalleryBuffer(rawBuf, { filename = 'image.jpg', packId = null,
   const meta = parseImageMeta(bytes, filename);
   const id = randId('g');
   const ext = extForMime(meta.mime);
-  const pid = await activeProfileId();
+  const pid = galProfile;
   const blob = new Blob([bytes], { type: meta.mime });
   await idbPut('blobs', `gal:${pid}:${id}`, blob);
 
@@ -467,350 +377,57 @@ async function addGalleryBuffer(rawBuf, { filename = 'image.jpg', packId = null,
   return { status: 'added', item };
 }
 
-function kickBooruQueue() {
-  if (queueRunning) return;
-  const gen = queueGen;
-  queueRunning = true;
-  (async () => {
-    try {
-      while (gen === queueGen) {
-        const next = booruJobs.find((j) => j.status === 'queued');
-        if (!next) break;
-        if (next.kind === 'download') await runDownloadJob(next, gen);
-        else if (next.kind === 'tag') await runTagJob(next, gen);
-        else { next.status = 'error'; next.statusText = 'Unknown job'; }
-        if (gen !== queueGen) break;
-        await saveJobsData();
-        emitBooruQueue((next.status === 'done' || next.status === 'error') ? { type: 'job_done', job: publicJob(next) } : null);
-      }
-    } finally {
-      if (gen === queueGen) queueRunning = false;
-    }
-  })();
-}
-
-async function runTagJob(job, gen) {
-  await ensureGalleryLoaded();
-  const parsedHint = job.hintUrl ? parseBooruUrl(job.hintUrl) : null;
-  const rawMd5Hint = /^[0-9a-f]{32}$/i.test(job.hintUrl || '') ? job.hintUrl.toLowerCase() : null;
-  job.status = 'running';
-  job.statusText = `Auto-tagging ${job.done} / ${job.total}…`;
-  emitBooruQueue();
-  try {
-    while (job.pendingIds.length > 0 && !job._req && gen === queueGen) {
-      const id = job.pendingIds[0];
-      const item = galData.items.find((x) => x.id === id);
-      if (!item) { job.pendingIds.shift(); job.done++; continue; }
-      job.statusText = `Auto-tagging ${job.done + 1} / ${job.total}…`;
-      emitBooruQueue();
-      let found = null;
-      if (parsedHint?.site && parsedHint?.postId) found = await lookupBooruByPost(parsedHint.site, parsedHint.postId);
-      if (!found) {
-        const md5s = [...new Set([parsedHint?.md5, rawMd5Hint, item.md5, item.md5FromName].filter((h) => h && /^[0-9a-f]{32}$/.test(h)))];
-        for (const md5 of md5s) {
-          if (job._req || gen !== queueGen) break;
-          found = await lookupBooruByMd5(md5, parsedHint?.site || null);
-          if (found) break;
-        }
-      }
-      if (job._req || gen !== queueGen) break;
-      job.pendingIds.shift();
-      job.done++;
-      if (found?.tags?.length) {
-        item.tags = sanitizeGalleryTags([...(item.tags || []), ...found.tags]);
-        if (found.rating && CONTENT_RATING_MAP[found.rating]) item.rating = found.rating;
-        if (found.source && !item.source) item.source = found.source;
-        item.booruSource = found.site;
-        job.matched++;
-        if (job.matched % 5 === 0) await saveGalleryData();
-      }
-      await saveJobsData();
-      emitBooruQueue();
-      if (job.pendingIds.length > 0 && !job._req) await sleep(220);
-    }
-    if (job.matched > 0) await saveGalleryData();
-    job.status = job._req === 'pause' ? 'paused' : (job._req === 'cancel' ? 'canceled' : 'done');
-    job.statusText = job.status === 'paused' ? 'Paused' : (job.status === 'canceled' ? 'Canceled' : 'Done');
-    delete job._req;
-  } catch (e) {
-    job.status = 'error';
-    job.statusText = e?.message || 'Error';
-    delete job._req;
-  }
-}
-
-async function runDownloadJob(job, gen) {
-  await ensureGalleryLoaded();
-  const site = job.site;
-  const builder = BOORU_SEARCH_BUILDERS[site];
-  if (!builder) { job.status = 'error'; job.statusText = 'Unsupported Booru site'; return; }
-  const cred = jobCreds.get(job.id) || null;
-  const auth = authString(site, cred);
-  const rawInclude = String(job.tags || '').trim().split(/[\s,]+/).filter(Boolean);
-  const rawExclude = String(job.excludeTags || '').trim().split(/[\s,]+/).map((s) => s.replace(/^-+/, '').toLowerCase()).filter(Boolean);
-  const serverTerms = [...rawInclude];
-  if (job.ratingFilter === 'sfw' && site !== 'e926' && site !== 'safebooru') serverTerms.push('rating:safe');
-  const maxServerTerms = site === 'danbooru' && !cred?.apiKey ? 2 : 20;
-  for (const ex of rawExclude) if (serverTerms.length < maxServerTerms) serverTerms.push('-' + ex);
-  const queryStr = serverTerms.slice(0, maxServerTerms).join(' ');
-  const excludeSet = new Set(rawExclude.map((t) => t.replace(/\s+/g, '_')));
-
-  const ensurePack = () => {
-    if (!job.packId && job.autoPackName) job.packId = ensurePackByName(job.autoPackName, { parentId: job.parentPackId || null });
-    else if (job.packId === INBOX_PACK_ID) ensureInboxPack();
-    return job.packId;
-  };
-
-  const existingMd5 = new Set(galData.items.map((x) => x.md5).filter(Boolean));
-  const pageSize = Math.min(100, Math.max(25, Math.min(job.limit * 2, 100)));
-  const maxPages = Math.min(80, Math.ceil((job.limit * 4) / pageSize) + 10);
-
-  job.status = 'running';
-  job.statusText = `Searching ${site}…`;
-  emitBooruQueue();
-
-  try {
-    while (job.downloaded < job.limit && job.page <= maxPages && !job._req && gen === queueGen) {
-      job.statusText = `Fetching page ${job.page}…`;
-      emitBooruQueue();
-      const json = await fetchJsonSafe(builder(queryStr, pageSize, job.page, cred), { auth });
-      const posts = json ? parseBooruPosts(site, json) : [];
-      if (!posts.length) break;
-
-      let pageAdded = 0, pageDups = 0, interrupted = false;
-      for (const post of posts) {
-        if (job._req || gen !== queueGen || job.downloaded >= job.limit) {
-          if (job._req || gen !== queueGen) interrupted = true;
-          break;
-        }
-        if (!post.imageUrl || !/^https?:\/\//i.test(post.imageUrl)) { job.skippedFilter++; continue; }
-        if (post.ext && !BOORU_SUPPORTED_EXTS.has(post.ext)) { job.skippedFilter++; continue; }
-        const isAnimOrVid = post.isVideo || post.ext === 'gif' || post.tags.includes('meta:animated');
-        if (job.mediaFilter === 'image' && post.isVideo) { job.skippedFilter++; continue; }
-        if (job.mediaFilter === 'video' && !isAnimOrVid) { job.skippedFilter++; continue; }
-        if (job.ratingFilter === 'sfw' && post.rating !== 'sfw') { job.skippedFilter++; continue; }
-        if (job.ratingFilter === 'nsfw' && post.rating === 'sfw') { job.skippedFilter++; continue; }
-        if (excludeSet.size && post.tags.some((tg) => excludeSet.has(tg))) { job.skippedFilter++; continue; }
-        if (post.md5 && existingMd5.has(post.md5)) {
-          job.duplicates++; pageDups++; job.consecutiveDups = (job.consecutiveDups || 0) + 1;
-          if (job.syncMode === 'new_only' && job.consecutiveDups >= 25) { job.caughtUp = true; break; }
-          continue;
-        }
-        try {
-          job.statusText = `Downloading ${job.downloaded + 1} / ${job.limit} (p.${job.page})…`;
-          emitBooruQueue();
-          const bytes = await fetchBytesSafe(post.imageUrl, { auth });
-          if (gen !== queueGen) { interrupted = true; break; }
-          const filename = `${site}_${post.id || post.md5 || Date.now()}.${post.ext || 'jpg'}`;
-          const res = await addGalleryBuffer(bytes, {
-            filename,
-            packId: ensurePack(),
-            sidecar: { tags: post.tags, rating: post.rating, source: post.source },
-          });
-          if (res.status === 'added') {
-            res.item.booruSource = site;
-            existingMd5.add(res.item.md5);
-            if (post.md5) existingMd5.add(post.md5);
-            job.downloaded++; pageAdded++; job.consecutiveDups = 0;
-            if (job.downloaded % 3 === 0) await saveGalleryData();
-            await saveJobsData();
-            emitBooruQueue({ type: 'item_added', jobId: job.id, packId: job.packId });
-          } else if (res.status === 'duplicate') {
-            job.duplicates++; pageDups++; job.consecutiveDups = (job.consecutiveDups || 0) + 1;
-            if (post.md5) existingMd5.add(post.md5);
-          } else {
-            job.errors++;
-          }
-        } catch {
-          job.errors++;
-        }
-        if (!job._req && gen === queueGen) await sleep(site === 'e621' || site === 'e926' ? 250 : 120);
-      }
-      if (job.caughtUp) break;
-      if (job.syncMode === 'new_only' && pageAdded === 0 && pageDups >= 10) { job.caughtUp = true; break; }
-      if (interrupted || job._req || gen !== queueGen) break;
-      job.page++;
-      await saveJobsData();
-      if (job.downloaded < job.limit && !job._req) await sleep(site === 'e621' || site === 'e926' ? 500 : 250);
-    }
-    if (job.downloaded > 0 || job.packId) await saveGalleryData();
-    job.status = job._req === 'pause' ? 'paused' : (job._req === 'cancel' ? 'canceled' : 'done');
-    job.statusText = job.status === 'paused' ? 'Paused' : (job.status === 'canceled' ? 'Canceled' : (job.caughtUp ? 'Caught up' : 'Done'));
-    delete job._req;
-  } catch (e) {
-    job.status = 'error';
-    job.statusText = e?.message || 'Error';
-    delete job._req;
-  }
-}
-
-// ---------- In-process LocalRoomHost for solo rooms (`local://<roomId>`) ----------
+// ---------- A room without a server: solo play on a phone or in a browser ----------
+// The rules are the very same as on the computer (RoomCore), only messages go straight to the client.
 let activeLocalSession = null;
 
-class LocalRoomSession {
-  constructor(profileId, roomId, state, imageObj) {
+class LocalRoomSession extends RoomCore {
+  constructor(profileId, state, media) {
+    super(state);
     this.profileId = profileId;
-    this.roomId = roomId;
-    this.room = new Room(state);
-    this.image = imageObj; // { mime, blob, backMime, backBlob }
-    this.clientId = 'local_host';
-    this.player = { id: this.clientId, name: 'Player', color: '#e9a84c', host: true, card: null };
+    this.media = media; // { mime, blob, backBlob }
     this.onMsg = null;
-    this.saveTimer = null;
+    this.saveTimer = 0;
+    this.me = { id: 'me', local: true, ready: false, name: null, color: '#888888' };
     this.statsTimer = setInterval(() => {
-      if (this.room.tickActive()) {
-        this.emit({ t: 'stats', stats: this.room.s.stats });
-        this.scheduleSave();
-      }
+      if (!this.me.ready) return;
+      this.room.tickActive();
+      this.broadcast({ t: 'stats', stats: this.room.s.stats });
     }, 5000);
   }
+  get roomId() { return this.room.s.id; }
 
-  scheduleSave() {
-    if (this.saveTimer) return;
-    this.saveTimer = setTimeout(() => {
-      this.saveTimer = null;
-      this.saveNow();
-    }, 1200);
-  }
-
-  async saveNow() {
-    try {
-      await idbPut('rooms', `${this.profileId}:${this.roomId}`, this.room.s);
-    } catch (e) { console.error('local room save failed', e); }
-  }
-
-  emit(msg) {
-    if (!this.onMsg) return;
-    queueMicrotask(() => { try { this.onMsg?.(msg); } catch (e) { console.error(e); } });
-  }
+  connect(onMsg) { this.onMsg = onMsg; }
+  disconnect() { this.onMsg = null; }
 
   receive(m) {
-    const R = this.room;
-    const cid = this.clientId;
-    const pname = this.player.name;
-    const req = m.req;
-    const reply = (msg) => this.emit(req !== undefined ? { ...msg, req } : msg);
-
-    if (m.t === 'hello') {
-      this.player.name = String(m.name || 'Player').slice(0, 24);
-      this.player.color = m.color || '#e9a84c';
-      this.player.card = m.card || null;
-      this.emit({
-        t: 'welcome',
-        proto: PROTOCOL_VERSION,
-        you: cid,
-        host: true,
-        now: Date.now(),
-        players: [this.player],
-        state: R.snapshot(),
-        image: this.image,
-      });
-      return;
-    }
-
-    if (m.t === 'grab') {
-      const res = R.grab(cid, m.gids || []);
-      reply({ t: 'grabbed', ok: res.ok, denied: res.denied, by: cid });
-      return;
-    }
-    if (m.t === 'release') {
-      R.release(cid, m.gids || []);
-      return;
-    }
-    if (m.t === 'drag' || m.t === 'cursor') return;
-    if (m.t === 'place') {
-      const res = R.place(cid, m.items || [], { snap: m.snap !== false, release: !!m.release, playerName: pname });
-      this.emit({ t: 'groups', upd: res.upd, del: res.del, by: cid });
-      if (res.snaps) this.emit({ t: 'snap', count: res.snaps, by: cid, byName: pname, points: R.s.stats.points, pts: res.points, combo: res.combo });
-      if (res.completed) this.emit({ t: 'complete', stats: R.s.stats });
-      this.scheduleSave();
-      return;
-    }
-    if (m.t === 'flip') {
-      const upd = R.flip(cid, m.gids || [], { mirror: !!m.mirror, pivot: m.pivot || null });
-      if (upd.length) {
-        this.emit({ t: 'groups', upd, del: [], by: cid, flip: true });
-        this.scheduleSave();
-      }
-      return;
-    }
-    if (m.t === 'lock') {
-      const upd = R.setLocked(cid, m.gids || [], !!m.locked);
-      if (upd.length) {
-        this.emit({ t: 'groups', upd, del: [], by: cid });
-        this.scheduleSave();
-      }
-      return;
-    }
-    if (m.t === 'pour') {
-      const res = R.pour(m.count || 30, m.table || 'main', m.x || 0, m.y || 0);
-      if (res.upd.length) {
-        this.emit({ t: 'poured', upd: res.upd, from: { x: m.x || 0, y: m.y || 0 }, by: cid });
-        this.scheduleSave();
-      }
-      return;
-    }
-    if (m.t === 'options') {
-      const res = R.setOptions(m.patch || {});
-      this.emit({ t: 'options', options: R.s.options });
-      if (res.upd.length) this.emit({ t: 'groups', upd: res.upd, del: [], by: cid, flip: !!m.patch?.flipAllUp });
-      this.scheduleSave();
-      return;
-    }
-    if (m.t === 'table_create') {
-      const tb = R.tableCreate(m.table || {});
-      let upd = [];
-      if (Array.isArray(m.moveGids) && m.moveGids.length) {
-        const moved = R.place(cid, m.moveGids.map((gid) => {
-          const g = R.s.groups[gid];
-          return g ? { gid, table: tb.id, x: g.x, y: g.y, rot: g.rot } : null;
-        }).filter(Boolean), { snap: false, release: true, playerName: pname });
-        upd = moved.upd;
-      }
-      reply({ t: 'tables', tables: R.s.tables, created: tb.id });
-      if (upd.length) this.emit({ t: 'groups', upd, del: [], by: cid });
-      this.scheduleSave();
-      return;
-    }
-    if (m.t === 'table_update') {
-      R.tableUpdate(m.id, m.patch || {});
-      this.emit({ t: 'tables', tables: R.s.tables });
-      this.scheduleSave();
-      return;
-    }
-    if (m.t === 'table_delete') {
-      const res = R.tableDelete(m.id);
-      this.emit({ t: 'tables', tables: R.s.tables });
-      if (res.upd.length) this.emit({ t: 'groups', upd: res.upd, del: [], by: cid });
-      this.scheduleSave();
-      return;
-    }
-    if (m.t === 'rename') {
-      const name = String(m.name || '').trim().slice(0, 80);
-      if (name) {
-        R.s.name = name;
-        this.emit({ t: 'renamed', name });
-        this.scheduleSave();
-      }
-      return;
-    }
-    if (m.t === 'chat') {
-      const text = String(m.text || '').trim().slice(0, 500);
-      if (text) this.emit({ t: 'chat', from: pname, color: this.player.color, text, ts: Date.now() });
-      return;
-    }
-    if (m.t === 'resync') {
-      this.emit({ t: 'resync', state: R.snapshot() });
-    }
+    try { this.handle(this.me, JSON.parse(JSON.stringify(m))); } catch (e) { console.error('room handle error', e); }
   }
+  // a copy, as if it went over the network: the client changes its objects freely
+  deliver(msg) { queueMicrotask(() => { this.onMsg?.(msg); }); }
+  send(c, msg) { this.deliver(JSON.parse(JSON.stringify(msg))); return true; }
+  broadcast(msg, exceptId) { if (this.me.ready && exceptId !== this.me.id) this.send(this.me, msg); }
+  relay() {} // nobody else is here to see drags and cursors
+  sendImage() { this.deliver({ t: 'image', ...this.media }); }
 
+  changed() {
+    this.saveTimer ||= setTimeout(() => { this.saveTimer = 0; this.save(); }, 1200);
+  }
+  async save() {
+    try { await idbPut('rooms', `${this.profileId}:${this.roomId}`, JSON.parse(JSON.stringify(this.room.s))); } catch (e) { console.error('local room save failed', e); }
+  }
   async close() {
     clearInterval(this.statsTimer);
     clearTimeout(this.saveTimer);
-    this.room.tickActive();
-    await this.saveNow();
     this.onMsg = null;
+    this.room.tickActive();
+    await this.save();
   }
+}
+
+// a phone may drop the page at any moment after it goes to the background
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => { if (document.hidden) activeLocalSession?.save(); });
 }
 
 export function getLocalRoomSession(roomId) {
@@ -881,6 +498,7 @@ export const mobilePlatform = {
           flip: !!s.options.flip,
           boxMode: !!s.options.boxMode,
           progress: total > 1 ? Math.max(0, Math.min(1, (total - groups) / (total - 1))) : 1,
+          inBox: Object.values(s.groups).filter((g) => g.table === 'box').length,
           createdAt: s.createdAt,
           lastPlayedAt: s.stats?.lastPlayedAt || s.createdAt,
           activeMs: s.stats?.activeMs || 0,
@@ -900,35 +518,28 @@ export const mobilePlatform = {
     const pid = await activeProfileId();
     const id = randId('r');
     const galleryId = o.galleryId || null;
-    if (!galleryId && o.image) {
-      await idbPut('blobs', `room:${pid}:${id}:img`, new Blob([o.image], { type: o.mime || 'image/jpeg' }));
-    }
-    if (o.backImage) {
-      await idbPut('blobs', `room:${pid}:${id}:back`, new Blob([o.backImage], { type: 'image/jpeg' }));
-    }
-    if (o.thumb) {
-      await idbPut('blobs', `room:${pid}:${id}:thumb`, new Blob([o.thumb], { type: 'image/jpeg' }));
-    }
-    const imgInfo = {
-      file: galleryId ? null : 'image',
-      galleryId: galleryId || undefined,
-      mime: o.mime || 'image/jpeg',
-      width: o.width,
-      height: o.height,
-      isVideo: !!o.isVideo,
-      crop: o.crop || null,
-      backFile: o.backImage ? 'back' : null,
-      backTransform: o.backTransform || null,
-    };
+    if (!galleryId || o.image) await idbPut('blobs', `room:${pid}:${id}:img`, new Blob([o.image], { type: o.mime || 'image/jpeg' }));
+    if (o.backImage) await idbPut('blobs', `room:${pid}:${id}:back`, new Blob([o.backImage], { type: 'image/jpeg' }));
+    if (o.thumb) await idbPut('blobs', `room:${pid}:${id}:thumb`, new Blob([o.thumb], { type: 'image/jpeg' }));
     const state = createRoomState({
       id,
-      name: o.name,
-      image: imgInfo,
+      name: String(o.name || 'Puzzle').slice(0, 80),
+      image: {
+        file: galleryId && !o.image ? null : 'image',
+        ...(galleryId ? { galleryId } : {}),
+        mime: o.mime || 'image/jpeg',
+        width: o.width | 0,
+        height: o.height | 0,
+        ...(o.isVideo ? { isVideo: true } : {}),
+        ...(o.crop ? { crop: o.crop } : {}),
+        ...(o.backImage ? { back: 'back' } : {}),
+        ...(o.backTransform ? { backTransform: o.backTransform } : {}),
+      },
       cols: o.cols,
       rows: o.rows,
-      chaos: o.chaos,
-      style: o.style,
-      seed: o.seed,
+      chaos: Math.max(0, Math.min(6, Math.round((+o.chaos || 0) * 100) / 100)),
+      style: o.style === 'square' ? 'square' : 'classic',
+      seed: randId('s'),
       options: o.options || {},
       meta: sanitizeRoomMeta(o.meta),
     });
@@ -970,17 +581,14 @@ export const mobilePlatform = {
     const s = await idbGet('rooms', `${pid}:${id}`);
     if (!s) return false;
     const next = createRoomState({
-      id: s.id,
-      name: s.name,
-      image: s.image,
-      cols: s.puzzle.cols,
-      rows: s.puzzle.rows,
-      chaos: s.puzzle.chaos,
-      style: s.puzzle.style,
-      seed: s.puzzle.seed,
+      id: s.id, name: s.name, image: s.image,
+      cols: s.puzzle.cols, rows: s.puzzle.rows, chaos: s.puzzle.chaos, style: s.puzzle.style, cutV: s.puzzle.cutV ?? 1,
+      seed: s.puzzle.seed + ':' + Date.now(),
       options: s.options,
       meta: sanitizeRoomMeta(s.meta),
     });
+    next.puzzle.seed = s.puzzle.seed; // same cut, new layout
+    next.createdAt = s.createdAt;
     await idbPut('rooms', `${pid}:${id}`, next);
     return true;
   },
@@ -1029,18 +637,12 @@ export const mobilePlatform = {
     const raw = await idbGet('rooms', `${pid}:${id}`);
     if (!raw) throw new Error('Room not found');
     const state = migrateState(raw);
-    let imgBlob = state.image?.galleryId
-      ? await idbGet('blobs', `gal:${pid}:${state.image.galleryId}`)
-      : null;
-    if (!imgBlob) imgBlob = await idbGet('blobs', `room:${pid}:${id}:img`);
-    if (!imgBlob) throw new Error('Room image not found');
-    const backBlob = state.image?.backFile ? await idbGet('blobs', `room:${pid}:${id}:back`) : null;
-    activeLocalSession = new LocalRoomSession(pid, id, state, {
-      mime: state.image.mime || imgBlob.type || 'image/jpeg',
-      blob: imgBlob,
-      backMime: backBlob ? 'image/jpeg' : null,
-      backBlob,
-    });
+    let blob = state.image?.galleryId ? await idbGet('blobs', `gal:${pid}:${state.image.galleryId}`) : null;
+    blob ||= await idbGet('blobs', `room:${pid}:${id}:img`);
+    if (!blob) throw new Error('Room image not found');
+    // `backFile` is what the first Android builds wrote
+    const backBlob = state.image?.back || state.image?.backFile ? await idbGet('blobs', `room:${pid}:${id}:back`) : null;
+    activeLocalSession = new LocalRoomSession(pid, state, { mime: blob.type || state.image.mime || 'image/jpeg', blob, backBlob });
     return { url: `local://${id}` };
   },
 
@@ -1078,7 +680,6 @@ export const mobilePlatform = {
     d.profiles.push(np);
     d.activeId = np.id;
     await saveProfilesData();
-    activeGalProfile = null;
     return np;
   },
 
@@ -1087,7 +688,6 @@ export const mobilePlatform = {
     if (!d.profiles.some((p) => p.id === id)) throw new Error('Profile not found');
     d.activeId = id;
     await saveProfilesData();
-    activeGalProfile = null;
     return id;
   },
 
@@ -1106,6 +706,7 @@ export const mobilePlatform = {
       await idbDel('blobs', `avatar:${id}`);
       return null;
     }
+    if (!/^data:image\/(png|jpeg|webp);base64,/.test(dataUrl)) throw new Error('Unsupported picture');
     const res = await fetch(dataUrl);
     await idbPut('blobs', `avatar:${id}`, await res.blob());
     return dataUrl;
@@ -1117,7 +718,6 @@ export const mobilePlatform = {
     d.profiles = d.profiles.filter((x) => x.id !== id);
     if (d.activeId === id) d.activeId = d.profiles[0].id;
     await saveProfilesData();
-    activeGalProfile = null;
     return true;
   },
 
@@ -1154,7 +754,7 @@ export const mobilePlatform = {
   },
   showFile: async () => {},
   info: async () => ({
-    version: hasAndroidBridge() ? (window.AndroidBridge.getVersion?.() || '0.9.0') : '0.9.0',
+    version: hasAndroidBridge() ? (window.AndroidBridge.getVersion?.() || APP_VERSION) : APP_VERSION,
     platform: hasAndroidBridge() ? 'android' : 'web',
     userData: 'IndexedDB',
   }),
@@ -1233,34 +833,20 @@ export const mobilePlatform = {
   },
 
   async galleryImportUrl(rawUrl, { packId = null } = {}) {
-    const parsed = parseBooruUrl(rawUrl);
-    if (!parsed) throw new Error('Invalid image or Booru URL');
-    let meta = null, imageUrl = parsed.url, referer = '';
-    if (parsed.site && parsed.postId && !parsed.isDirectImage) {
-      meta = await lookupBooruByPost(parsed.site, parsed.postId);
-      if (!meta?.imageUrl) throw new Error('Could not find image on that Booru post');
-      imageUrl = meta.imageUrl; referer = parsed.url;
-    } else if (!parsed.isDirectImage && parsed.site && parsed.md5) {
-      meta = await lookupBooruByMd5(parsed.md5, parsed.site);
-      if (meta?.imageUrl) { imageUrl = meta.imageUrl; referer = parsed.url; }
-    }
+    await ensureGalleryLoaded();
+    const { imageUrl, referer, post } = await resolveImageUrl((url) => fetchJsonSafe(url), rawUrl);
     const bytes = await fetchBytesSafe(imageUrl, { referer });
-    const filename = (new URL(imageUrl).pathname.split('/').pop()) || 'image.jpg';
-    const sidecar = meta ? { tags: meta.tags || [], rating: meta.rating || null, source: meta.source || parsed.url } : { tags: [], rating: null, source: parsed.url };
-    const res = await addGalleryBuffer(bytes, { filename, packId, sidecar });
-    if (res.status === 'invalid') throw new Error('Downloaded file is not a supported image');
-    let booruMatched = !!(meta?.tags?.length);
-    if (!booruMatched && res.item) {
-      const found = await lookupBooruByMd5(parsed.md5 || res.item.md5, parsed.site);
-      if (found?.tags?.length) {
-        res.item.tags = sanitizeGalleryTags([...(res.item.tags || []), ...found.tags]);
-        if (found.rating && CONTENT_RATING_MAP[found.rating]) res.item.rating = found.rating;
-        res.item.booruSource = found.site;
-        booruMatched = true;
-      }
-    }
+    if (!sniffMime(bytes)) throw new Error('This link does not lead to a picture or a video');
+    const res = await addGalleryBuffer(bytes, {
+      filename: new URL(imageUrl).pathname.split('/').pop() || 'image.jpg',
+      packId,
+      sidecar: { tags: post?.tags || [], rating: null, source: post?.source || String(rawUrl).trim().slice(0, 200) },
+    });
+    if (res.status === 'invalid') throw new Error('This link does not lead to a picture or a video');
+    if (post) res.item.booruSource = post.site;
     await saveGalleryData();
-    return { added: res.status === 'added' ? 1 : 0, duplicates: res.status === 'duplicate' ? 1 : 0, errors: 0, addedIds: res.status === 'added' ? [res.item.id] : [], itemIds: [res.item.id], booruMatched };
+    const added = res.status === 'added';
+    return { added: added ? 1 : 0, duplicates: added ? 0 : 1, errors: 0, addedIds: added ? [res.item.id] : [], itemIds: [res.item.id], booruMatched: !!post?.tags.length };
   },
 
   async galleryReadFile(id) {
@@ -1380,125 +966,21 @@ export const mobilePlatform = {
     return galData.packs;
   },
 
-  async galleryBooruQueueState() {
-    await ensureGalleryLoaded();
-    return { jobs: booruJobs.map(publicJob) };
-  },
-
-  async galleryBooruEnqueueDownload(opts = {}) {
-    await ensureGalleryLoaded();
-    let site = String(opts.site || 'e621').toLowerCase();
-    let rawTagStr = String(opts.tags || '').trim();
-    if (/^https?:\/\//i.test(rawTagStr)) {
-      const pu = parseBooruUrl(rawTagStr);
-      if (pu?.site && BOORU_SEARCH_BUILDERS[pu.site]) site = pu.site;
-      if (pu?.searchTags) rawTagStr = pu.searchTags.trim();
-    }
-    if (!BOORU_SEARCH_BUILDERS[site]) throw new Error('Unsupported Booru site');
-    const rawTokens = rawTagStr.split(/[\s,]+/).filter(Boolean);
-    const inc = [], exc = String(opts.excludeTags || '').trim().split(/[\s,]+/).map((s) => s.replace(/^-+/, '').toLowerCase()).filter(Boolean);
-    for (const tk of rawTokens) {
-      if (tk.startsWith('-') && tk.length > 1) { const c = tk.slice(1).toLowerCase(); if (!exc.includes(c)) exc.push(c); }
-      else inc.push(tk);
-    }
-    const packId = opts.packId || null;
-    const parentPackId = opts.parentPackId || (opts.useInbox ? INBOX_PACK_ID : null);
-    const autoPackName = !packId && (opts.autoPackName || opts.useInbox) ? cleanBooruPackLabel(rawTagStr, site) : '';
-    const id = randId('bj');
-    const job = {
-      id, kind: 'download', label: autoPackName || cleanBooruPackLabel(rawTagStr, site),
-      site, tags: inc.join(' '), excludeTags: exc.join(' '),
-      limit: Math.max(1, Math.min(1000, Number(opts.limit) || 50)),
-      mediaFilter: ['all', 'image', 'video'].includes(opts.mediaFilter) ? opts.mediaFilter : 'all',
-      ratingFilter: ['any', 'sfw', 'sq', 'nsfw'].includes(opts.ratingFilter) ? opts.ratingFilter : 'any',
-      syncMode: opts.syncMode === 'new_only' ? 'new_only' : 'fill',
-      packId, parentPackId, autoPackName,
-      status: 'queued', statusText: 'Queued', page: 1,
-      downloaded: 0, duplicates: 0, skippedFilter: 0, errors: 0, consecutiveDups: 0, caughtUp: false,
-      createdAt: Date.now(), updatedAt: Date.now(),
-    };
-    if (opts.credentials) jobCreds.set(id, opts.credentials);
-    booruJobs.push(job);
-    await saveJobsData();
-    emitBooruQueue();
-    kickBooruQueue();
-    return publicJob(job);
-  },
-
+  // Background downloads and tag lookup
+  async galleryBooruQueueState() { await ensureGalleryLoaded(); return queue.state(); },
+  async galleryBooruEnqueueDownload(opts = {}) { await ensureGalleryLoaded(); return queue.addDownload(opts); },
   async galleryBooruEnqueueTag(ids = [], opts = {}) {
     await ensureGalleryLoaded();
-    const rawList = [...new Set(Array.isArray(ids) ? ids : [ids])].slice(0, 1000);
-    const hintUrl = typeof opts?.hintUrl === 'string' ? opts.hintUrl.trim() : '';
-    const skipTagged = ('skipTagged' in opts) ? !!opts.skipTagged : (rawList.length > 1 && !opts.force && !hintUrl);
-    const pendingIds = [];
-    let skippedAlreadyTagged = 0;
-    for (const id of rawList) {
-      const item = galData.items.find((x) => x.id === id);
-      if (!item) continue;
-      if (skipTagged && !isItemUntagged(item)) { skippedAlreadyTagged++; continue; }
-      pendingIds.push(id);
-    }
+    const { pendingIds, skippedAlreadyTagged, hintUrl } = pickItemsToTag(galData.items, ids, opts);
     if (!pendingIds.length) return { job: null, toScan: 0, skippedAlreadyTagged };
-    const job = {
-      id: randId('bt'), kind: 'tag', label: `Auto-tag (${pendingIds.length})`, hintUrl,
-      pendingIds, total: pendingIds.length, done: 0, matched: 0, skippedAlreadyTagged,
-      status: 'queued', statusText: 'Queued', createdAt: Date.now(), updatedAt: Date.now(),
-    };
-    booruJobs.push(job);
-    await saveJobsData();
-    emitBooruQueue();
-    kickBooruQueue();
-    return { job: publicJob(job), toScan: pendingIds.length, skippedAlreadyTagged };
+    return { job: queue.addTagging(pendingIds, { hintUrl, skippedAlreadyTagged }), toScan: pendingIds.length, skippedAlreadyTagged };
   },
-
-  async galleryBooruPause(jobId) {
-    const j = booruJobs.find((x) => x.id === jobId);
-    if (!j) return false;
-    if (j.status === 'running') { j._req = 'pause'; j.statusText = 'Pausing…'; emitBooruQueue(); return true; }
-    if (j.status === 'queued') { j.status = 'paused'; j.statusText = 'Paused'; await saveJobsData(); emitBooruQueue(); return true; }
-    return false;
-  },
-
-  async galleryBooruResume(jobId) {
-    const j = booruJobs.find((x) => x.id === jobId);
-    if (!j || (j.status !== 'paused' && j.status !== 'error')) return false;
-    delete j._req; j.status = 'queued'; j.statusText = 'Queued';
-    await saveJobsData(); emitBooruQueue(); kickBooruQueue();
-    return true;
-  },
-
-  async galleryCancelBooru(jobId = null) {
-    const j = jobId ? booruJobs.find((x) => x.id === jobId) : booruJobs.find((x) => x.status === 'running');
-    if (!j) return false;
-    if (j.status === 'running') j._req = 'cancel';
-    else { j.status = 'canceled'; j.statusText = 'Canceled'; await saveJobsData(); emitBooruQueue(); }
-    return true;
-  },
-
-  async galleryBooruRemove(jobId) {
-    const idx = booruJobs.findIndex((x) => x.id === jobId);
-    if (idx < 0) return false;
-    if (booruJobs[idx].status === 'running') booruJobs[idx]._req = 'cancel';
-    booruJobs.splice(idx, 1);
-    jobCreds.delete(jobId);
-    await saveJobsData(); emitBooruQueue();
-    return true;
-  },
-
-  async galleryBooruClearDone() {
-    booruJobs = booruJobs.filter((j) => !['done', 'canceled', 'error'].includes(j.status));
-    await saveJobsData(); emitBooruQueue();
-    return true;
-  },
-
-  async galleryBooruRecheck(jobId) {
-    const old = booruJobs.find((j) => j.id === jobId && j.kind === 'download');
-    if (!old) return null;
-    return this.galleryBooruEnqueueDownload({ ...old, syncMode: 'new_only', credentials: jobCreds.get(old.id) || null });
-  },
-
-  galleryLookupTags: (ids, opts) => mobilePlatform.galleryBooruEnqueueTag(ids, opts),
-  galleryDownloadBooru: (opts) => mobilePlatform.galleryBooruEnqueueDownload(opts),
+  async galleryBooruPause(id) { await ensureGalleryLoaded(); return queue.pause(id); },
+  async galleryBooruResume(id) { await ensureGalleryLoaded(); return queue.resume(id); },
+  async galleryCancelBooru(id = null) { await ensureGalleryLoaded(); return queue.cancel(id); },
+  async galleryBooruRemove(id) { await ensureGalleryLoaded(); return queue.remove(id); },
+  async galleryBooruClearDone() { await ensureGalleryLoaded(); return queue.clearFinished(); },
+  async galleryBooruRecheck(id) { await ensureGalleryLoaded(); return queue.recheck(id); },
   onBooruProgress(fn) {
     booruListeners.add(fn);
     return () => booruListeners.delete(fn);

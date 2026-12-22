@@ -54,12 +54,10 @@ export class Lobby {
     const saved = getSettings().libraryView;
     const v = {
       ...defaultLibraryView(),
-      status: 'playing', // start on "In progress"; "All puzzles" includes completed
-      hideCompleted: false,
       ...(saved && typeof saved === 'object' ? saved : {}),
     };
     if (window.innerWidth <= 820) v.sidebarOpen = false;
-    if (!SIDEBAR_STATUSES.some((s) => s.id === v.status)) v.status = 'playing';
+    if (!SIDEBAR_STATUSES.some((s) => s.id === v.status)) v.status = 'all';
     return v;
   }
 
@@ -1445,7 +1443,7 @@ export class Lobby {
       '-',
       {
         icon: 'pin',
-        label: meta.pinned ? 'Unlock' : 'Pin to top',
+        label: meta.pinned ? 'Unpin' : 'Pin to top',
         action: async () => { await platform.updateRoomMeta(r.id, { pinned: !meta.pinned }); this.refresh(); },
       },
       { icon: 'bookmark', label: 'Status', sub: statusSub },
