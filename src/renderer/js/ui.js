@@ -49,7 +49,7 @@ export function modal({ title, body, buttons = [], width = 520, onClose, cls = '
   };
   document.addEventListener('keydown', onKey, true);
   const head = el('div', { class: 'modal-head' }, el('div', { class: 'modal-title' }, title || ''),
-    el('button', { class: 'icon-btn', 'data-tip': 'Закрыть (Esc)', onclick: () => close(null), html: iconSvg('close', 18) }));
+    el('button', { class: 'icon-btn', 'data-tip': 'Close (Esc)', onclick: () => close(null), html: iconSvg('close', 18) }));
   const content = el('div', { class: 'modal-body' });
   if (body) content.append(body);
   const foot = el('div', { class: 'modal-foot' });
@@ -64,11 +64,11 @@ export function modal({ title, body, buttons = [], width = 520, onClose, cls = '
   return { root: box, body: content, close };
 }
 
-export function confirmBox(text, okLabel = 'Да', kind = 'danger') {
+export function confirmBox(text, okLabel = 'Yes', kind = 'danger') {
   return new Promise((resolve) => {
     modal({
-      title: 'Подтверждение', body: el('p', {}, text), width: 420,
-      buttons: [{ label: 'Отмена', value: false }, { label: okLabel, kind, value: true }],
+      title: 'Confirm', body: el('p', {}, text), width: 420,
+      buttons: [{ label: 'Cancel', value: false }, { label: okLabel, kind, value: true }],
       onClose: (v) => resolve(!!v),
     });
   });
@@ -80,7 +80,7 @@ export function promptBox(title, value = '', placeholder = '') {
     let result = null;
     const m = modal({
       title, body: input, width: 420,
-      buttons: [{ label: 'Отмена' }, { label: 'OK', kind: 'primary', onClick: () => { result = input.value; } }],
+      buttons: [{ label: 'Cancel' }, { label: 'OK', kind: 'primary', onClick: () => { result = input.value; } }],
       onClose: () => resolve(result),
     });
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { result = input.value; m.close(); } });
@@ -105,7 +105,7 @@ export function contextMenu(x, y, items) {
         const sub = el('div', { class: 'ctx-menu sub' });
         build(it.sub, sub);
         row.append(sub);
-        // подменю открываем туда, где есть место (у правого края — влево)
+        // подменю открываем туда, где есть место (у правого края - влево)
         row.addEventListener('mouseenter', () => {
           sub.classList.remove('left');
           sub.style.top = '';
@@ -139,11 +139,11 @@ export function closeMenu() {
 export function fmtTime(ms) {
   const s = Math.floor(ms / 1000);
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
-  return h ? `${h}ч ${String(m).padStart(2, '0')}м` : `${m}м ${String(sec).padStart(2, '0')}с`;
+  return h ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}m ${String(sec).padStart(2, '0')}s`;
 }
 
 export function fmtDate(ts) {
-  if (!ts) return '—';
+  if (!ts) return '-';
   const d = new Date(ts);
   return d.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric' }) + ' ' +
     d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });

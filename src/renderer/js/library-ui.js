@@ -2,10 +2,31 @@
 
 import { el, modal, toast, confirmBox, PALETTE } from './ui.js';
 import { iconSvg } from './icons.js';
+import { platform } from './platform.js';
 import {
   ROOM_STATUSES, CONTENT_RATINGS, FOLDER_ICONS, SIZE_BUCKETS,
-  sanitizeTag, sanitizeTags, MAX_TAGS_PER_ROOM,
+  sanitizeTag, sanitizeTags, MAX_TAGS_PER_ROOM, folderSubtreeIds,
 } from '../../shared/library-logic.js';
+
+export function buildFolderSelectOptions(folders = [], { selectedId = null, excludeIds = null } = {}) {
+  const byParent = new Map();
+  for (const f of folders || []) {
+    if (excludeIds?.has(f.id)) continue;
+    const k = f.parentId && !excludeIds?.has(f.parentId) ? f.parentId : '';
+    if (!byParent.has(k)) byParent.set(k, []);
+    byParent.get(k).push(f);
+  }
+  const opts = [];
+  const walk = (pid, depth) => {
+    for (const f of byParent.get(pid) || []) {
+      const prefix = depth > 0 ? '\u00a0\u00a0'.repeat(depth) + '↳ ' : '';
+      opts.push(el('option', { value: f.id, selected: f.id === selectedId, 'data-notr': '' }, prefix + f.name));
+      walk(f.id, depth + 1);
+    }
+  };
+  walk('', 0);
+  return opts;
+}
 
 // ---------- Редактор тегов в стиле Gelbooru (через пробел, с автодополнением) ----------
 export function createTagEditor({ tags = [], suggestedTags = [], onChange } = {}) {
@@ -15,7 +36,7 @@ export function createTagEditor({ tags = [], suggestedTags = [], onChange } = {}
   const chips = el('div', { class: 'tag-editor-chips' });
   const input = el('input', {
     class: 'tag-editor-input',
-    placeholder: 'night_sky cat_ears (пробел или Enter)…',
+    placeholder: 'night_sky cat_ears (space or Enter)…',
     maxlength: 120,
   });
   const suggBox = el('div', { class: 'tag-editor-sugg' });
@@ -29,7 +50,7 @@ export function createTagEditor({ tags = [], suggestedTags = [], onChange } = {}
       const clean = sanitizeTag(p);
       if (!clean || list.includes(clean)) continue;
       if (list.length >= MAX_TAGS_PER_ROOM) {
-        toast(`Максимум ${MAX_TAGS_PER_ROOM} тегов на пазл`, 'info', 2200);
+        toast(`Maximum ${MAX_TAGS_PER_ROOM} tags per puzzle`, 'info', 2200);
         break;
       }
       list.push(clean);
@@ -166,20 +187,34 @@ export function createRatingPicker(value = 'sfw', onChange) {
     }
   };
   render();
-  return { root: box, getValue: () => cur };
+  return {
+    root: box,
+    getValue: () => cur,
+    setValue: (v) => {
+      if (CONTENT_RATINGS.some((r) => r.id === v)) { cur = v; render(); }
+    },
+  };
 }
 
 // ---------- Редактор папки (создание / изменение / удаление) ----------
-export function openFolderDialog(folder, { onSave, onDelete } = {}) {
+export function openFolderDialog(folder, { folders = [], defaultParentId = null, onSave, onDelete } = {}) {
   const isEdit = !!folder;
   const nameIn = el('input', {
     class: 'input',
     value: folder?.name || '',
-    placeholder: 'Например: Природа, Аниме, Пейзажи…',
+    placeholder: 'e.g. Nature, Anime, Landscapes…',
     maxlength: 40,
   });
   let color = folder?.color || PALETTE[0];
   let icon = folder?.icon || 'folder';
+  let parentId = isEdit ? (folder.parentId || null) : (defaultParentId || null);
+
+  const excludeSelf = isEdit ? folderSubtreeIds(folders, folder.id) : null;
+  const availParents = (folders || []).filter((f) => !excludeSelf?.has(f.id));
+  const parentSel = el('select', { class: 'input' },
+    el('option', { value: '', selected: !parentId }, 'Top level (no parent)'),
+    ...buildFolderSelectOptions(folders, { selectedId: parentId, excludeIds: excludeSelf }));
+  parentSel.addEventListener('change', () => { parentId = parentSel.value || null; });
 
   const sw = el('div', { class: 'swatches' });
   const iconGrid = el('div', { class: 'folder-icon-grid' });
@@ -196,7 +231,7 @@ export function openFolderDialog(folder, { onSave, onDelete } = {}) {
     }
     const custom = el('input', { type: 'color', value: color });
     custom.addEventListener('input', () => { color = custom.value; renderControls(); });
-    sw.append(el('label', { class: 'swatch custom', title: 'Свой цвет' }, custom));
+    sw.append(el('label', { class: 'swatch custom', title: 'Custom colour' }, custom));
 
     iconGrid.innerHTML = '';
     for (const ic of FOLDER_ICONS) {
@@ -214,7 +249,7 @@ export function openFolderDialog(folder, { onSave, onDelete } = {}) {
   const submit = async () => {
     const name = nameIn.value.trim().slice(0, 40);
     if (!name) {
-      toast('Введи название папки', 'error', 2000);
+      toast('Enter a folder name', 'error', 2000);
       nameIn.focus();
       return false;
     }
@@ -223,6 +258,7 @@ export function openFolderDialog(folder, { onSave, onDelete } = {}) {
       name,
       color,
       icon,
+      parentId: parentId || null,
     });
     return true;
   };
@@ -230,12 +266,12 @@ export function openFolderDialog(folder, { onSave, onDelete } = {}) {
   const buttons = [];
   if (isEdit && onDelete) {
     buttons.push({
-      label: 'Удалить папку',
+      label: 'Delete folder',
       kind: 'danger',
       onClick: async () => {
         const ok = await confirmBox(
-          `Удалить папку «${folder.name}»? Пазлы останутся в библиотеке без папки.`,
-          'Удалить',
+          `Delete folder "${folder.name}"? Puzzles will remain in the library without a folder.`,
+          'Delete',
         );
         if (!ok) return false;
         await onDelete(folder.id);
@@ -243,16 +279,19 @@ export function openFolderDialog(folder, { onSave, onDelete } = {}) {
       },
     });
   }
-  buttons.push({ label: 'Отмена' });
-  buttons.push({ label: isEdit ? 'Сохранить' : 'Создать папку', kind: 'primary', onClick: submit });
+  buttons.push({ label: 'Cancel' });
+  buttons.push({ label: isEdit ? 'Save' : 'Create folder', kind: 'primary', onClick: submit });
 
   const m = modal({
-    title: isEdit ? 'Редактировать папку' : 'Новая папка',
+    title: isEdit ? 'Edit folder' : 'New folder',
     width: 460,
     body: el('div', { class: 'settings' },
-      el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Название папки'), nameIn),
-      el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Цвет'), sw),
-      el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Значок'), iconGrid)),
+      el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Folder name'), nameIn),
+      availParents.length
+        ? el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Parent folder'), parentSel)
+        : null,
+      el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Colour'), sw),
+      el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Icon'), iconGrid)),
     buttons,
   });
   nameIn.addEventListener('keydown', (e) => {
@@ -272,8 +311,8 @@ export function openRoomMetaDialog(room, { folders = [], suggestedTags = [], onC
   let pinned = !!meta.pinned;
   let curFolders = [...folders];
 
-  const nameIn = el('input', { class: 'input', value: room.name || '', maxlength: 80, placeholder: 'Название комнаты' });
-  const noteIn = el('input', { class: 'input', value: meta.note || '', maxlength: 200, placeholder: 'Короткая заметка о пазле…' });
+  const nameIn = el('input', { class: 'input', value: room.name || '', maxlength: 80, placeholder: 'Room name' });
+  const noteIn = el('input', { class: 'input', value: meta.note || '', maxlength: 200, placeholder: 'Short note about this puzzle…' });
 
   // Статусы
   const statusBox = el('div', { class: 'status-picker' });
@@ -294,10 +333,7 @@ export function openRoomMetaDialog(room, { folders = [], suggestedTags = [], onC
   const folderSel = el('select', { class: 'input' });
   const renderFolderSelect = () => {
     folderSel.innerHTML = '';
-    folderSel.append(el('option', { value: '', selected: !folderId }, 'Без папки'));
-    for (const f of curFolders) {
-      folderSel.append(el('option', { value: f.id, selected: folderId === f.id, 'data-notr': '' }, f.name));
-    }
+    folderSel.append(el('option', { value: '', selected: !folderId }, 'No folder'), ...buildFolderSelectOptions(curFolders, { selectedId: folderId }));
   };
   renderFolderSelect();
   folderSel.addEventListener('change', () => { folderId = folderSel.value || null; });
@@ -308,9 +344,10 @@ export function openRoomMetaDialog(room, { folders = [], suggestedTags = [], onC
       ? el('button', {
           type: 'button',
           class: 'btn small',
-          'data-tip': 'Новая папка',
+          'data-tip': 'New folder',
           html: iconSvg('folderPlus', 16),
           onclick: () => openFolderDialog(null, {
+            folders: curFolders,
             onSave: async (nf) => {
               const updated = await onCreateFolder(nf);
               curFolders = updated || [...curFolders, nf];
@@ -332,15 +369,15 @@ export function openRoomMetaDialog(room, { folders = [], suggestedTags = [], onC
     type: 'button',
     class: 'btn toggle-pill' + (pinned ? ' on' : ''),
     onclick: () => { pinned = !pinned; pinBtn.classList.toggle('on', pinned); },
-  }, el('span', { html: iconSvg('pin', 15) }), el('span', {}, 'Закрепить сверху'));
+  }, el('span', { html: iconSvg('pin', 15) }), el('span', {}, 'Pin to top'));
 
   const save = async () => {
     const newName = nameIn.value.trim().slice(0, 80);
     if (newName && newName !== room.name) {
-      await window.api.renameRoom(room.id, newName);
+      await platform.renameRoom(room.id, newName);
     }
     const tags = tagEditor.commit();
-    await window.api.updateRoomMeta(room.id, {
+    await platform.updateRoomMeta(room.id, {
       status,
       folderId: folderId || null,
       rating: ratingPicker.getValue(),
@@ -352,20 +389,20 @@ export function openRoomMetaDialog(room, { folders = [], suggestedTags = [], onC
   };
 
   modal({
-    title: 'Свойства пазла',
+    title: 'Puzzle properties',
     width: 580,
     cls: 'room-meta-modal',
     body: el('div', { class: 'settings' },
-      el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Название'), nameIn),
-      el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Статус'), statusBox),
-      el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Папка'), folderRow),
-      el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Рейтинг контента'), ratingPicker.root),
-      el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Теги'), tagEditor.root),
-      el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Закрепление'), el('div', { class: 'row' }, pinBtn)),
-      el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Заметка'), noteIn)),
+      el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Name'), nameIn),
+      el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Status'), statusBox),
+      el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Folder'), folderRow),
+      el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Content rating'), ratingPicker.root),
+      el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Tags'), tagEditor.root),
+      el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Pin'), el('div', { class: 'row' }, pinBtn)),
+      el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Note'), noteIn)),
     buttons: [
-      { label: 'Отмена' },
-      { label: 'Сохранить', kind: 'primary', onClick: save },
+      { label: 'Cancel' },
+      { label: 'Save', kind: 'primary', onClick: save },
     ],
   });
 }
@@ -373,35 +410,35 @@ export function openRoomMetaDialog(room, { folders = [], suggestedTags = [], onC
 // ---------- Массовое редактирование выбранных комнат ----------
 export function openBatchEditDialog(ids, { folders = [], suggestedTags = [], onDone } = {}) {
   const statusSel = el('select', { class: 'input' },
-    el('option', { value: '__keep__' }, '— не менять —'),
+    el('option', { value: '__keep__' }, '- keep unchanged -'),
     ...ROOM_STATUSES.map((s) => el('option', { value: s.id }, s.name)));
 
   const folderSel = el('select', { class: 'input' },
-    el('option', { value: '__keep__' }, '— не менять —'),
-    el('option', { value: '__none__' }, 'Без папки'),
-    ...folders.map((f) => el('option', { value: f.id, 'data-notr': '' }, f.name)));
+    el('option', { value: '__keep__' }, '- keep unchanged -'),
+    el('option', { value: '__none__' }, 'No folder'),
+    ...buildFolderSelectOptions(folders));
 
   const ratingSel = el('select', { class: 'input' },
-    el('option', { value: '__keep__' }, '— не менять —'),
+    el('option', { value: '__keep__' }, '- keep unchanged -'),
     ...CONTENT_RATINGS.map((r) => el('option', { value: r.id }, r.name)));
 
   const addTagsEd = createTagEditor({ tags: [], suggestedTags });
   const remTagsEd = createTagEditor({ tags: [], suggestedTags });
 
   modal({
-    title: 'Массовое изменение',
+    title: 'Batch edit',
     width: 540,
     body: el('div', { class: 'settings' },
-      el('div', { class: 'set-hint', style: { marginBottom: '12px' } }, `Выбрано пазлов: ${ids.length}`),
-      el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Статус'), statusSel),
-      el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Папка'), folderSel),
-      el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Рейтинг контента'), ratingSel),
-      el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Добавить теги'), addTagsEd.root),
-      el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Удалить теги'), remTagsEd.root)),
+      el('div', { class: 'set-hint', style: { marginBottom: '12px' } }, `Selected puzzles: ${ids.length}`),
+      el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Status'), statusSel),
+      el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Folder'), folderSel),
+      el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Content rating'), ratingSel),
+      el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Add tags'), addTagsEd.root),
+      el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Remove tags'), remTagsEd.root)),
     buttons: [
-      { label: 'Отмена' },
+      { label: 'Cancel' },
       {
-        label: 'Применить',
+        label: 'Apply',
         kind: 'primary',
         onClick: async () => {
           const patch = {};
@@ -413,8 +450,8 @@ export function openBatchEditDialog(ids, { folders = [], suggestedTags = [], onD
           if (addTags.length) patch.addTags = addTags;
           if (removeTags.length) patch.removeTags = removeTags;
           if (Object.keys(patch).length) {
-            await window.api.batchRoomMeta(ids, patch);
-            toast(`Обновлено пазлов: ${ids.length}`, 'info', 2200);
+            await platform.batchRoomMeta(ids, patch);
+            toast(`Updated puzzles: ${ids.length}`, 'info', 2200);
           }
           await onDone?.();
         },
@@ -469,9 +506,9 @@ function openAnchoredPopover(anchorEl, contentEl, width = 320) {
 }
 
 const MODE_OPTIONS = [
-  { id: 'hide', label: 'Скрыть' },
-  { id: 'blur', label: 'Размыть' },
-  { id: 'show', label: 'Показать' },
+  { id: 'hide', label: 'Hide' },
+  { id: 'blur', label: 'Blur' },
+  { id: 'show', label: 'Show' },
 ];
 
 export function openContentPolicyPopover(anchorEl, view, counts, onUpdate) {
@@ -492,8 +529,8 @@ export function openContentPolicyPopover(anchorEl, view, counts, onUpdate) {
         },
       }),
       el('div', { class: 'lib-pop-safe-txt' },
-        el('div', { class: 'lib-pop-title' }, 'Безопасный режим (Alt+H)'),
-        el('div', { class: 'set-hint' }, 'Мгновенно скрывает все NSFW и NSFL пазлы, их счётчики и теги')));
+        el('div', { class: 'lib-pop-title' }, 'Safe mode (Alt+H)'),
+        el('div', { class: 'set-hint' }, 'Instantly hides all NSFW and NSFL puzzles, their counters and tags')));
 
     const modeRow = (title, badgeCls, key, total) => {
       const seg = el('div', { class: 'seg-ctrl' }, ...MODE_OPTIONS.map((opt) => el('button', {
@@ -518,7 +555,7 @@ export function openContentPolicyPopover(anchorEl, view, counts, onUpdate) {
       safeToggle,
       modeRow('NSFW', 'rating-nsfw', 'nsfwMode', v.safeMode ? 0 : (counts?.totalNsfw || 0)),
       modeRow('NSFL', 'rating-nsfl', 'nsflMode', v.safeMode ? 0 : (counts?.totalNsfl || 0)),
-      el('div', { class: 'set-hint' }, 'При размытии картинку можно временно раскрыть кнопкой глаза на карточке.'),
+      el('div', { class: 'set-hint' }, 'When blurred, you can temporarily reveal a thumbnail via the eye button on the card.'),
     );
   };
 
@@ -545,9 +582,9 @@ export function openFiltersPopover(anchorEl, view, onUpdate) {
 
     // Рейтинг контента
     const ratingOpts = [
-      { id: 'all', name: 'Любой' },
-      { id: 'sfw', name: 'Только SFW' },
-      ...(!v.safeMode ? [{ id: 'nsfw', name: 'Только NSFW' }, { id: 'nsfl', name: 'Только NSFL' }] : []),
+      { id: 'all', name: 'Any' },
+      { id: 'sfw', name: 'SFW only' },
+      ...(!v.safeMode ? [{ id: 'nsfw', name: 'NSFW only' }, { id: 'nsfl', name: 'NSFL only' }] : []),
     ];
     const ratingPills = el('div', { class: 'filter-pills' }, ...ratingOpts.map((r) => el('button', {
       type: 'button',
@@ -587,16 +624,17 @@ export function openFiltersPopover(anchorEl, view, onUpdate) {
         onUpdate(next);
         render(next);
       },
-    }, 'Сбросить фильтры');
+    }, 'Reset filters');
 
     body.append(
-      el('div', { class: 'lib-pop-section' }, el('div', { class: 'lib-pop-title' }, 'Размер пазла'), sizePills),
-      el('div', { class: 'lib-pop-section' }, el('div', { class: 'lib-pop-title' }, 'Рейтинг контента'), ratingPills),
+      el('div', { class: 'lib-pop-section' }, el('div', { class: 'lib-pop-title' }, 'Puzzle size'), sizePills),
+      el('div', { class: 'lib-pop-section' }, el('div', { class: 'lib-pop-title' }, 'Content rating'), ratingPills),
       el('div', { class: 'lib-pop-section' },
-        el('div', { class: 'lib-pop-title' }, 'Режимы игры'),
-        chk('С поворотом кусочков', 'onlyRotation'),
-        chk('С переворотом рубашкой', 'onlyFlip'),
-        chk('Начинать из коробки', 'onlyBox')),
+        el('div', { class: 'lib-pop-title' }, 'Game modes'),
+        chk('With piece rotation', 'onlyRotation'),
+        chk('With piece flipping', 'onlyFlip'),
+        chk('Start from box', 'onlyBox'),
+        chk('Hide completed in "All puzzles"', 'hideCompleted')),
       resetBtn,
     );
   };

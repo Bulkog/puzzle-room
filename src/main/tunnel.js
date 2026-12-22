@@ -1,6 +1,6 @@
 // Встроенный запуск Cloudflare Quick Tunnel (cloudflared) для игры через интернет без VPN.
 // Ищет cloudflared рядом с приложением (resources/bin), в PATH (в т.ч. Nix) или в userData/bin;
-// если не найден — скачивает официальный бинарник с GitHub Releases один раз.
+// если не найден - скачивает официальный бинарник с GitHub Releases один раз.
 
 import fs from 'node:fs';
 import crypto from 'node:crypto';
@@ -13,7 +13,7 @@ import { Readable } from 'node:stream';
 // подменённый или повреждённый файл не запустится.
 export const CLOUDFLARED_VERSION = '2026.12.2';
 const RELEASE_BASE = `https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}`;
-// для macOS — сумма самого бинарника внутри .tgz (так их публикует Cloudflare)
+// для macOS - сумма самого бинарника внутри .tgz (так их публикует Cloudflare)
 const SHA256 = {
   'cloudflared-windows-amd64.exe': '6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264',
   'cloudflared-windows-386.exe': '017709a6d7e6bebb1e6691a0e856002a78ba1431531a31495ce85a04c69305b1',
@@ -105,7 +105,7 @@ function extractTarGz(archivePath, destDir) {
 
 export async function downloadCloudflared({ destDir, platform = process.platform, arch = process.arch, onProgress, signal } = {}) {
   const info = tunnelAsset(platform, arch);
-  if (!info) throw new Error(`Неподдерживаемая платформа: ${platform}/${arch}`);
+  if (!info) throw new Error(`Unsupported platform: ${platform}/${arch}`);
   fs.mkdirSync(destDir, { recursive: true });
   const destPath = path.join(destDir, info.binName);
   const tmpPath = path.join(destDir, `${info.asset}.tmp.${process.pid}`);
@@ -138,7 +138,7 @@ export async function downloadCloudflared({ destDir, platform = process.platform
       try {
         await extractTarGz(tmpPath, tmpDir);
         const inner = path.join(tmpDir, info.binName);
-        if (!want || (await sha256File(inner)) !== want) throw new Error('Контрольная сумма cloudflared не совпала — файл не будет запущен');
+        if (!want || (await sha256File(inner)) !== want) throw new Error('cloudflared checksum mismatch - file will not be executed');
         try { fs.unlinkSync(destPath); } catch {}
         fs.renameSync(inner, destPath);
       } finally {
@@ -146,13 +146,13 @@ export async function downloadCloudflared({ destDir, platform = process.platform
         try { fs.unlinkSync(tmpPath); } catch {}
       }
     } else {
-      if (!want || (await sha256File(tmpPath)) !== want) throw new Error('Контрольная сумма cloudflared не совпала — файл не будет запущен');
+      if (!want || (await sha256File(tmpPath)) !== want) throw new Error('cloudflared checksum mismatch - file will not be executed');
       try { fs.unlinkSync(destPath); } catch {}
       fs.renameSync(tmpPath, destPath);
     }
     if (process.platform !== 'win32' && platform !== 'win32') fs.chmodSync(destPath, 0o755);
     const st = fs.statSync(destPath);
-    if (!st.isFile() || st.size === 0) throw new Error('Скачанный файл не найден или повреждён');
+    if (!st.isFile() || st.size === 0) throw new Error('Downloaded file is missing or corrupted');
     return destPath;
   } catch (e) {
     try { fs.unlinkSync(tmpPath); } catch {}
@@ -208,7 +208,7 @@ export class CloudflareTunnel {
     });
     if (!bin) {
       if (!this.userDataDir) {
-        this._emit({ state: 'error', error: 'cloudflared не найден' });
+        this._emit({ state: 'error', error: 'cloudflared not found' });
         return this.status();
       }
       this.abort = new AbortController();
@@ -256,7 +256,7 @@ export class CloudflareTunnel {
         if (this.gen !== gen) return finish(this.status());
         this._killProc(proc);
         if (this.proc === proc) this.proc = null;
-        finish({ state: 'error', error: 'Таймаут запуска туннеля' });
+        finish({ state: 'error', error: 'Tunnel startup timed out' });
       }, 30000);
 
       const onChunk = (buf) => {
@@ -295,11 +295,11 @@ export class CloudflareTunnel {
       proc.on('exit', (code) => {
         if (this.proc === proc) this.proc = null;
         if (this.gen !== gen) return finish(this.status());
-        const detail = errLines[errLines.length - 1] || (code ? `код ${code}` : 'процесс остановлен');
+        const detail = errLines[errLines.length - 1] || (code ? `code ${code}` : 'process stopped');
         if (!settled) {
           finish({ state: 'error', error: detail });
         } else if (this._status.state === 'open') {
-          this._emit({ state: 'error', error: `Туннель закрылся (${detail})` });
+          this._emit({ state: 'error', error: `Tunnel closed (${detail})` });
         }
       });
     });

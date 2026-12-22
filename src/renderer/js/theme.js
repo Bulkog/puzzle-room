@@ -1,5 +1,6 @@
 // Применение темы к интерфейсу (CSS-переменные)
 import { getSettings, onSettings, THEMES } from './settings.js';
+import { platform } from './platform.js';
 
 const FONTS = {
   system: "'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif",
@@ -7,7 +8,7 @@ const FONTS = {
   serif: "Georgia, 'Palatino Linotype', 'Book Antiqua', 'Times New Roman', serif",
   mono: "'Cascadia Code', Consolas, 'JetBrains Mono', 'Courier New', monospace",
 };
-export const FONT_NAMES = { system: 'Обычный', rounded: 'Мягкий', serif: 'С засечками', mono: 'Моноширинный' };
+export const FONT_NAMES = { system: 'Regular', rounded: 'Soft', serif: 'Serif', mono: 'Monospace' };
 
 function hexToRgb(h) {
   const m = /^#?([0-9a-f]{6})$/i.exec(h || '');
@@ -60,7 +61,7 @@ export function applyTheme() {
   document.documentElement.classList.toggle('hide-toasts', !S.showToasts);
   if (lastZoom !== S.uiScale) {
     lastZoom = S.uiScale;
-    window.api?.setZoom?.(S.uiScale);
+    platform.setZoom(S.uiScale);
   }
 }
 

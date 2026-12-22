@@ -2,48 +2,77 @@
 import { getSettings, setSettings } from './settings.js';
 
 export const ACTIONS = [
-  ['Кусочки', [
-    ['rotL', 'Повернуть против часовой', ['ArrowLeft']],
-    ['rotR', 'Повернуть по часовой', ['ArrowRight']],
-    ['flip', 'Перевернуть', ['KeyF']],
-    ['lock', 'Закрепить / открепить', ['KeyL']],
-    ['align', 'Разложить выделенные ровно', ['Space']],
-    ['gather', 'Собрать выделенные в кучку', ['Shift+Space']],
-    ['spreadApart', 'Раскидать выделенные хаотично', ['Alt+Space']],
-    ['selectAll', 'Выделить всё на столе', ['Ctrl+KeyA']],
-    ['deselect', 'Снять выделение / вернуть из руки', ['Escape']],
-    ['undo', 'Отменить', ['Ctrl+KeyZ']],
-    ['handful', 'Высыпать горсть из коробки', ['KeyH']],
+  ['Pieces', [
+    ['grab', 'Left mouse button (keyboard: drag / box-select)', ['KeyG']],
+    ['keyRmb', 'Right mouse button (keyboard: pan table / menu)', ['KeyC']],
+    ['rotL', 'Rotate counter-clockwise', ['KeyQ', 'ArrowLeft']],
+    ['rotR', 'Rotate clockwise', ['KeyE', 'ArrowRight']],
+    ['flip', 'Flip', ['KeyF']],
+    ['lock', 'Lock / unlock', ['KeyL']],
+    ['align', 'Lay out the selection neatly', ['Space']],
+    ['gather', 'Gather the selection into a pile', ['Shift+Space']],
+    ['spreadApart', 'Scatter the selection chaotically', ['Alt+Space']],
+    ['selectAll', 'Select everything on the table', ['Ctrl+KeyA']],
+    ['deselect', 'Deselect / put back from hand', ['Escape']],
+    ['undo', 'Undo', ['Ctrl+KeyZ']],
+    ['handful', 'Pour a handful from the box', ['KeyH']],
   ]],
-  ['Вид', [
-    ['fitBoard', 'Весь стол', ['Home']],
-    ['fitAll', 'Все кусочки', ['End']],
-    ['zoomIn', 'Приблизить', ['Equal', 'NumpadAdd']],
-    ['zoomOut', 'Отдалить', ['Minus', 'NumpadSubtract']],
-    ['panUp', 'Сдвинуть стол вверх', ['ArrowUp']],
-    ['panDown', 'Сдвинуть стол вниз', ['ArrowDown']],
-    ['preview', 'Картинка-образец', ['KeyR', 'KeyP']],
-    ['edges', 'Подсветка краёв', ['KeyB']],
-    ['ghost', 'Подложка', ['KeyO']],
-    ['minimap', 'Мини-карта', ['KeyM']],
-    ['magnifier', 'Лупа (держать)', ['KeyV']],
-    ['fullscreen', 'Полный экран', ['F11']],
+  ['View', [
+    ['fitBoard', 'Whole table', ['Home']],
+    ['fitAll', 'All pieces', ['End']],
+    ['zoomIn', 'Zoom in', ['Equal', 'NumpadAdd']],
+    ['zoomOut', 'Zoom out', ['Minus', 'NumpadSubtract']],
+    ['panUp', 'Move the table up', ['KeyW', 'ArrowUp']],
+    ['panDown', 'Move the table down', ['KeyS', 'ArrowDown']],
+    ['panLeft', 'Move the table left', ['KeyA']],
+    ['panRight', 'Move the table right', ['KeyD']],
+    ['preview', 'Reference picture', ['KeyR', 'KeyP']],
+    ['edges', 'Edge highlight', ['KeyB']],
+    ['ghost', 'Ghost image', ['KeyO']],
+    ['minimap', 'Mini-map', ['KeyM']],
+    ['magnifier', 'Magnifier (hold)', ['KeyV']],
+    ['zen', 'Zen mode (hide UI)', ['F2']],
+    ['fullscreen', 'Full screen', ['F11']],
   ]],
-  ['Столы', [
-    ['panel', 'Панель столов', ['Tab']],
-    ['pocket', 'Карман', ['KeyK']],
-    ['newTable', 'Новый мини-стол', ['KeyN']],
-    ['parent', 'К родительскому столу', ['Backspace']],
+  ['Tables', [
+    ['panel', 'Tables panel', ['Tab']],
+    ['pocket', 'Pocket', ['KeyK']],
+    ['newTable', 'New mini-table', ['KeyN']],
+    ['parent', 'To the parent table', ['Backspace']],
+    ['table0', 'Switch to main table', ['Digit0']],
+    ['table1', 'Switch to table 1', ['Digit1']],
+    ['table2', 'Switch to table 2', ['Digit2']],
+    ['table3', 'Switch to table 3', ['Digit3']],
+    ['table4', 'Switch to table 4', ['Digit4']],
+    ['table5', 'Switch to table 5', ['Digit5']],
+    ['table6', 'Switch to table 6', ['Digit6']],
+    ['table7', 'Switch to table 7', ['Digit7']],
+    ['table8', 'Switch to table 8', ['Digit8']],
+    ['table9', 'Switch to table 9', ['Digit9']],
   ]],
-  ['Прочее', [
-    ['chat', 'Чат', ['Enter']],
-    ['clearChat', 'Очистить чат', ['Delete']],
-    ['help', 'Справка', ['F1']],
+  ['Other', [
+    ['chat', 'Chat', ['Enter']],
+    ['clearChat', 'Clear chat', ['Delete']],
+    ['help', 'Help', ['F1']],
   ]],
+];
+
+export const ZONE_ACTIONS = [
+  ['zone0', 'Zone 1 (top-left)', ['KeyQ']],
+  ['zone1', 'Zone 2 (top-center)', ['KeyW']],
+  ['zone2', 'Zone 3 (top-right)', ['KeyE']],
+  ['zone3', 'Zone 4 (middle-left)', ['KeyA']],
+  ['zone4', 'Zone 5 (center)', ['KeyS']],
+  ['zone5', 'Zone 6 (middle-right)', ['KeyD']],
+  ['zone6', 'Zone 7 (bottom-left)', ['KeyZ']],
+  ['zone7', 'Zone 8 (bottom-center)', ['KeyX']],
+  ['zone8', 'Zone 9 (bottom-right)', ['KeyC']],
 ];
 
 const DEFAULT_MAP = {};
 for (const [, list] of ACTIONS) for (const [id, , keys] of list) DEFAULT_MAP[id] = keys;
+const DEFAULT_ZONE_MAP = {};
+for (const [id, , keys] of ZONE_ACTIONS) DEFAULT_ZONE_MAP[id] = keys;
 
 export function comboOf(e) {
   const parts = [];
@@ -63,7 +92,34 @@ export function keymap() {
 }
 
 export function actionFor(e) {
-  return keymap().rev.get(comboOf(e)) || null;
+  const rev = keymap().rev;
+  const exact = rev.get(comboOf(e));
+  if (exact) return exact;
+  const base = rev.get(e.code);
+  // Allow Shift + pan key (holding Shift for faster WASD pan before pressing W/A/S/D)
+  if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (base === 'panUp' || base === 'panDown' || base === 'panLeft' || base === 'panRight') return base;
+  }
+  // Allow modifiers (Ctrl/Shift/Alt) with virtual mouse keys just like real LMB/RMB
+  if (base === 'grab' || base === 'keyRmb') return base;
+  return null;
+}
+
+export function tableActionFor(e) {
+  const rev = keymap().rev;
+  const exact = rev.get(comboOf(e));
+  if (exact && /^table([0-9])$/.test(exact)) {
+    return { idx: +exact.slice(5), mode: 'switch' };
+  }
+  if (!e.ctrlKey && !e.metaKey && (e.shiftKey || e.altKey)) {
+    const base = rev.get(e.code);
+    if (base && /^table([0-9])$/.test(base)) {
+      const idx = +base.slice(5);
+      if (e.altKey && !e.shiftKey) return { idx, mode: 'send' };
+      if (e.shiftKey && !e.altKey && idx > 0) return { idx, mode: 'window' };
+    }
+  }
+  return null;
 }
 
 export function bindingsOf(id) { return keymap().map[id] || []; }
@@ -83,14 +139,102 @@ export function setBinding(id, idx, combo) {
   setSettings({ keymap: km });
 }
 
-export function resetKeymap() { setSettings({ keymap: {} }); }
+export function zoneKeymap() {
+  const over = getSettings().zoneKeymap || {};
+  const map = { ...DEFAULT_ZONE_MAP, ...over };
+  const rev = new Map();
+  for (const [id, keys] of Object.entries(map)) for (const k of keys || []) if (k) rev.set(k, +id.slice(4));
+  return { map, rev };
+}
+
+export function zoneBindingsOf(id) { return zoneKeymap().map[id] || []; }
+
+export function zoneIndexFor(e) {
+  const idx = zoneKeymap().rev.get(comboOf(e));
+  return idx !== undefined ? idx : -1;
+}
+
+export function setZoneBinding(id, idx, combo) {
+  const S = getSettings();
+  const zm = { ...(S.zoneKeymap || {}) };
+  const cur = [...(zm[id] || DEFAULT_ZONE_MAP[id] || [])];
+  if (combo) {
+    for (const [other, keys] of Object.entries({ ...DEFAULT_ZONE_MAP, ...zm })) {
+      if (other !== id && (keys || []).includes(combo)) zm[other] = keys.filter((k) => k !== combo);
+    }
+  }
+  cur[idx] = combo;
+  zm[id] = cur.filter(Boolean);
+  setSettings({ zoneKeymap: zm });
+}
+
+export function resetKeymap() { setSettings({ keymap: {}, zoneKeymap: {} }); }
+
+export const CONTROL_PRESETS = [
+  {
+    id: 'wasd',
+    name: 'WASD + Keyboard mouse',
+    desc: 'Smooth W/A/S/D table pan, Q/E rotate, hold G as LMB (drag / select) and C as RMB (pan)',
+    patch: {
+      pickMode: 'hold',
+      emptyDrag: 'select',
+      keyNavMode: 'wasd',
+      wasdRotateQE: true,
+      boardKeys: false,
+      keyGrabMode: 'hold',
+      keymap: {},
+    },
+  },
+  {
+    id: 'trackpad',
+    name: 'Laptop / Trackpad',
+    desc: 'Hold Space/G as Left Mouse (drag pieces or box-select) & C as Right Mouse (pan table with trackpad), W/A/S/D pan, Q/E rotate',
+    patch: {
+      pickMode: 'hold',
+      emptyDrag: 'select',
+      keyNavMode: 'wasd',
+      wasdRotateQE: true,
+      boardKeys: false,
+      keyGrabMode: 'hold',
+      keymap: { grab: ['Space', 'KeyG'], keyRmb: ['KeyC'], align: ['KeyT'] },
+    },
+  },
+  {
+    id: 'classic',
+    name: 'Classic (9-zone jump)',
+    desc: 'Hold LMB to drag, QWE/ASD/ZXC jump across 9 table zones, arrows rotate',
+    patch: {
+      pickMode: 'hold',
+      emptyDrag: 'select',
+      keyNavMode: 'zones',
+      wasdRotateQE: false,
+      boardKeys: true,
+      keyGrabMode: 'hold',
+      keymap: {
+        panUp: ['ArrowUp'],
+        panDown: ['ArrowDown'],
+        panLeft: [],
+        panRight: [],
+        rotL: ['ArrowLeft'],
+        rotR: ['ArrowRight'],
+      },
+    },
+  },
+];
+
+export function applyControlPreset(id) {
+  const p = CONTROL_PRESETS.find((x) => x.id === id);
+  if (!p) return null;
+  setSettings({ ...p.patch });
+  return p;
+}
 
 const NAMES = {
-  Space: 'Пробел', Escape: 'Esc', Backspace: 'Backspace', Enter: 'Enter', Delete: 'Delete', Tab: 'Tab',
+  Space: 'Space', Escape: 'Esc', Backspace: 'Backspace', Enter: 'Enter', Delete: 'Delete', Tab: 'Tab',
   ArrowLeft: '←', ArrowRight: '→', ArrowUp: '↑', ArrowDown: '↓', Equal: '+', Minus: '−', NumpadAdd: 'Num +', NumpadSubtract: 'Num −',
   Home: 'Home', End: 'End', PageUp: 'PgUp', PageDown: 'PgDn',
 };
 export function prettyKey(combo) {
-  if (!combo) return '—';
+  if (!combo) return '-';
   return combo.split('+').map((p) => NAMES[p] || p.replace(/^Key/, '').replace(/^Digit/, '').replace(/^Numpad/, 'Num ')).join(' + ');
 }

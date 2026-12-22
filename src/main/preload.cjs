@@ -40,4 +40,32 @@ contextBridge.exposeInMainWorld('api', {
   exportProfile: (id, opts) => ipcRenderer.invoke('profiles:export', id, opts),
   pickProfileImport: () => ipcRenderer.invoke('profiles:pickImport'),
   importProfile: (token, opts) => ipcRenderer.invoke('profiles:import', token, opts),
+  galleryList: () => ipcRenderer.invoke('gallery:list'),
+  galleryPickFiles: (opts) => ipcRenderer.invoke('gallery:pickFiles', opts),
+  galleryPickFolder: (opts) => ipcRenderer.invoke('gallery:pickFolder', opts),
+  galleryImportBuffers: (entries, opts) => ipcRenderer.invoke('gallery:importBuffers', entries, opts),
+  galleryImportUrl: (url, opts) => ipcRenderer.invoke('gallery:importUrl', url, opts),
+  galleryReadFile: (id) => ipcRenderer.invoke('gallery:readFile', id),
+  gallerySaveThumb: (id, thumb, meta) => ipcRenderer.invoke('gallery:saveThumb', id, thumb, meta),
+  galleryUpdateMeta: (id, patch) => ipcRenderer.invoke('gallery:updateMeta', id, patch),
+  galleryBatchMeta: (ids, patch) => ipcRenderer.invoke('gallery:batchMeta', ids, patch),
+  galleryMarkUsed: (id, roomId) => ipcRenderer.invoke('gallery:markUsed', id, roomId),
+  galleryDelete: (ids) => ipcRenderer.invoke('gallery:delete', ids),
+  gallerySavePacks: (packs) => ipcRenderer.invoke('gallery:savePacks', packs),
+  galleryLookupTags: (ids, opts) => ipcRenderer.invoke('gallery:lookupTags', ids, opts),
+  galleryDownloadBooru: (opts) => ipcRenderer.invoke('gallery:downloadBooru', opts),
+  galleryCancelBooru: (jobId) => ipcRenderer.invoke('gallery:cancelBooru', jobId),
+  galleryBooruQueueState: () => ipcRenderer.invoke('gallery:booruQueueState'),
+  galleryBooruEnqueueDownload: (opts) => ipcRenderer.invoke('gallery:booruEnqueueDownload', opts),
+  galleryBooruEnqueueTag: (ids, opts) => ipcRenderer.invoke('gallery:booruEnqueueTag', ids, opts),
+  galleryBooruPause: (jobId) => ipcRenderer.invoke('gallery:booruPause', jobId),
+  galleryBooruResume: (jobId) => ipcRenderer.invoke('gallery:booruResume', jobId),
+  galleryBooruRemove: (jobId) => ipcRenderer.invoke('gallery:booruRemove', jobId),
+  galleryBooruClearDone: () => ipcRenderer.invoke('gallery:booruClearDone'),
+  galleryBooruRecheck: (jobId) => ipcRenderer.invoke('gallery:booruRecheck', jobId),
+  onBooruProgress: (fn) => {
+    const h = (_e, p) => fn(p);
+    ipcRenderer.on('gallery:booruProgress', h);
+    return () => ipcRenderer.removeListener('gallery:booruProgress', h);
+  },
 });

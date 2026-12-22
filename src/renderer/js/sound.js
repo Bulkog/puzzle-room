@@ -1,4 +1,4 @@
-// Звуки синтезируются на лету — без файлов. Для каждого действия игрок сам выбирает звук из библиотеки.
+// Звуки синтезируются на лету - без файлов. Для каждого действия игрок сам выбирает звук из библиотеки.
 import { getSettings } from './settings.js';
 
 let ctx = null, master = null, verb = null, verbGain = null, dry = null, noiseBuf = null, pinkBuf = null, brownBuf = null;
@@ -99,122 +99,122 @@ function bell(freq, when = 0, gain = 0.08, dur = 0.9, bright = 1) {
 }
 
 // ---------- библиотека звуков-«щелчков» ----------
-// p — высота (у «взять» чуть выше, у «положить» ниже), g — громкость
+// p - высота (у «взять» чуть выше, у «положить» ниже), g - громкость
 export const VOICES = {
-  wood: ['Дерево', ({ p, g }) => {
+  wood: ['Wood', ({ p, g }) => {
     noise({ dur: 0.012, freq: vary(4200 * p), q: 0.8, type: 'highpass', gain: 0.5 * g, wet: 0.05 });
     noise({ dur: 0.07, freq: vary(1700 * p), q: 7, gain: 0.55 * g, wet: 0.35 });
     tone({ freq: vary(240 * p), slide: 0.7, dur: 0.06, gain: 0.25 * g, type: 'triangle', wet: 0.2 });
   }],
-  cardboard: ['Картон', ({ p, g }) => {
+  cardboard: ['Cardboard', ({ p, g }) => {
     noise({ dur: 0.08, freq: vary(900 * p), q: 1.4, gain: 0.4 * g, pink: true, wet: 0.2 });
     tone({ freq: vary(150 * p), slide: 0.6, dur: 0.07, gain: 0.25 * g, wet: 0.1 });
   }],
-  soft: ['Мягкий стук', ({ p, g }) => {
+  soft: ['Soft knock', ({ p, g }) => {
     noise({ dur: 0.09, freq: vary(600 * p), q: 2, type: 'lowpass', gain: 0.5 * g, pink: true, wet: 0.25 });
     tone({ freq: vary(110 * p), slide: 0.7, dur: 0.09, gain: 0.3 * g, wet: 0.15 });
   }],
-  felt: ['Фетр (очень тихо)', ({ p, g }) => {
+  felt: ['Felt (very quiet)', ({ p, g }) => {
     noise({ dur: 0.1, freq: vary(500 * p), q: 0.8, type: 'lowpass', gain: 0.3 * g, pink: true, attack: 0.01, wet: 0.1 });
   }],
-  click: ['Щелчок', ({ p, g }) => {
+  click: ['Click', ({ p, g }) => {
     noise({ dur: 0.01, freq: vary(6500 * p), q: 0.7, type: 'highpass', gain: 0.55 * g, wet: 0.05 });
     noise({ dur: 0.035, freq: vary(2600 * p), q: 12, gain: 0.4 * g, wet: 0.2 });
   }],
-  tick: ['Тик', ({ p, g }) => {
+  tick: ['Tick', ({ p, g }) => {
     noise({ dur: 0.018, freq: vary(3800 * p), q: 6, gain: 0.35 * g, wet: 0.1 });
   }],
-  castanet: ['Кастаньеты', ({ p, g }) => {
+  castanet: ['Castanets', ({ p, g }) => {
     noise({ dur: 0.03, freq: vary(2400 * p), q: 8, gain: 0.45 * g, wet: 0.2 });
     noise({ dur: 0.03, freq: vary(2900 * p), q: 8, gain: 0.35 * g, when: 0.045, wet: 0.2 });
   }],
-  pop: ['Хлопок', ({ p, g }) => {
+  pop: ['Pop', ({ p, g }) => {
     noise({ dur: 0.05, freq: vary(1200 * p), q: 0.9, type: 'lowpass', gain: 0.5 * g, wet: 0.2 });
     tone({ freq: vary(320 * p), slide: 0.45, dur: 0.07, gain: 0.3 * g, wet: 0.15 });
   }],
-  drop: ['Капля', ({ p, g }) => {
+  drop: ['Water drop', ({ p, g }) => {
     tone({ freq: vary(700 * p), slide: 1.9, dur: 0.11, gain: 0.3 * g, wet: 0.6 });
   }],
-  bubble: ['Пузырёк', ({ p, g }) => {
+  bubble: ['Bubble', ({ p, g }) => {
     tone({ freq: vary(320 * p), slide: 2.6, dur: 0.08, gain: 0.3 * g, wet: 0.4 });
     tone({ freq: vary(520 * p), slide: 2.2, dur: 0.06, gain: 0.15 * g, when: 0.05, wet: 0.4 });
   }],
-  marimba: ['Маримба', ({ p, g }) => { bell(vary(440 * p), 0, 0.12 * g, 0.5, 0.6); }],
-  xylo: ['Ксилофон', ({ p, g }) => { bell(vary(880 * p), 0, 0.09 * g, 0.35, 1.4); }],
-  kalimba: ['Калимба', ({ p, g }) => {
+  marimba: ['Marimba', ({ p, g }) => { bell(vary(440 * p), 0, 0.12 * g, 0.5, 0.6); }],
+  xylo: ['Xylophone', ({ p, g }) => { bell(vary(880 * p), 0, 0.09 * g, 0.35, 1.4); }],
+  kalimba: ['Kalimba', ({ p, g }) => {
     tone({ freq: vary(587 * p), dur: 0.7, gain: 0.12 * g, attack: 0.002, wet: 0.8 });
     tone({ freq: vary(587 * p * 5.4), dur: 0.08, gain: 0.04 * g, attack: 0.001, wet: 0.8 });
   }],
-  glass: ['Стекло', ({ p, g }) => {
+  glass: ['Glass', ({ p, g }) => {
     tone({ freq: vary(1760 * p), dur: 0.5, gain: 0.06 * g, attack: 0.001, wet: 1 });
     tone({ freq: vary(1760 * p * 2.76), dur: 0.25, gain: 0.03 * g, attack: 0.001, wet: 1 });
   }],
-  chime: ['Колокольчик', ({ p, g }) => { bell(vary(1046 * p), 0, 0.07 * g, 0.9); }],
-  pluck: ['Струна', ({ p, g }) => {
+  chime: ['Bell', ({ p, g }) => { bell(vary(1046 * p), 0, 0.07 * g, 0.9); }],
+  pluck: ['String', ({ p, g }) => {
     tone({ freq: vary(330 * p), dur: 0.35, gain: 0.16 * g, type: 'triangle', attack: 0.002, wet: 0.5 });
     tone({ freq: vary(660 * p), dur: 0.12, gain: 0.06 * g, type: 'sawtooth', attack: 0.001, wet: 0.3 });
   }],
-  coin: ['Монетка', ({ p, g }) => {
+  coin: ['Coin', ({ p, g }) => {
     tone({ freq: 988 * p, dur: 0.07, gain: 0.07 * g, type: 'square', wet: 0.2 });
     tone({ freq: 1319 * p, dur: 0.22, gain: 0.07 * g, type: 'square', when: 0.07, wet: 0.2 });
   }],
-  magnet: ['Магнит', ({ p, g }) => {
+  magnet: ['Magnet', ({ p, g }) => {
     tone({ freq: vary(90 * p), slide: 0.5, dur: 0.14, gain: 0.45 * g, wet: 0.1 });
     noise({ dur: 0.02, freq: vary(3000 * p), q: 2, gain: 0.2 * g, wet: 0.05 });
   }],
-  paper: ['Бумага', ({ p, g }) => {
+  paper: ['Paper', ({ p, g }) => {
     noise({ dur: 0.12, freq: vary(1100 * p), q: 1.3, gain: 0.25 * g, pink: true, sweep: 3, wet: 0.2 });
   }],
-  zip: ['Вжух', ({ p, g }) => {
+  zip: ['Whoosh', ({ p, g }) => {
     noise({ dur: 0.16, freq: vary(500 * p), q: 3, gain: 0.25 * g, sweep: 6, wet: 0.3 });
   }],
-  none: ['Без звука', () => {}],
+  none: ['Silent', () => {}],
 };
 
 // мелодии для сообщений чата
 export const CHIMES = {
-  bell: ['Два колокольчика', () => { bell(988, 0, 0.05, 0.5); bell(1318, 0.09, 0.04, 0.6); }],
-  blip: ['Блип', () => { tone({ freq: 880, dur: 0.08, gain: 0.08, type: 'triangle' }); tone({ freq: 1320, dur: 0.1, gain: 0.07, type: 'triangle', when: 0.07 }); }],
-  drop: ['Капля', () => { tone({ freq: 800, slide: 1.8, dur: 0.12, gain: 0.12, wet: 0.7 }); }],
-  harp: ['Арфа', () => { [659, 784, 988].forEach((f, i) => tone({ freq: f, dur: 0.6, gain: 0.06, type: 'triangle', when: i * 0.06, wet: 0.8 })); }],
-  wood: ['Деревяшки', () => { bell(523, 0, 0.08, 0.3, 0.4); bell(784, 0.08, 0.07, 0.3, 0.4); }],
-  none: ['Без звука', () => {}],
+  bell: ['Two bells', () => { bell(988, 0, 0.05, 0.5); bell(1318, 0.09, 0.04, 0.6); }],
+  blip: ['Blip', () => { tone({ freq: 880, dur: 0.08, gain: 0.08, type: 'triangle' }); tone({ freq: 1320, dur: 0.1, gain: 0.07, type: 'triangle', when: 0.07 }); }],
+  drop: ['Water drop', () => { tone({ freq: 800, slide: 1.8, dur: 0.12, gain: 0.12, wet: 0.7 }); }],
+  harp: ['Harp', () => { [659, 784, 988].forEach((f, i) => tone({ freq: f, dur: 0.6, gain: 0.06, type: 'triangle', when: i * 0.06, wet: 0.8 })); }],
+  wood: ['Wood blocks', () => { bell(523, 0, 0.08, 0.3, 0.4); bell(784, 0.08, 0.07, 0.3, 0.4); }],
+  none: ['Silent', () => {}],
 };
 
-// финал — когда пазл собран
+// финал - когда пазл собран
 export const FANFARES = {
-  arp: ['Колокольчики', () => {
+  arp: ['Bells', () => {
     [523.25, 659.25, 783.99, 1046.5, 1318.5, 1567.98].forEach((f, i) => bell(f, i * 0.12, 0.07, 1.4));
     for (const f of [261.63, 329.63, 392]) tone({ freq: f, dur: 2.6, gain: 0.05, attack: 0.6, when: 0.5, wet: 1 });
   }],
-  box: ['Музыкальная шкатулка', () => {
+  box: ['Music box', () => {
     [1046.5, 1318.5, 1568, 2093, 1568, 1318.5, 1568, 2093, 2637].forEach((f, i) => bell(f, i * 0.16, 0.05, 1.0, 1.3));
   }],
-  chord: ['Тёплый аккорд', () => {
+  chord: ['Warm chord', () => {
     for (const f of [130.8, 196, 261.6, 329.6, 392, 523.3]) tone({ freq: f, dur: 3.5, gain: 0.04, type: 'triangle', attack: 0.8, wet: 1 });
   }],
-  game: ['Игровая победа', () => {
+  game: ['Game victory', () => {
     [[523, 0], [659, 0.1], [784, 0.2], [1046, 0.3], [784, 0.45], [1046, 0.55]].forEach(([f, w]) => tone({ freq: f, dur: 0.18, gain: 0.06, type: 'square', when: w, wet: 0.3 }));
     tone({ freq: 1046, dur: 0.9, gain: 0.06, type: 'square', when: 0.7, wet: 0.4 });
   }],
-  none: ['Без звука', () => {}],
+  none: ['Silent', () => {}],
 };
 
 // какие звуки по умолчанию и готовые наборы
 export const SOUND_SETS = {
-  classic: ['Дерево', { soundPick: 'cardboard', soundDrop: 'soft', soundSnap: 'wood', soundRotate: 'tick', soundFlip: 'paper', soundChat: 'bell', soundComplete: 'arp' }],
-  soft: ['Тихий вечер', { soundPick: 'felt', soundDrop: 'felt', soundSnap: 'soft', soundRotate: 'felt', soundFlip: 'paper', soundChat: 'drop', soundComplete: 'chord' }],
-  music: ['Музыкальный', { soundPick: 'kalimba', soundDrop: 'marimba', soundSnap: 'xylo', soundRotate: 'pluck', soundFlip: 'chime', soundChat: 'harp', soundComplete: 'box' }],
-  bubbles: ['Пузыри', { soundPick: 'bubble', soundDrop: 'drop', soundSnap: 'pop', soundRotate: 'bubble', soundFlip: 'zip', soundChat: 'drop', soundComplete: 'box' }],
-  game: ['Игровой', { soundPick: 'tick', soundDrop: 'click', soundSnap: 'coin', soundRotate: 'tick', soundFlip: 'zip', soundChat: 'blip', soundComplete: 'game' }],
-  crisp: ['Щелчки', { soundPick: 'click', soundDrop: 'castanet', soundSnap: 'magnet', soundRotate: 'tick', soundFlip: 'castanet', soundChat: 'wood', soundComplete: 'arp' }],
+  classic: ['Wood', { soundPick: 'cardboard', soundDrop: 'soft', soundSnap: 'wood', soundRotate: 'tick', soundFlip: 'paper', soundChat: 'bell', soundComplete: 'arp' }],
+  soft: ['Quiet evening', { soundPick: 'felt', soundDrop: 'felt', soundSnap: 'soft', soundRotate: 'felt', soundFlip: 'paper', soundChat: 'drop', soundComplete: 'chord' }],
+  music: ['Musical', { soundPick: 'kalimba', soundDrop: 'marimba', soundSnap: 'xylo', soundRotate: 'pluck', soundFlip: 'chime', soundChat: 'harp', soundComplete: 'box' }],
+  bubbles: ['Bubbles', { soundPick: 'bubble', soundDrop: 'drop', soundSnap: 'pop', soundRotate: 'bubble', soundFlip: 'zip', soundChat: 'drop', soundComplete: 'box' }],
+  game: ['Arcade', { soundPick: 'tick', soundDrop: 'click', soundSnap: 'coin', soundRotate: 'tick', soundFlip: 'zip', soundChat: 'blip', soundComplete: 'game' }],
+  crisp: ['Clicks', { soundPick: 'click', soundDrop: 'castanet', soundSnap: 'magnet', soundRotate: 'tick', soundFlip: 'castanet', soundChat: 'wood', soundComplete: 'arp' }],
 };
 
 const ch = (c, fn) => (...a) => { channel = c; try { fn(...a); } finally { channel = 'Ui'; panX = 0; } };
 const voice = (key, fallback) => (VOICES[getSettings()[key]] || VOICES[fallback])[1];
 
 export const sfx = {
-  // где на экране произошло действие — для стерео (−1 … 1)
+  // где на экране произошло действие - для стерео (−1 … 1)
   at(x) { panX = x; return sfx; },
   // проиграть любой звук библиотеки (для кнопки ▶ в настройках)
   preview(kind, id) {

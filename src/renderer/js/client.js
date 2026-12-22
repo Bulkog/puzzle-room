@@ -2,6 +2,7 @@
 
 import { generatePuzzle, rectToWorld } from '../../shared/geometry.js';
 import { PROTOCOL_VERSION, MAIN_TABLE, BOX } from '../../shared/room-logic.js';
+import { getLocalRoomSession } from './platform-mobile.js';
 
 export { MAIN_TABLE, BOX };
 
@@ -27,20 +28,41 @@ export class Client extends Emitter {
 
   connect(url, profile) {
     this.url = url;
+    if (typeof url === 'string' && url.startsWith('local://')) {
+      const roomId = url.slice('local://'.length);
+      const sess = getLocalRoomSession(roomId);
+      if (!sess) return Promise.reject(new Error('Local room session not found'));
+      this.localSession = sess;
+      return new Promise((resolve, reject) => {
+        let settled = false;
+        sess.onMsg = async (m) => {
+          if (m.t === 'welcome') {
+            try {
+              await this.init(m);
+              settled = true;
+              resolve(this);
+            } catch (e) { settled = true; reject(e); }
+            return;
+          }
+          this.handle(m);
+        };
+        sess.receive({ t: 'hello', proto: PROTOCOL_VERSION, name: profile.name, color: profile.color, card: profile.card || null });
+      });
+    }
     return new Promise((resolve, reject) => {
       let settled = false;
       const ws = new WebSocket(url);
       this.ws = ws;
       const timer = setTimeout(() => {
-        if (!settled) { settled = true; reject(new Error('Нет ответа от хозяина комнаты. Проверь IP, порт и что комната открыта для сети.')); try { ws.close(); } catch {} }
+        if (!settled) { settled = true; reject(new Error('No answer from the host. Check the IP, the port and that the room is open to the network.')); try { ws.close(); } catch {} }
       }, 15000);
       ws.onopen = () => ws.send(JSON.stringify({ t: 'hello', proto: PROTOCOL_VERSION, name: profile.name, color: profile.color, card: profile.card || null }));
       ws.onerror = () => {
-        if (!settled) { settled = true; clearTimeout(timer); reject(new Error('Не удалось подключиться. Проверь IP и порт, и что у друга открыта комната для сети.')); }
+        if (!settled) { settled = true; clearTimeout(timer); reject(new Error('Couldn\'t connect. Check the IP and port, and that your friend\'s room is open to the network.')); }
       };
       ws.onclose = () => {
         clearTimeout(timer);
-        if (!settled) { settled = true; reject(new Error('Соединение закрыто')); return; }
+        if (!settled) { settled = true; reject(new Error('Connection closed')); return; }
         if (!this.closedByUs) this.emit('close');
       };
       ws.onmessage = async (ev) => {
@@ -63,9 +85,19 @@ export class Client extends Emitter {
   close() {
     this.closedByUs = true;
     try { this.ws?.close(); } catch {}
+    if (this.localSession) {
+      this.localSession.onMsg = null;
+      this.localSession = null;
+    }
+    if (this.video) {
+      try { this.video.pause(); this.video.removeAttribute('src'); this.video.load(); } catch {}
+      this.video = null;
+    }
+    if (this.videoUrl) { try { URL.revokeObjectURL(this.videoUrl); } catch {} this.videoUrl = null; }
   }
 
   send(m) {
+    if (this.localSession) { this.localSession.receive(m); return; }
     if (this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify(m));
   }
 
@@ -84,23 +116,90 @@ export class Client extends Emitter {
     this.isHost = !!m.host;
     this.players = m.players || [];
     this.setState(m.state);
-    // картинка (и вторая — на обороте, если пазл двусторонний)
-    const load = async (b64, mime) => {
+    // картинка или видео (и вторая - на обороте, если пазл двусторонний)
+    const decodeB64 = (b64, mime) => {
       const bin = atob(b64);
       const bytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+      return URL.createObjectURL(new Blob([bytes], { type: mime }));
+    };
+    const toObjUrl = (blobOrB64, mime) => (blobOrB64 instanceof Blob ? URL.createObjectURL(blobOrB64) : decodeB64(blobOrB64, mime));
+    const loadImg = async (blobOrB64, mime) => {
+      const url = toObjUrl(blobOrB64, mime);
       const img = await new Promise((res, rej) => {
         const im = new Image();
         im.onload = () => res(im);
-        im.onerror = () => rej(new Error('Не удалось загрузить картинку комнаты'));
+        im.onerror = () => rej(new Error('Couldn\'t load the room\'s picture'));
         im.src = url;
       });
       return { url, img };
     };
-    const front = await load(m.image.data, m.image.mime);
-    this.imageUrl = front.url; this.image = front.img;
-    if (m.image.back) { const b = await load(m.image.back, 'image/jpeg'); this.backImage = b.img; this.backImageUrl = b.url; }
+    const imgMeta = this.state.image || {};
+    const targetW = imgMeta.width || 0;
+    const targetH = imgMeta.height || 0;
+    const crop = imgMeta.crop && imgMeta.crop.w > 0 && imgMeta.crop.h > 0 ? imgMeta.crop : null;
+    const frontSrc = m.image.blob || m.image.data;
+
+    if (String(m.image.mime || '').toLowerCase().startsWith('video/')) {
+      const url = toObjUrl(frontSrc, m.image.mime);
+      const vid = document.createElement('video');
+      vid.muted = true;
+      vid.loop = true;
+      vid.playsInline = true;
+      vid.preload = 'auto';
+      vid.src = url;
+      await new Promise((res, rej) => {
+        const ok = () => { cleanup(); res(); };
+        const err = () => { cleanup(); rej(new Error('Couldn\'t load the room\'s video')); };
+        const cleanup = () => { vid.removeEventListener('loadeddata', ok); vid.removeEventListener('error', err); };
+        vid.addEventListener('loadeddata', ok, { once: true });
+        vid.addEventListener('error', err, { once: true });
+      });
+      const cw = targetW || vid.videoWidth || 640;
+      const ch = targetH || vid.videoHeight || 480;
+      const cv = document.createElement('canvas');
+      cv.width = cw; cv.height = ch;
+      const ctx = cv.getContext('2d');
+      this.video = vid;
+      this.videoUrl = url;
+      this._videoCanvas = cv;
+      this._videoCtx = ctx;
+      this._videoCrop = crop || { x: 0, y: 0, w: vid.videoWidth || cw, h: vid.videoHeight || ch };
+      this.image = cv;
+      this.updateVideoFrame();
+      this.imageUrl = cv.toDataURL('image/jpeg', 0.85);
+      vid.play().catch(() => {});
+    } else {
+      const front = await loadImg(frontSrc, m.image.mime);
+      const needTransform = crop || (targetW && targetH && (front.img.naturalWidth !== targetW || front.img.naturalHeight !== targetH));
+      if (needTransform && targetW > 0 && targetH > 0) {
+        const cv = document.createElement('canvas');
+        cv.width = targetW; cv.height = targetH;
+        const g = cv.getContext('2d');
+        g.fillStyle = '#ffffff'; g.fillRect(0, 0, targetW, targetH);
+        g.imageSmoothingQuality = 'high';
+        const sx = crop ? crop.x : 0;
+        const sy = crop ? crop.y : 0;
+        const sw = crop ? crop.w : front.img.naturalWidth;
+        const sh = crop ? crop.h : front.img.naturalHeight;
+        g.drawImage(front.img, sx, sy, sw, sh, 0, 0, targetW, targetH);
+        this.image = cv;
+        this.imageUrl = cv.toDataURL('image/jpeg', 0.92);
+        try { URL.revokeObjectURL(front.url); } catch {}
+      } else {
+        this.imageUrl = front.url;
+        this.image = front.img;
+      }
+    }
+    const backSrc = m.image.backBlob || m.image.back;
+    if (backSrc) { const b = await loadImg(backSrc, m.image.backMime || 'image/jpeg'); this.backImage = b.img; this.backImageUrl = b.url; }
+  }
+
+  updateVideoFrame() {
+    if (!this.video || !this._videoCtx || this.video.readyState < 2) return false;
+    const c = this._videoCrop;
+    this._videoCtx.drawImage(this.video, c.x, c.y, c.w, c.h, 0, 0, this._videoCanvas.width, this._videoCanvas.height);
+    return true;
   }
 
   setState(state) {
@@ -170,6 +269,14 @@ export class Client extends Emitter {
         break;
       case 'mediaData': this.emit('mediaData', m); break;
       case 'roomName': this.state.name = m.name; this.emit('roomName'); break;
+      case 'position_correction': {
+        for (const g of m.groups || []) {
+          this.state.groups[g.id] = g;
+          for (const p of g.pieces) this.pieceGroup.set(p, g.id);
+        }
+        this.emit('groups', { upd: m.groups || [], del: [] });
+        break;
+      }
       case 'resync': this.setState(m.state); this.emit('resync'); break;
       case 'kicked': this.emit('kicked', m); break;
       case 'denied': this.emit('denied', m); break;

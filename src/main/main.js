@@ -1,9 +1,10 @@
-import { app, BrowserWindow, ipcMain, Menu, shell, clipboard, dialog } from 'electron';
+import { app, BrowserWindow, ipcMain, Menu, shell, clipboard, dialog, nativeImage } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { Storage } from './storage.js';
+import { GalleryStorage } from './gallery-storage.js';
 import { ProfileStorage } from './profile-storage.js';
 import {
   ARCHIVE_EXT, getProfileExportInfo, exportProfileArchive,
@@ -33,6 +34,7 @@ if (app.isPackaged) {
 let win = null;
 let profiles = null;
 let storage = null;
+let gallery = null;
 let host = null;
 let tunnel = null;
 let saveTimer = null;
@@ -96,7 +98,20 @@ function createWindow() {
 
 app.whenReady().then(() => {
   profiles = new ProfileStorage(app.getPath('userData'));
-  storage = new Storage(profiles.activeRoomsDir(), { direct: true });
+  gallery = new GalleryStorage(profiles.activeGalleryDir(), {
+    makeThumb: (buf) => {
+      try {
+        const img = nativeImage.createFromBuffer(buf);
+        if (img.isEmpty()) return null;
+        const sz = img.getSize();
+        const resized = sz.width > 380 ? img.resize({ width: 380, quality: 'good' }) : img;
+        return resized.toJPEG(82);
+      } catch {
+        return null;
+      }
+    },
+  });
+  storage = new Storage(profiles.activeRoomsDir(), { direct: true, gallery });
   tunnel = new CloudflareTunnel({
     resourcesPath: app.isPackaged ? process.resourcesPath : null,
     appDir: path.join(__dirname, '../..'),
@@ -111,12 +126,14 @@ app.whenReady().then(() => {
     closeHost();
     const st = profiles.create(opts || {});
     storage.setDir(profiles.activeRoomsDir());
+    gallery.setDir(profiles.activeGalleryDir());
     return st;
   });
   ipcMain.handle('profiles:switch', (_e, id) => {
     closeHost();
     const st = profiles.switchTo(id);
     storage.setDir(profiles.activeRoomsDir());
+    gallery.setDir(profiles.activeGalleryDir());
     return st;
   });
   ipcMain.handle('profiles:save', (_e, p) => profiles.saveProfile(p));
@@ -125,6 +142,7 @@ app.whenReady().then(() => {
     closeHost();
     const st = profiles.delete(id);
     storage.setDir(profiles.activeRoomsDir());
+    gallery.setDir(profiles.activeGalleryDir());
     return st;
   });
 
@@ -142,7 +160,7 @@ app.whenReady().then(() => {
       try { storage.saveState(host.room.s); } catch {}
     }
     const target = profiles.data.profiles.find((p) => p.id === id);
-    if (!target) throw new Error('Профиль не найден');
+    if (!target) throw new Error('Profile not found');
     const safeName = String(target.name || 'profile').replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_').trim() || 'profile';
     const r = await dialog.showSaveDialog(win, {
       defaultPath: `${safeName}.${ARCHIVE_EXT}`,
@@ -170,19 +188,64 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('profiles:import', (_e, token, opts) => {
     const filePath = pendingImports.get(token);
-    if (!filePath) throw new Error('Файл импорта не выбран');
+    if (!filePath) throw new Error('No import file selected');
     closeHost();
     const res = importProfileArchive(profiles, filePath, opts || {});
     pendingImports.delete(token);
     storage.setDir(profiles.activeRoomsDir());
+    gallery.setDir(profiles.activeGalleryDir());
     return res;
   });
+
+  // Image Gallery & Packs
+  ipcMain.handle('gallery:list', () => gallery.list(storage.list()));
+  ipcMain.handle('gallery:pickFiles', async (_e, opts = {}) => {
+    const r = await dialog.showOpenDialog(win, {
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: 'Images & Videos', extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'avif', 'mp4', 'm4v', 'webm', 'mov', 'ogv'] }],
+    });
+    if (r.canceled || !r.filePaths?.length) return { canceled: true, added: 0, duplicates: 0, errors: 0 };
+    return { canceled: false, ...gallery.importPaths(r.filePaths, { packId: opts.packId || null, autoPackFromFolder: false }) };
+  });
+  ipcMain.handle('gallery:pickFolder', async (_e, opts = {}) => {
+    const r = await dialog.showOpenDialog(win, {
+      properties: ['openDirectory', 'multiSelections'],
+    });
+    if (r.canceled || !r.filePaths?.length) return { canceled: true, added: 0, duplicates: 0, errors: 0 };
+    return { canceled: false, ...gallery.importPaths(r.filePaths, { packId: opts.packId || null, autoPackFromFolder: !opts.packId }) };
+  });
+  ipcMain.handle('gallery:importBuffers', (_e, entries, opts = {}) => gallery.importBuffers(entries || [], opts || {}));
+  ipcMain.handle('gallery:importUrl', (_e, url, opts = {}) => gallery.importFromUrl(url, opts || {}));
+  ipcMain.handle('gallery:readFile', (_e, id) => gallery.readFile(id));
+  ipcMain.handle('gallery:saveThumb', (_e, id, thumbBuf, meta) => gallery.saveThumb(id, thumbBuf, meta));
+  ipcMain.handle('gallery:updateMeta', (_e, id, patch) => gallery.updateMeta(id, patch));
+  ipcMain.handle('gallery:batchMeta', (_e, ids, patch) => gallery.batchMeta(ids, patch));
+  ipcMain.handle('gallery:markUsed', (_e, id, roomId) => gallery.markUsed(id, roomId));
+  ipcMain.handle('gallery:delete', (_e, ids) => {
+    storage.materializeGalleryItems(Array.isArray(ids) ? ids : [ids], gallery);
+    return gallery.remove(ids);
+  });
+  ipcMain.handle('gallery:savePacks', (_e, packs) => gallery.savePacks(packs));
+  const sendBooruProg = (p) => { if (win && !win.isDestroyed()) win.webContents.send('gallery:booruProgress', p); };
+  gallery.setBooruListener(sendBooruProg);
+  ipcMain.handle('gallery:lookupTags', (_e, ids, opts = {}) => gallery.lookupBooruTags(ids, opts || {}, sendBooruProg));
+  ipcMain.handle('gallery:downloadBooru', (_e, opts = {}) => gallery.downloadFromBooru(opts || {}, sendBooruProg));
+  ipcMain.handle('gallery:cancelBooru', (_e, jobId = null) => gallery.cancelBooruJob(jobId));
+  ipcMain.handle('gallery:booruQueueState', () => gallery.getBooruQueueState());
+  ipcMain.handle('gallery:booruEnqueueDownload', (_e, opts = {}) => gallery.enqueueBooruDownload(opts || {}));
+  ipcMain.handle('gallery:booruEnqueueTag', (_e, ids, opts = {}) => gallery.enqueueBooruTag(ids, opts || {}));
+  ipcMain.handle('gallery:booruPause', (_e, jobId) => gallery.pauseBooruJob(jobId));
+  ipcMain.handle('gallery:booruResume', (_e, jobId) => gallery.resumeBooruJob(jobId));
+  ipcMain.handle('gallery:booruRemove', (_e, jobId) => gallery.removeBooruJob(jobId));
+  ipcMain.handle('gallery:booruClearDone', () => gallery.clearFinishedBooruJobs());
+  ipcMain.handle('gallery:booruRecheck', (_e, jobId) => gallery.recheckBooruJob(jobId));
 
   ipcMain.handle('rooms:list', () => storage.list());
   ipcMain.handle('rooms:create', (_e, o) => storage.create(o));
   ipcMain.handle('rooms:delete', (_e, id) => {
     if (host && host.roomId === id) closeHost();
     storage.remove(id);
+    gallery.unlinkRoom(id);
     return true;
   });
   ipcMain.handle('rooms:rename', (_e, id, name) => { storage.rename(id, name); return true; });
@@ -218,25 +281,25 @@ app.whenReady().then(() => {
   ipcMain.handle('file:show', (_e, p) => { shell.showItemInFolder(p); return true; });
 
   ipcMain.handle('lan:start', async (_e, port) => {
-    if (!host) throw new Error('Комната не открыта');
+    if (!host) throw new Error('The room isn\'t open');
     try {
       return await host.startLan(port || DEFAULT_PORT);
     } catch (e) {
-      if (e.code === 'EADDRINUSE') throw new Error(`Порт ${port || DEFAULT_PORT} уже занят. Попробуй другой.`);
+      if (e.code === 'EADDRINUSE') throw new Error(`Port ${port || DEFAULT_PORT} is already in use. Try another one.`);
       throw e;
     }
   });
   ipcMain.handle('lan:stop', () => { tunnel?.stop(); host?.stopLan(); return true; });
   ipcMain.handle('lan:status', () => (host ? host.lanStatus() : { open: false }));
   ipcMain.handle('tunnel:start', async (_e, port) => {
-    if (!host) throw new Error('Комната не открыта');
+    if (!host) throw new Error('The room isn\'t open');
     let st = host.lanStatus();
     if (!st.open) {
       try {
         await host.startLan(port || DEFAULT_PORT);
         st = host.lanStatus();
       } catch (e) {
-        if (e.code === 'EADDRINUSE') throw new Error(`Порт ${port || DEFAULT_PORT} уже занят. Попробуй другой.`);
+        if (e.code === 'EADDRINUSE') throw new Error(`Port ${port || DEFAULT_PORT} is already in use. Try another one.`);
         throw e;
       }
     }

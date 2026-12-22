@@ -1,5 +1,5 @@
 // Проигрыватель комнаты: игроки ставят треки за очки, все слышат одно и то же.
-// Треки — свой файл (передаётся кусками через сервер комнаты) или ссылка на аудио в интернете.
+// Треки - свой файл (передаётся кусками через сервер комнаты) или ссылка на аудио в интернете.
 // Сервер только хранит очередь, считает очки и раздаёт файлы; играет каждый у себя.
 
 import fs from 'node:fs';
@@ -40,11 +40,11 @@ export class Jukebox {
 
   canControl(c, track) { return c.local || (track && track.by === c.name); }
 
-  // списываем очки; false — не хватает
+  // списываем очки; false - не хватает
   pay(c) {
     const price = this.price();
     if (this.balance(c.name) < price) {
-      this.host.send(c, { t: 'denied', text: `Не хватает очков: нужно ${price}, у тебя ${this.balance(c.name)}` });
+      this.host.send(c, { t: 'denied', text: `Not enough points: ${price} needed, you have ${this.balance(c.name)}` });
       return false;
     }
     const sp = (this.R.s.stats.spent ||= {});
@@ -74,9 +74,9 @@ export class Jukebox {
       case 'jbAddUrl': {
         const url = String(m.url || '').trim();
         let u;
-        try { u = new URL(url); } catch { this.host.send(c, { t: 'denied', text: 'Некорректная ссылка' }); return; }
-        if (!/^https?:$/.test(u.protocol) || url.length > 2000) { this.host.send(c, { t: 'denied', text: 'Некорректная ссылка' }); return; }
-        if (J.queue.length >= MAX_QUEUE) { this.host.send(c, { t: 'denied', text: 'Очередь заполнена' }); return; }
+        try { u = new URL(url); } catch { this.host.send(c, { t: 'denied', text: 'Invalid link' }); return; }
+        if (!/^https?:$/.test(u.protocol) || url.length > 2000) { this.host.send(c, { t: 'denied', text: 'Invalid link' }); return; }
+        if (J.queue.length >= MAX_QUEUE) { this.host.send(c, { t: 'denied', text: 'The queue is full' }); return; }
         if (!this.pay(c)) return;
         this.enqueue({ kind: 'url', url: u.toString(), title: String(m.title || '').trim().slice(0, 120) || decodeURIComponent(u.pathname.split('/').pop() || u.hostname).slice(0, 120), by: c.name });
         return;
@@ -84,12 +84,12 @@ export class Jukebox {
       case 'mediaBegin': {
         const size = Math.floor(+m.size || 0);
         const mime = AUDIO_MIME.test(m.mime || '') ? m.mime : 'audio/mpeg';
-        if (!size || size > MAX_TRACK_BYTES) { this.host.send(c, { t: 'mediaAck', req: m.req, error: `Файл больше ${MAX_TRACK_BYTES / 1024 / 1024} МБ` }); return; }
-        if (J.queue.length >= MAX_QUEUE) { this.host.send(c, { t: 'mediaAck', req: m.req, error: 'Очередь заполнена' }); return; }
-        if (this.balance(c.name) < this.price()) { this.host.send(c, { t: 'mediaAck', req: m.req, error: `Не хватает очков: нужно ${this.price()}, у тебя ${this.balance(c.name)}` }); return; }
+        if (!size || size > MAX_TRACK_BYTES) { this.host.send(c, { t: 'mediaAck', req: m.req, error: `File exceeds ${MAX_TRACK_BYTES / 1024 / 1024} MB` }); return; }
+        if (J.queue.length >= MAX_QUEUE) { this.host.send(c, { t: 'mediaAck', req: m.req, error: 'The queue is full' }); return; }
+        if (this.balance(c.name) < this.price()) { this.host.send(c, { t: 'mediaAck', req: m.req, error: `Not enough points: ${this.price()} needed, you have ${this.balance(c.name)}` }); return; }
         for (const [k, u] of this.uploads) if (u.client === c.id) this.uploads.delete(k); // по одной загрузке на игрока
         const mid = crypto.randomBytes(8).toString('hex');
-        this.uploads.set(mid, { client: c.id, title: String(m.title || 'Трек').slice(0, 120), size, mime, parts: [], got: 0 });
+        this.uploads.set(mid, { client: c.id, title: String(m.title || 'Track').slice(0, 120), size, mime, parts: [], got: 0 });
         this.host.send(c, { t: 'mediaAck', req: m.req, mid, chunk: CHUNK });
         return;
       }
@@ -106,7 +106,7 @@ export class Jukebox {
         const u = this.uploads.get(mid);
         this.uploads.delete(mid);
         if (!u || u.client !== c.id) return;
-        if (u.got !== u.size) { this.host.send(c, { t: 'denied', text: 'Файл передался не полностью' }); return; }
+        if (u.got !== u.size) { this.host.send(c, { t: 'denied', text: 'The file wasn\'t fully transferred' }); return; }
         if (!this.pay(c)) return;
         fs.mkdirSync(this.dir, { recursive: true });
         fs.writeFileSync(path.join(this.dir, mid + '.audio'), Buffer.concat(u.parts));
@@ -120,7 +120,7 @@ export class Jukebox {
         const known = (J.current && J.current.mid === mid) || J.queue.some((t) => t.mid === mid);
         if (!known) return;
         let data;
-        try { data = fs.readFileSync(path.join(this.dir, mid + '.audio')); } catch { this.host.send(c, { t: 'mediaData', mid, error: 'нет файла' }); return; }
+        try { data = fs.readFileSync(path.join(this.dir, mid + '.audio')); } catch { this.host.send(c, { t: 'mediaData', mid, error: 'no file' }); return; }
         const n = Math.ceil(data.length / CHUNK);
         for (let i = 0; i < n; i++) this.host.send(c, { t: 'mediaData', mid, i, n, data: data.subarray(i * CHUNK, (i + 1) * CHUNK).toString('base64') });
         return;
@@ -132,7 +132,7 @@ export class Jukebox {
         return;
       }
       case 'jbSkip': {
-        if (!J.current || !this.canControl(c, J.current)) { this.host.send(c, { t: 'denied', text: 'Пропустить трек может хозяин или тот, кто его поставил' }); return; }
+        if (!J.current || !this.canControl(c, J.current)) { this.host.send(c, { t: 'denied', text: 'Only the host or whoever queued the track can skip it' }); return; }
         this.playNext();
         return;
       }

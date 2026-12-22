@@ -7,7 +7,7 @@ import { sanitizeRoomMeta } from './library-logic.js';
 
 export const PROTOCOL_VERSION = 3;
 export const MAIN_TABLE = 'main';
-export const PILE_MIN = 5; // столько кусочков в одном месте — уже куча (там не склеивается)
+export const PILE_MIN = 5; // столько кусочков в одном месте - уже куча (там не склеивается)
 export const BOX = 'box';
 
 export const DEFAULT_OPTIONS = {
@@ -21,7 +21,7 @@ export const DEFAULT_OPTIONS = {
   boxMode: false,       // начать с коробки
   order: 0.85,          // порядок начальной раскладки 0..1
   musicPrice: 50,       // сколько очков стоит поставить трек в проигрыватель комнаты
-  // «читы» — каждый можно выключить
+  // «читы» - каждый можно выключить
   noAutoEdges: false,   // авто-сортировка: края и середина
   noAutoColor: false,   // авто-сортировка: по цвету
   noAutoShape: false,   // авто-сортировка: по форме
@@ -31,7 +31,8 @@ export const DEFAULT_OPTIONS = {
   noGhost: false,       // подложка под собранной частью
   noMinimap: false,     // мини-карта
   noMagnifier: false,   // лупа
-  fairLight: true,      // объём без направления света — по блику не понять поворот
+  fairLight: true,      // объём без направления света - по блику не понять поворот
+  lockRules: false,     // запрет включать выключенные помощники и ослаблять правила в процессе сборки
   snap: 0.22,           // сила прилипания (доля размера кусочка)
   record: true,         // записывать ходы для видео сборки
 };
@@ -41,18 +42,18 @@ export const BOOL_OPTION_KEYS = ['flip', 'noStacking', 'noLock', 'noMultiSelect'
 
 // Права игроков (хозяин может всё)
 export const RIGHTS = {
-  move: 'Двигать кусочки',
-  lock: 'Закреплять',
-  flip: 'Переворачивать',
-  tables: 'Создавать и менять мини-столы',
-  pour: 'Высыпать из коробки',
-  rules: 'Менять правила комнаты',
-  chat: 'Писать в чат',
-  music: 'Ставить музыку',
+  move: 'Move pieces',
+  lock: 'Lock',
+  flip: 'Flip',
+  tables: 'Create and edit mini-tables',
+  pour: 'Pour from the box',
+  rules: 'Change room rules',
+  chat: 'Chat',
+  music: 'Queue music',
 };
 export const DEFAULT_RIGHTS = { move: true, lock: true, flip: true, tables: true, pour: true, rules: false, chat: true, music: true };
 
-// Стол: в 2 раза больше картинки по каждой стороне, центр (0,0) — зона сборки
+// Стол: в 2 раза больше картинки по каждой стороне, центр (0,0) - зона сборки
 // стол как на jiggie: много места вокруг зоны сборки
 export const BOARD_SCALE = 3.6;
 export function boardFor(width, height, scale = BOARD_SCALE) {
@@ -62,7 +63,7 @@ export function assemblyFor(width, height) {
   return { x0: -width / 2, y0: -height / 2, x1: width / 2, y1: height / 2 };
 }
 
-// Ячейки вокруг зоны сборки, ближние к ней — первыми
+// Ячейки вокруг зоны сборки, ближние к ней - первыми
 function ringSlots(B, A, cell, margin) {
   const out = [];
   const ax0 = A.x0 - margin, ax1 = A.x1 + margin, ay0 = A.y0 - margin, ay1 = A.y1 + margin;
@@ -81,7 +82,7 @@ function ringSlots(B, A, cell, margin) {
   return out;
 }
 
-// Начальная раскладка вокруг зоны сборки. order: 0 — хаос, 1 — идеальный порядок
+// Начальная раскладка вокруг зоны сборки. order: 0 - хаос, 1 - идеальный порядок
 export function layoutAround(state, geo, groups, order, seed) {
   const rng = makeRng('layout:' + seed);
   const W = geo.width, H = geo.height;
@@ -94,13 +95,13 @@ export function layoutAround(state, geo, groups, order, seed) {
     slots = ringSlots(B, A, cell, size * 0.5);
     if (slots.length >= n) break;
     if (cell > size * 1.12) cell *= 0.96;
-    else { // не влезает — немного расширяем стол
+    else { // не влезает - немного расширяем стол
       B = { x0: B.x0 * 1.08, y0: B.y0 * 1.08, x1: B.x1 * 1.08, y1: B.y1 * 1.08 };
       state.board = B;
     }
   }
   slots = slots.slice(0, n);
-  // в порядке — сортируем выбранные ячейки по рядам, чтобы получились аккуратные блоки
+  // в порядке - сортируем выбранные ячейки по рядам, чтобы получились аккуратные блоки
   slots.sort((a, b) => (a.y - b.y) || (a.x - b.x));
   const order01 = Math.max(0, Math.min(1, order));
   const t = 1 - order01;
@@ -137,7 +138,7 @@ export function createRoomState(o) {
   // совместимость со старым форматом
   if (o.rotation !== undefined) options.rotation = !!o.rotation;
   if (o.flipPercent) options.flip = true;
-  const puzzle = { cols, rows, chaos, style, seed, cutV: o.cutV ?? 2 }; // cutV 2 — ключи не налезают друг на друга
+  const puzzle = { cols, rows, chaos, style, seed, cutV: o.cutV ?? 2 }; // cutV 2 - ключи не налезают друг на друга
   const geo = generatePuzzle({ ...puzzle, width: image.width, height: image.height });
   const rng = makeRng('init:' + seed);
   const groups = {};
@@ -162,7 +163,7 @@ export function createRoomState(o) {
     jukebox: { queue: [], current: null, nextId: 1 },
     board: boardFor(image.width, image.height),
     assembly: assemblyFor(image.width, image.height),
-    tables: [{ id: MAIN_TABLE, name: 'Главный стол', parent: null, color: '#8a6a4a', marker: 'none' }],
+    tables: [{ id: MAIN_TABLE, name: 'Main table', parent: null, color: '#8a6a4a', marker: 'none' }],
     groups,
     nextGroup: geo.count + 1,
     nextTable: 1,
@@ -174,12 +175,12 @@ export function createRoomState(o) {
   return state;
 }
 
-// Старые комнаты (v1) — дополняем недостающими полями
+// Старые комнаты (v1) - дополняем недостающими полями
 export function migrateState(s) {
   s.options = { ...DEFAULT_OPTIONS, ...(s.options || {}) };
   if (s.options.flipPercent) { s.options.flip = true; delete s.options.flipPercent; }
   {
-    // старые комнаты со столом 2× картинки — расширяем до нового размера (кусочки остаются где лежали)
+    // старые комнаты со столом 2× картинки - расширяем до нового размера (кусочки остаются где лежали)
     const b = boardFor(s.image.width, s.image.height);
     const o = s.board || b;
     s.board = { x0: Math.min(o.x0, b.x0), y0: Math.min(o.y0, b.y0), x1: Math.max(o.x1, b.x1), y1: Math.max(o.y1, b.y1) };
@@ -192,8 +193,31 @@ export function migrateState(s) {
   s.stats.points ||= {};
   s.stats.spent ||= {};
   s.meta = sanitizeRoomMeta(s.meta);
+  // Migrate legacy Russian default table names to native English keys
+  if (Array.isArray(s.tables)) {
+    const exactMap = {
+      'Главный стол': 'Main table',
+      'Края и углы': 'Edges and corners',
+      'Середина': 'Middle',
+      'Без ушек': 'No tabs',
+      '1 ушко': '1 tab',
+      '2 ушка': '2 tabs',
+      '3 ушка': '3 tabs',
+      '4 ушка': '4 tabs',
+    };
+    for (const tb of s.tables) {
+      if (typeof tb.name !== 'string') continue;
+      if (exactMap[tb.name]) {
+        tb.name = exactMap[tb.name];
+      } else if (/^Мини[-\s]стол(\s+\d+)?$/i.test(tb.name)) {
+        tb.name = tb.name.replace(/^Мини[-\s]стол/i, 'Mini-table');
+      } else if (tb.name.startsWith('Карман · ')) {
+        tb.name = 'Pocket · ' + tb.name.slice('Карман · '.length);
+      }
+    }
+  }
   if (!s.version || s.version < 2) {
-    // в v1 главный стол был бесконечным — если старая комната ещё «в коробке», режим коробки
+    // в v1 главный стол был бесконечным - если старая комната ещё «в коробке», режим коробки
     const inBox = Object.values(s.groups).filter((g) => g.table === BOX).length;
     if (inBox) s.options.boxMode = true;
     s.version = 2;
@@ -208,7 +232,7 @@ export class Room {
     this.pieceGroup = new Map();
     for (const g of Object.values(state.groups)) for (const p of g.pieces) this.pieceGroup.set(p, g.id);
     this.held = new Map(); // gid -> clientId
-    this.combo = new Map(); // игрок -> { n, t } — серия соединений подряд
+    this.combo = new Map(); // игрок -> { n, t } - серия соединений подряд
     this.snapTol = Math.min(this.geo.pw, this.geo.ph) * (this.s.options.snap || 0.22);
     this.lastActivity = 0;
     this.lastTick = Date.now();
@@ -226,7 +250,7 @@ export class Room {
   }
 
   // ---------- сериализация ----------
-  // то, что уходит игрокам по сети. Метаданные библиотеки хозяина (заметки, теги, папки) — личные, их не отдаём
+  // то, что уходит игрокам по сети. Метаданные библиотеки хозяина (заметки, теги, папки) - личные, их не отдаём
   snapshot() {
     const groups = {};
     for (const g of Object.values(this.s.groups)) groups[g.id] = this.pub(g);
@@ -244,10 +268,20 @@ export class Room {
 
   touch() {
     const now = Date.now();
-    if (now - this.lastActivity < 60000) this.s.stats.activeMs += Math.min(now - this.lastTick, 60000);
+    if (!this.s.stats.completedAt && this.lastActivity && now - this.lastActivity < 60000) {
+      this.s.stats.activeMs += Math.min(Math.max(0, now - this.lastTick), 60000);
+    }
     this.lastActivity = now;
     this.lastTick = now;
     this.s.stats.lastPlayedAt = now;
+  }
+
+  tickActive(now = Date.now()) {
+    if (this.s.stats.completedAt) return;
+    if (this.lastActivity && now - this.lastActivity < 60000) {
+      this.s.stats.activeMs += Math.min(Math.max(0, now - this.lastTick), 60000);
+      this.lastTick = now;
+    }
   }
 
   // ---------- захват ----------
@@ -266,6 +300,7 @@ export class Room {
       g.z = ++this.s.z;
       ok.push(gid);
     }
+    if (ok.length) this.touch();
     return { ok, denied, upd: ok.map((id) => this.pub(this.s.groups[id])) };
   }
 
@@ -315,7 +350,7 @@ export class Room {
         }
       }
       if (snaps) {
-        const key = playerName || 'Игрок';
+        const key = playerName || 'Player';
         this.s.stats.snaps[key] = (this.s.stats.snaps[key] || 0) + snaps;
         // очки: 10 за каждое соединение, серия соединений подряд (меньше 15 с между ними) даёт множитель до ×2
         const now = Date.now();
@@ -400,7 +435,7 @@ export class Room {
       return (w * h) / a > 0.3;
     };
     // Кучей считается место, где друг на друге лежат хотя бы PILE_MIN кусочков.
-    // Один-два кусочка внахлёст — это не куча, там склеивать можно.
+    // Один-два кусочка внахлёст - это не куча, там склеивать можно.
     const counts = testRects.map(() => 0);
     for (const other of Object.values(this.s.groups)) {
       if (exclude.has(other.id) || other.table !== M.table) continue;
@@ -431,13 +466,26 @@ export class Room {
     return { into: anchor.id, removed };
   }
 
-  flip(clientId, gids) {
+  flip(clientId, gids, { mirror = false, pivot = null } = {}) {
     this.touch();
     const upd = [];
     for (const gid of gids) {
       const g = this.s.groups[gid];
       if (!g || g.locked || !this.canTouch(g, clientId) || g.pieces.length !== 1) continue;
       if (!g.flipped && !this.s.options.flip) continue;
+      // Vertical-axis mirror flip: for 90/270 deg rotations, swap 1 <-> 3 around pivot or center
+      // so flipping feels like physically turning the piece over across the vertical axis.
+      if (mirror && g.rot % 2 === 1) {
+        const turns = (((g.flipped ? -2 : 2) * g.rot) % 4 + 4) % 4;
+        const delta = g.flipped ? turns : (4 - turns) % 4;
+        if (delta) {
+          const c = this.groupCenterWorld(g);
+          const px = pivot && Number.isFinite(pivot.x) ? pivot.x : c.x;
+          const py = pivot && Number.isFinite(pivot.y) ? pivot.y : c.y;
+          Object.assign(g, rotateGroupAround(g, delta, px, py));
+          this.clampToBoard(g);
+        }
+      }
       g.flipped = !g.flipped;
       g.z = ++this.s.z;
       this.s.stats.flips++;
@@ -472,7 +520,7 @@ export class Room {
     const sigma = Math.sqrt(take.length) * size * 0.32 + size * 0.5;
     const upd = [];
     for (const g of take) {
-      // Нормальное распределение — плотная куча в центре, реже по краям
+      // Нормальное распределение - плотная куча в центре, реже по краям
       const u = Math.max(1e-6, rng.next()), v = rng.next();
       const rad = Math.sqrt(-2 * Math.log(u)) * sigma * 0.6;
       const px = cx + Math.cos(v * Math.PI * 2) * rad;
@@ -496,7 +544,7 @@ export class Room {
     const parent = t.parent && this.s.tables.some((x) => x.id === t.parent) ? t.parent : MAIN_TABLE;
     const table = {
       id, parent,
-      name: String(t.name || 'Мини-стол').slice(0, 60),
+      name: String(t.name || 'Mini-table').slice(0, 60),
       color: /^#[0-9a-f]{6}$/i.test(t.color || '') ? t.color : '#4a7bd0',
       marker: String(t.marker || 'none').slice(0, 20),
     };
@@ -537,27 +585,37 @@ export class Room {
 
   setOptions(patch) {
     const upd = [];
+    if (patch.lockRules === true) this.s.options.lockRules = true;
+    const locked = !!this.s.options.lockRules;
     if (typeof patch.rotation === 'boolean' && patch.rotation !== this.s.options.rotation) {
-      this.s.options.rotation = patch.rotation;
-      if (!patch.rotation) {
-        // выключили поворот — ставим всё ровно (поворачиваем на месте)
-        for (const g of Object.values(this.s.groups)) {
-          if (g.rot === 0) continue;
-          const b = this.groupCenterWorld(g);
-          Object.assign(g, rotateGroupAround(g, 4 - g.rot, b.x, b.y));
-          upd.push(this.pub(g));
+      if (!(locked && this.s.options.rotation && !patch.rotation)) {
+        this.s.options.rotation = patch.rotation;
+        if (!patch.rotation) {
+          // выключили поворот - ставим всё ровно (поворачиваем на месте)
+          for (const g of Object.values(this.s.groups)) {
+            if (g.rot === 0) continue;
+            const b = this.groupCenterWorld(g);
+            Object.assign(g, rotateGroupAround(g, 4 - g.rot, b.x, b.y));
+            upd.push(this.pub(g));
+          }
         }
       }
     }
     for (const k of BOOL_OPTION_KEYS) {
-      if (typeof patch[k] === 'boolean') this.s.options[k] = patch[k];
+      if (typeof patch[k] !== 'boolean') continue;
+      if (locked && CHEAT_KEYS.includes(k) && this.s.options[k] && !patch[k]) continue;
+      if (locked && (k === 'noStacking' || k === 'fairLight' || k === 'flip') && this.s.options[k] && !patch[k]) continue;
+      this.s.options[k] = patch[k];
     }
     if (Number.isFinite(patch.musicPrice)) this.s.options.musicPrice = Math.max(0, Math.min(5000, Math.round(patch.musicPrice)));
     if (Number.isFinite(patch.snap)) {
-      this.s.options.snap = Math.max(0.08, Math.min(0.45, patch.snap));
-      this.snapTol = Math.min(this.geo.pw, this.geo.ph) * this.s.options.snap;
+      const nextSnap = Math.max(0.08, Math.min(0.45, patch.snap));
+      if (!(locked && nextSnap > (this.s.options.snap ?? 0.22))) {
+        this.s.options.snap = nextSnap;
+        this.snapTol = Math.min(this.geo.pw, this.geo.ph) * this.s.options.snap;
+      }
     }
-    if (patch.flipAllUp) {
+    if (patch.flipAllUp && !(locked && this.s.options.flip)) {
       for (const g of Object.values(this.s.groups)) {
         if (g.flipped && g.table !== BOX) { g.flipped = false; upd.push(this.pub(g)); }
       }

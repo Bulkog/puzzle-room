@@ -1,20 +1,20 @@
 // Геометрия нарезки пазла.
 // Всё считается в координатах исходной картинки (пиксели изображения).
-// Кусочки НЕ имеют «своего места на столе»: позиция группы — это лишь то,
+// Кусочки НЕ имеют «своего места на столе»: позиция группы - это лишь то,
 // где на столе оказался угол картинки (0,0). Два кусочка подходят друг другу,
 // только если их группы стоят в одной и той же системе координат.
 
 import { makeRng } from './rng.js';
 
-// Уровни «хаотичности» резьбы. Чем выше — тем меньше кусочки похожи друг на друга.
+// Уровни «хаотичности» резьбы. Чем выше - тем меньше кусочки похожи друг на друга.
 export const CUT_STYLES = [
-  { id: 0, name: 'Ровная', desc: 'Все ключи одинаковые, сетка идеально ровная' },
-  { id: 1, name: 'Классическая', desc: 'Как обычный магазинный пазл: лёгкие отличия' },
-  { id: 2, name: 'Живая', desc: 'Заметно разные ключи и чуть кривая сетка' },
-  { id: 3, name: 'Хаотичная', desc: 'Ключи разных размеров и форм, кусочки разного размера' },
-  { id: 4, name: 'Безумная', desc: 'Максимальный разброс: почти нет похожих кусочков' },
-  { id: 5, name: 'Дикая', desc: 'Огромные и крошечные ключи, сильно кривая сетка' },
-  { id: 6, name: 'Абсурд', desc: 'Предел: каждый кусочек — отдельный зверь' },
+  { id: 0, name: 'Regular', desc: 'All tabs alike, a perfectly straight grid' },
+  { id: 1, name: 'Classic', desc: 'Like a store-bought puzzle: slight differences' },
+  { id: 2, name: 'Lively', desc: 'Clearly different tabs and a slightly wavy grid' },
+  { id: 3, name: 'Chaotic', desc: 'Tabs of different sizes and shapes, pieces of different sizes' },
+  { id: 4, name: 'Insane', desc: 'Maximum variety: almost no two pieces alike' },
+  { id: 5, name: 'Wild', desc: 'Huge and tiny tabs, a very crooked grid' },
+  { id: 6, name: 'Absurd', desc: 'The limit: every piece is its own beast' },
 ];
 export const MAX_CHAOS = CUT_STYLES.length - 1;
 // название ближайшего уровня (уровень хаоса может быть дробным: ползунок)
@@ -32,7 +32,7 @@ const CHAOS = [
   { j: 0.1, tVar: 0.04, b: 0.2, d: 0.1, head: 0.52, height: 0.48, vj: 0.22 },
 ];
 
-// параметры для дробного уровня — плавно между соседними
+// параметры для дробного уровня - плавно между соседними
 function chaosParams(level) {
   const i = Math.floor(level), f = level - i;
   if (f < 1e-9) return CHAOS[i];
@@ -54,7 +54,7 @@ function shrinkKnob(p) {
 }
 
 // Проход по всем узлам и кусочкам: где ключи двух краёв залезают в одну и ту же область
-// (у общего угла или навстречу друг другу внутри кусочка) — уменьшаем и сдвигаем к центру края.
+// (у общего угла или навстречу друг другу внутри кусочка) - уменьшаем и сдвигаем к центру края.
 function untangle(V, Hp, Wp, rows, cols, margin) {
   const len = (A, B) => Math.hypot(B[0] - A[0], B[1] - A[1]);
   // расстояние между точками двух противоположных краёв на одной и той же доле длины
@@ -64,7 +64,7 @@ function untangle(V, Hp, Wp, rows, cols, margin) {
   };
   const hLen = (r, c) => len(V[r][c], V[r][c + 1]);
   const wLen = (r, c) => len(V[r][c], V[r + 1][c]);
-  // ключ не должен подходить вплотную к углу — иначе он упирается в соседний (волнистый) край
+  // ключ не должен подходить вплотную к углу - иначе он упирается в соседний (волнистый) край
   for (const row of [...Hp, ...Wp]) for (const p of row) {
     if (!p) continue;
     for (let k = 0; k < 8; k++) { const e = knobExt(p); if (e.s0 >= 0.17 && e.s1 <= 0.83) break; p.b *= 0.7; if (k > 3) p.hw *= 0.94; }
@@ -138,7 +138,7 @@ export function gridFor(targetCount, width, height) {
 /**
  * Сетка под ТОЧНОЕ число кусочков. Картинку можно обрезать, а кусочки могут быть
  * чуть прямоугольными (соотношение сторон 0.8…1.25).
- * Возвращает { cols, rows, count, exact, aspect } — aspect = нужное соотношение сторон обрезки.
+ * Возвращает { cols, rows, count, exact, aspect } - aspect = нужное соотношение сторон обрезки.
  */
 export function chooseGrid(target, imgW, imgH) {
   const N = Math.max(2, Math.round(target));
@@ -162,7 +162,7 @@ export function chooseGrid(target, imgW, imgH) {
   };
   const exact = evalCount(N);
   if (exact && exact.loss <= 0.3) return { ...exact, exact: true };
-  // ровно N красиво не делится (например, простое число) — ищем ближайшее
+  // ровно N красиво не делится (например, простое число) - ищем ближайшее
   let best = exact;
   const span = Math.max(3, Math.round(N * 0.06));
   for (let d = 1; d <= span; d++) {
@@ -176,8 +176,8 @@ export function chooseGrid(target, imgW, imgH) {
   return { ...best, exact: best.count === N };
 }
 
-// Кривая одного края в локальных координатах (l — вдоль края 0..1, w — поперёк, в долях длины).
-// Форма ключа — классическая (по мотивам генератора Draradech), с дополнительными параметрами.
+// Кривая одного края в локальных координатах (l - вдоль края 0..1, w - поперёк, в долях длины).
+// Форма ключа - классическая (по мотивам генератора Draradech), с дополнительными параметрами.
 function knobPoints(p) {
   const { t, a, b, c, d, e, hw, hh, nw } = p;
   return [
@@ -233,7 +233,7 @@ function reverseEdge(e) {
  */
 export function generatePuzzle(o) {
   const { cols, rows, width, height } = o;
-  // уровень хаоса — дробный (ползунок); старые комнаты хранят целое число и режутся как раньше
+  // уровень хаоса - дробный (ползунок); старые комнаты хранят целое число и режутся как раньше
   const chaos = clamp(+o.chaos || 0, 0, MAX_CHAOS);
   const ch = chaosParams(chaos);
   const safe = (o.cutV | 0) >= 2; // новые комнаты: ключи не налезают друг на друга
@@ -258,7 +258,7 @@ export function generatePuzzle(o) {
     V.push(row);
   }
 
-  // Сначала параметры всех ключей (в том же порядке, что и раньше — нарезка старых комнат не меняется)
+  // Сначала параметры всех ключей (в том же порядке, что и раньше - нарезка старых комнат не меняется)
   const Hp = [], Wp = [];
   for (let r = 0; r <= rows; r++) {
     Hp.push([]);
@@ -278,7 +278,7 @@ export function generatePuzzle(o) {
   }
   if (safe && !square) untangle(V, Hp, Wp, rows, cols, ms * 0.06);
 
-  // Горизонтальные края: H[r][c] — от V[r][c] к V[r][c+1]; знак>0 — ключ вниз
+  // Горизонтальные края: H[r][c] - от V[r][c] к V[r][c+1]; знак>0 - ключ вниз
   const H = [], Hs = [];
   for (let r = 0; r <= rows; r++) {
     H.push([]); Hs.push([]);
@@ -288,7 +288,7 @@ export function generatePuzzle(o) {
       else { H[r].push(mapEdge(A, B, knobPoints(p), p.sign)); Hs[r].push(p.sign); }
     }
   }
-  // Вертикальные края: W[r][c] — от V[r][c] к V[r+1][c]; знак>0 — ключ влево
+  // Вертикальные края: W[r][c] - от V[r][c] к V[r+1][c]; знак>0 - ключ влево
   const W = [], Ws = [];
   for (let r = 0; r < rows; r++) {
     W.push([]); Ws.push([]);
@@ -321,7 +321,7 @@ export function generatePuzzle(o) {
         x0: Math.min(q[0][0], q[3][0]), x1: Math.max(q[1][0], q[2][0]),
         y0: Math.min(q[0][1], q[1][1]), y1: Math.max(q[2][1], q[3][1]),
       };
-      // Выступы: 1 — наружу, -1 — внутрь, 0 — прямой край
+      // Выступы: 1 - наружу, -1 - внутрь, 0 - прямой край
       const tabs = [
         -Hs[r][c],          // верх: ключ вниз (в нас) => внутрь
         -Ws[r][c + 1],      // право: ключ влево (в нас) => внутрь

@@ -1,23 +1,26 @@
 // Диалоги и чат игрового экрана
 
-import { CHEATS } from './rules.js';
+import { CHEATS, RULE_PRESETS, matchRulePreset } from './rules.js';
 import { el, modal, toast, fmtTime, fmtDate, PALETTE, MARKERS, confirmBox } from './ui.js';
 import { iconSvg } from './icons.js';
 import { RIGHTS } from '../../shared/room-logic.js';
-import { ACTIONS, bindingsOf, prettyKey } from './keys.js';
+import { ACTIONS, ZONE_ACTIONS, bindingsOf, zoneBindingsOf, prettyKey } from './keys.js';
 import { getSettings, setSettings } from './settings.js';
 export { openSettings } from './settings-ui.js';
 import { sfx } from './sound.js';
 import { CUT_STYLES, cutStyleName } from '../../shared/geometry.js';
 import { RARITIES } from '../../shared/profile-logic.js';
+import { activeHoliday } from '../../shared/holidays.js';
 import { renderAvatar, openPlayerCardModal } from './profile-ui.js';
+import { platform } from './platform.js';
+import { t } from './i18n.js';
 
 // ---------------- чат ----------------
 export class ChatBox {
   constructor(game) {
     this.game = game;
     this.list = el('div', { class: 'chat-list' });
-    this.input = el('input', { class: 'chat-input', placeholder: 'Сообщение… (Enter)', maxlength: 500 });
+    this.input = el('input', { class: 'chat-input', placeholder: 'Message… (Enter)', maxlength: 500 });
     this.root = el('div', { class: 'chat solo' }, this.list, this.input);
     this.input.addEventListener('keydown', (e) => {
       e.stopPropagation();
@@ -50,7 +53,7 @@ export class ChatBox {
       el('span', { class: 'chat-ach-ic', html: iconSvg(ach.icon || 'trophy', 14) }),
       el('b', { 'data-notr': '', style: { color: color || 'var(--accent2)' } }, name),
       ' ',
-      el('span', {}, 'получил достижение'),
+      el('span', {}, 'unlocked an achievement'),
       ' «',
       el('span', { class: 'chat-ach-name' }, ach.name),
       '»',
@@ -70,7 +73,7 @@ export async function openInvite(game) {
   let tunnelBox = null;
   const errMsg = (e) => String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
   modal({
-    title: C.isHost ? 'Игра по сети' : 'Сеть',
+    title: C.isHost ? 'Network play' : 'Network',
     body,
     width: 600,
     onClose: () => {
@@ -82,7 +85,7 @@ export async function openInvite(game) {
 
   const startTunnel = async (port) => {
     try {
-      await window.api.tunnelStart(port);
+      await platform.tunnelStart(port);
     } catch (e) {
       toast(errMsg(e), 'error', 5000);
     }
@@ -93,12 +96,12 @@ export async function openInvite(game) {
     if (tun?.state === 'open') {
       box.replaceChildren(
         el('div', { class: 'tunnel-head' },
-          el('span', { class: 'lan-on' }, '● Ссылка для друзей готова'),
-          el('button', { class: 'btn small danger', onclick: () => window.api.tunnelStop() }, 'Остановить')),
+          el('span', { class: 'lan-on' }, '● Shareable link is ready'),
+          el('button', { class: 'btn small danger', onclick: () => platform.tunnelStop() }, 'Stop')),
         el('div', { class: 'addr' },
           el('code', { class: 'tunnel-url', title: tun.url, 'data-notr': '' }, tun.url),
-          el('button', { class: 'btn small primary', onclick: () => { window.api.copy(tun.url); toast('Скопировано: ' + tun.url, 'info', 1500); } }, 'Копировать')),
-        el('div', { class: 'sp-muted' }, 'Работает через интернет без VPN, пока открыта комната. При новом запуске ссылка будет другой.'),
+          el('button', { class: 'btn small primary', onclick: () => { platform.copy(tun.url); toast('Copied: ' + tun.url, 'info', 1500); } }, 'Copy')),
+        el('div', { class: 'sp-muted' }, 'Works over the internet without a VPN while the room is open. Each restart generates a new link.'),
       );
       return;
     }
@@ -106,34 +109,34 @@ export async function openInvite(game) {
       const pct = Math.round((tun.progress || 0) * 100);
       box.replaceChildren(
         el('div', { class: 'row' },
-          el('span', {}, `Скачиваю cloudflared… ${pct}%`),
+          el('span', {}, `Downloading cloudflared… ${pct}%`),
           el('div', { class: 'pbar' }, el('div', { class: 'pbar-fill', style: { width: pct + '%' } })),
-          el('button', { class: 'btn small', onclick: () => window.api.tunnelStop() }, 'Отмена')),
-        el('div', { class: 'sp-muted' }, 'Нужно скачать один раз (~55 МБ) для создания ссылки через Cloudflare.'),
+          el('button', { class: 'btn small', onclick: () => platform.tunnelStop() }, 'Cancel')),
+        el('div', { class: 'sp-muted' }, 'Downloaded once (~55 MB) to create a link via Cloudflare.'),
       );
       return;
     }
     if (tun?.state === 'starting') {
       box.replaceChildren(
         el('div', { class: 'row' },
-          el('span', { class: 'tunnel-wait' }, 'Запускаю туннель Cloudflare…'),
-          el('button', { class: 'btn small', onclick: () => window.api.tunnelStop() }, 'Отмена')),
+          el('span', { class: 'tunnel-wait' }, 'Starting Cloudflare tunnel…'),
+          el('button', { class: 'btn small', onclick: () => platform.tunnelStop() }, 'Cancel')),
       );
       return;
     }
     if (tun?.state === 'error') {
       box.replaceChildren(
-        el('div', { class: 'tunnel-err' }, 'Не удалось запустить туннель: ' + (tun.error || '')),
+        el('div', { class: 'tunnel-err' }, 'Couldn\'t start the tunnel: ' + (tun.error || '')),
         el('div', { class: 'row' },
-          el('button', { class: 'btn small primary', onclick: () => startTunnel() }, 'Повторить'),
-          el('button', { class: 'btn small', onclick: () => window.api.tunnelStop() }, 'Скрыть')),
+          el('button', { class: 'btn small primary', onclick: () => startTunnel() }, 'Retry'),
+          el('button', { class: 'btn small', onclick: () => platform.tunnelStop() }, 'Hide')),
       );
       return;
     }
     box.replaceChildren(
       el('div', { class: 'row' },
-        el('span', { class: 'addr-hint' }, 'Игра через интернет без VPN — создаёт временную ссылку через Cloudflare.'),
-        el('button', { class: 'btn primary', onclick: () => startTunnel() }, 'Создать ссылку')),
+        el('span', { class: 'addr-hint' }, 'Play over the internet without a VPN - creates a temporary link via Cloudflare.'),
+        el('button', { class: 'btn primary', onclick: () => startTunnel() }, 'Create link')),
     );
   };
 
@@ -142,16 +145,16 @@ export async function openInvite(game) {
     const players = el('div', { class: 'player-list' }, ...C.players.map((p) => {
       const pBtn = el('button', {
         class: 'player-info-btn',
-        title: 'Визитка игрока',
+        title: 'Player card',
         onclick: () => openPlayerCardModal(p, game),
       },
         renderAvatar(p.card || p, { size: 28 }),
-        el('span', { class: 'player-name', ...(p.name === 'Игрок' ? {} : { 'data-notr': '' }) }, p.name),
+        el('span', { class: 'player-name', ...(p.name === 'Player' ? {} : { 'data-notr': '' }) }, p.name),
       );
       const row = el('div', { class: 'player' },
-        pBtn, p.host ? el('span', { class: 'tag' }, 'хозяин') : null, p.id === C.you ? el('span', { class: 'tag' }, 'ты') : null);
+        pBtn, p.host ? el('span', { class: 'tag' }, 'host') : null, p.id === C.you ? el('span', { class: 'tag' }, 'you') : null);
       if (!C.isHost || p.host) return row;
-      row.append(el('button', { class: 'btn small danger', onclick: async () => { if (await confirmBox(`Выгнать ${p.name} из комнаты?`, 'Выгнать')) C.send({ t: 'kick', id: p.id }); }, html: iconSvg('kick', 14) + '<span>Выгнать</span>' }));
+      row.append(el('button', { class: 'btn small danger', onclick: async () => { if (await confirmBox(`Kick ${p.name} from the room?`, 'Kick')) C.send({ t: 'kick', id: p.id }); }, html: iconSvg('kick', 14) + '<span>Kick</span>' }));
       const rights = el('div', { class: 'rights' }, ...Object.entries(RIGHTS).map(([k, label]) => {
         const i = el('input', { type: 'checkbox', checked: p.rights?.[k] !== false });
         i.addEventListener('change', () => C.send({ t: 'perms', name: p.name, rights: { [k]: i.checked } }));
@@ -164,14 +167,14 @@ export async function openInvite(game) {
       tunnelBox = null;
       const me = C.me;
       body.replaceChildren(
-        el('p', {}, 'Ты подключён к комнате друга. Всё, что вы делаете, видно обоим.'), el('h4', {}, 'В комнате'), players,
-        ...(me?.rights ? [el('div', {}, el('h4', {}, 'Что тебе разрешено'), el('div', { class: 'rights' }, ...Object.entries(RIGHTS).map(([k, label]) => el('div', { class: 'check small' + (me.rights[k] ? '' : ' no') }, me.rights[k] ? '✓ ' : '✗ ', label))))] : []),
+        el('p', {}, 'You\'re connected to your friend\'s room. Everything you do is visible to both of you.'), el('h4', {}, 'In the room'), players,
+        ...(me?.rights ? [el('div', {}, el('h4', {}, 'What you\'re allowed to do'), el('div', { class: 'rights' }, ...Object.entries(RIGHTS).map(([k, label]) => el('div', { class: 'check small' + (me.rights[k] ? '' : ' no') }, me.rights[k] ? '✓ ' : '✗ ', label))))] : []),
       );
       return;
     }
     const [st, tun] = await Promise.all([
-      window.api.lanStatus(),
-      tunnelStOverride ? Promise.resolve(tunnelStOverride) : window.api.tunnelStatus(),
+      platform.lanStatus(),
+      tunnelStOverride ? Promise.resolve(tunnelStOverride) : platform.tunnelStatus(),
     ]);
     if (closed || seq !== renderSeq) return;
     if (!st.open) {
@@ -184,26 +187,26 @@ export async function openInvite(game) {
           try {
             const p = +port.value || 47800;
             setSettings({ lastPort: p });
-            await window.api.tunnelStart(p);
+            await platform.tunnelStart(p);
           } catch (e) {
             toast(errMsg(e), 'error', 5000);
             btnLink.disabled = false;
           }
         },
-      }, 'Открыть по ссылке');
+      }, 'Open via link');
       body.replaceChildren(
-        el('p', {}, 'Открой комнату для сети — друг сможет подключиться по ссылке через интернет без VPN или по твоему IP.'),
-        el('div', { class: 'row' }, el('label', {}, 'Порт: '), port, btnLink,
+        el('p', {}, 'Open the room to the network - your friend can join via an internet link without a VPN or using your IP.'),
+        el('div', { class: 'row' }, el('label', {}, 'Port: '), port, btnLink,
           el('button', {
             class: 'btn', onclick: async () => {
               try {
                 setSettings({ lastPort: +port.value || 47800 });
-                await window.api.lanStart(+port.value || 47800);
+                await platform.lanStart(+port.value || 47800);
                 render();
               } catch (e) { toast(errMsg(e), 'error', 5000); }
             },
-          }, 'Открыть для сети')),
-        el('h4', {}, 'В комнате'), players,
+          }, 'Open to network')),
+        el('h4', {}, 'In the room'), players,
       );
       return;
     }
@@ -216,30 +219,30 @@ export async function openInvite(game) {
       addrList.append(el('div', { class: 'addr' },
         el('code', {}, full),
         el('span', { class: 'addr-hint' }, a.hint || a.name),
-        el('button', { class: 'btn small', onclick: () => { window.api.copy(full); toast('Скопировано: ' + full, 'info', 1500); } }, 'Копировать')));
+        el('button', { class: 'btn small', onclick: () => { platform.copy(full); toast('Copied: ' + full, 'info', 1500); } }, 'Copy')));
     }
-    if (!st.addresses.length) addrList.append(el('div', { class: 'sp-muted' }, 'Сетевых адаптеров не найдено. Подключись к сети или к Radmin VPN / ZeroTier / Tailscale.'));
+    if (!st.addresses.length) addrList.append(el('div', { class: 'sp-muted' }, 'No network adapters found. Connect to a network or to Radmin VPN / ZeroTier / Tailscale.'));
     body.replaceChildren(
-      el('div', { class: 'lan-on' }, '● Комната открыта для сети, порт ', el('b', {}, st.port)),
-      el('h4', {}, 'Через интернет (без VPN)'),
+      el('div', { class: 'lan-on' }, '● Room is open to network, port ', el('b', {}, st.port)),
+      el('h4', {}, 'Over the internet (no VPN)'),
       tunnelBox,
-      el('h4', {}, 'Локальная сеть и VPN'),
-      el('p', {}, 'Отправь другу один из адресов. Он жмёт «Подключиться к другу» в списке комнат и вставляет адрес.'),
+      el('h4', {}, 'Local network and VPN'),
+      el('p', {}, 'Send your friend one of the addresses. They press "Join a friend" in the room list and paste it.'),
       addrList,
-      el('details', {}, el('summary', {}, 'Если вы не в одной сети / не подключается'),
+      el('details', {}, el('summary', {}, 'If you\'re not on the same network / it won\'t connect'),
         el('ul', {},
-          el('li', {}, 'Нажми «Создать ссылку» выше — это откроет доступ через Cloudflare без установки VPN.'),
-          el('li', {}, 'Либо поставьте оба Radmin VPN, ZeroTier или Tailscale и зайдите в одну сеть. Тогда используй адрес с пометкой этой программы.'),
-          el('li', {}, 'При первом запуске Windows спросит про брандмауэр — нужно нажать «Разрешить» (частные сети).'),
-          el('li', {}, 'У друга должна быть та же версия приложения.'))),
-      el('h4', {}, 'В комнате'), players,
-      el('div', { class: 'row' }, el('button', { class: 'btn danger', onclick: async () => { await window.api.lanStop(); render(); } }, 'Закрыть для сети')),
+          el('li', {}, 'Press "Create link" above to share the room via Cloudflare without installing a VPN.'),
+          el('li', {}, 'Or both install Radmin VPN, ZeroTier or Tailscale and join the same network, then use that program\'s address.'),
+          el('li', {}, 'On first launch Windows will ask about the firewall - press "Allow" (private networks).'),
+          el('li', {}, 'Your friend needs the same app version.'))),
+      el('h4', {}, 'In the room'), players,
+      el('div', { class: 'row' }, el('button', { class: 'btn danger', onclick: async () => { await platform.lanStop(); render(); } }, 'Close to network')),
     );
   };
   render();
   offPlayers = C.on('players', () => render());
-  if (C.isHost && window.api.onTunnelStatus) {
-    offTunnel = window.api.onTunnelStatus((tun) => {
+  if (C.isHost && platform.onTunnelStatus) {
+    offTunnel = platform.onTunnelStatus((tun) => {
       if (closed) return;
       if (lanOpen && tunnelBox && tunnelBox.isConnected) renderTunnelBox(tunnelBox, tun);
       else render(tun);
@@ -255,31 +258,31 @@ export function openStats(game) {
   const total = snaps.reduce((a, [, n]) => a + n, 0);
   const onTables = C.geo.count - C.boxCount();
   const rows = [
-    ['Кусочков', C.geo.count + ` (${C.geo.cols}×${C.geo.rows})`],
-    ['Резьба', (C.state.puzzle.style === 'square' ? 'Квадраты, ' : '') + (cutStyleName(C.state.puzzle.chaos))],
-    ['Поворот', C.state.options.rotation ? 'включён' : 'выключен'],
-    ['Собрано', (C.progress() * 100).toFixed(1) + '%'],
-    ['Групп на столах', Object.keys(C.state.groups).length - C.boxCount()],
-    ['Высыпано из коробки', `${onTables} из ${C.geo.count}`],
-    ['Мини-столов', C.state.tables.length - 1],
-    ['Время сборки', fmtTime(s.activeMs || 0)],
-    ['Перемещений', s.moves || 0],
-    ['Переворотов', s.flips || 0],
-    ['Создана', fmtDate(C.state.createdAt)],
-    ['Собрана', s.completedAt ? fmtDate(s.completedAt) : 'ещё нет'],
+    ['Pieces', C.geo.count + ` (${C.geo.cols}×${C.geo.rows})`],
+    ['Cut', (C.state.puzzle.style === 'square' ? 'Squares, ' : '') + (cutStyleName(C.state.puzzle.chaos))],
+    ['Rotation', C.state.options.rotation ? 'on' : 'off'],
+    ['Assembled', (C.progress() * 100).toFixed(1) + '%'],
+    ['Groups on tables', Object.keys(C.state.groups).length - C.boxCount()],
+    ['Poured from the box', `${onTables} of ${C.geo.count}`],
+    ['Mini-tables', C.state.tables.length - 1],
+    ['Assembly time', fmtTime(s.activeMs || 0)],
+    ['Moves', s.moves || 0],
+    ['Flips', s.flips || 0],
+    ['Created', fmtDate(C.state.createdAt)],
+    ['Completed', s.completedAt ? fmtDate(s.completedAt) : 'not yet'],
   ];
-  const speed = s.activeMs > 60000 && total ? (total / (s.activeMs / 60000)).toFixed(1) + ' соед./мин' : '—';
-  rows.push(['Скорость', speed]);
+  const speed = s.activeMs > 60000 && total ? (total / (s.activeMs / 60000)).toFixed(1) + ' joins/min' : '-';
+  rows.push(['Speed', speed]);
   modal({
-    title: 'Статистика комнаты', width: 520,
+    title: 'Room stats', width: 520,
     body: el('div', {},
       el('table', { class: 'stats' }, ...rows.map(([k, v]) => el('tr', {}, el('td', {}, k), el('td', {}, String(v))))),
-      el('h4', {}, 'Соединения по игрокам'),
+      el('h4', {}, 'Joins by player'),
       snaps.length ? el('div', { class: 'snap-bars' }, ...snaps.map(([name, n]) => el('div', { class: 'snap-bar' },
         el('span', { class: 'snap-name' }, name),
         el('div', { class: 'pbar' }, el('div', { class: 'pbar-fill', style: { width: (n / total * 100) + '%' } })),
         el('span', { class: 'snap-n' }, n),
-        el('span', { class: 'snap-n' }, '★ ' + ((C.state.stats.points || {})[name] || 0))))) : el('div', { class: 'sp-muted' }, 'Пока ни одного соединения'),
+        el('span', { class: 'snap-n' }, '★ ' + ((C.state.stats.points || {})[name] || 0))))) : el('div', { class: 'sp-muted' }, 'No joins yet'),
     ),
   });
 }
@@ -290,84 +293,172 @@ export function openRoomSettings(game) {
   const C = game.client;
   const o = C.state.options;
   const can = C.can('rules');
-  const send = (patch) => C.send({ t: 'options', patch });
+  const localOpts = { ...o };
   const inputs = {};
-  const opt = (key, label, hint, invert = false) => {
-    const i = el('input', { type: 'checkbox', checked: invert ? !o[key] : !!o[key], disabled: !can });
-    i.addEventListener('change', () => send({ [key]: invert ? !i.checked : i.checked }));
-    inputs[key] = { i, invert };
-    return el('label', { class: 'check big' }, i, el('span', {}, label, hint ? el('div', { class: 'set-hint' }, hint) : null));
-  };
+  const presetBtns = new Map();
+  const presetDesc = el('div', { class: 'set-hint rules-preset-desc' });
+  const lockBanner = el('div', { class: 'rules-locked-banner' + (localOpts.lockRules ? '' : ' hidden') },
+    el('span', { html: iconSvg('lock', 15) }),
+    el('span', {}, 'Rules are locked for this room and cannot be changed mid-game.'));
+  const lockedSummary = el('div', { class: 'rules-locked-summary' + (localOpts.lockRules ? '' : ' hidden') });
+  const sharedHint = el('p', { class: 'sp-muted' + (localOpts.lockRules ? ' hidden' : '') },
+    can ? 'Rules are shared by every player in the room.' : 'Only the host (or someone they allowed) can change the rules.');
+  let flipUpBtn = null;
+  let lockNowBtn = null;
+  let editableRulesWrap = null;
   const snapVal = el('span', { class: 'set-val' }, Math.round((o.snap ?? 0.22) * 100) + '%');
   const snap = el('input', { type: 'range', min: 0.08, max: 0.45, step: 0.01, value: o.snap ?? 0.22, disabled: !can });
+
+  const renderLockedSummary = () => {
+    const preset = RULE_PRESETS.find((x) => x.id === matchRulePreset(localOpts));
+    const allowedHelpers = CHEATS.filter(([k]) => !localOpts[k]).map(([, lbl]) => lbl);
+    const pills = [
+      preset ? preset.name : (allowedHelpers.length ? `${allowedHelpers.length} helpers` : 'No helpers'),
+      localOpts.rotation ? 'Piece rotation' : null,
+      localOpts.flip ? 'Face-down pieces' : null,
+      localOpts.fairLight ? 'Fair light' : null,
+      localOpts.noStacking ? 'No snapping in piles' : null,
+      `${t('Snap strength')}: ${Math.round((localOpts.snap ?? 0.22) * 100)}%`,
+    ].filter(Boolean);
+    const nodes = [
+      el('div', { class: 'rules-summary-pills' }, ...pills.map((p) => el('span', { class: 'rules-summary-pill' }, p))),
+    ];
+    if (allowedHelpers.length) {
+      nodes.push(el('div', { class: 'set-hint' }, `${t('Allowed helpers')}: ${allowedHelpers.map((h) => t(h)).join(', ')}`));
+    }
+    lockedSummary.replaceChildren(...nodes);
+  };
+
+  const syncLockUi = () => {
+    const locked = !!localOpts.lockRules;
+    lockBanner.classList.toggle('hidden', !locked);
+    lockedSummary.classList.toggle('hidden', !locked);
+    sharedHint.classList.toggle('hidden', locked);
+    if (editableRulesWrap) editableRulesWrap.classList.toggle('hidden', locked);
+    if (lockNowBtn) lockNowBtn.classList.toggle('hidden', locked || !can);
+    if (flipUpBtn) flipUpBtn.classList.toggle('hidden', locked || !localOpts.flip);
+    if (locked) {
+      renderLockedSummary();
+      return;
+    }
+    const cur = matchRulePreset(localOpts);
+    for (const [id, btn] of presetBtns) {
+      btn.classList.toggle('on', id === cur);
+      btn.disabled = !can;
+    }
+    const matched = RULE_PRESETS.find((p) => p.id === cur);
+    presetDesc.textContent = matched ? matched.desc : 'Custom helper combination';
+  };
+  const send = (patch) => {
+    Object.assign(localOpts, patch);
+    C.send({ t: 'options', patch });
+    syncLockUi();
+  };
+  const opt = (key, label, hint, invert = false) => {
+    const i = el('input', { type: 'checkbox', checked: invert ? !o[key] : !!o[key], disabled: !can });
+    const lbl = el('label', { class: 'check big' }, i, el('span', {}, label, hint ? el('div', { class: 'set-hint' }, hint) : null));
+    i.addEventListener('change', () => {
+      send({ [key]: invert ? !i.checked : i.checked });
+    });
+    inputs[key] = { i, invert, lbl };
+    return lbl;
+  };
   snap.addEventListener('input', () => { snapVal.textContent = Math.round(snap.value * 100) + '%'; });
   snap.addEventListener('change', () => send({ snap: +snap.value }));
-  const setAll = (v) => {
-    const patch = {};
-    for (const [k] of CHEATS) { patch[k] = v; inputs[k].i.checked = !v; }
+  const applyPreset = (p) => {
+    if (localOpts.lockRules) return;
+    const patch = { ...p.patch };
+    for (const [k] of CHEATS) inputs[k].i.checked = !patch[k];
     send(patch);
   };
+  const presetBar = el('div', { class: 'seg rules-presets' }, ...RULE_PRESETS.map((p) => {
+    const b = el('button', {
+      type: 'button',
+      class: 'seg-btn',
+      disabled: !can,
+      onclick: () => applyPreset(p),
+    }, p.name);
+    presetBtns.set(p.id, b);
+    return b;
+  }));
+  const cheatEls = CHEATS.map(([k, label, hint]) => opt(k, label, hint, true));
+  flipUpBtn = el('button', { class: 'btn', disabled: !can, onclick: () => { send({ flipAllUp: true }); toast('All pieces face up', 'info'); } }, 'Flip all face up');
+  lockNowBtn = el('button', {
+    class: 'btn',
+    onclick: () => {
+      send({ lockRules: true });
+      toast('Room rules locked', 'info', 2200);
+    },
+  }, 'Lock rules now');
+
+  editableRulesWrap = el('div', {},
+    el('h4', {}, 'Game mode'),
+    opt('rotation', 'Piece rotation', 'Turning it off straightens all pieces'),
+    opt('flip', 'Face-down pieces', 'F, click the back, Alt+click'),
+    opt('fairLight', 'Fair light', 'Piece relief without a light direction - the highlight doesn\'t give away a piece\'s rotation'),
+    el('h4', {}, 'Snapping'),
+    opt('noStacking', 'No snapping in piles', 'A piece won\'t snap while it lies on top of others or is covered by another'),
+    el('div', { class: 'set-row' }, el('div', { class: 'set-label' }, 'Snap strength', el('div', { class: 'set-hint' }, 'How close a piece must be to its neighbour')),
+      el('div', { class: 'set-slider' }, snap, snapVal)),
+    el('div', { class: 'rules-head' }, el('h4', {}, 'Helpers preset')),
+    presetBar,
+    presetDesc,
+    el('div', { class: 'rules-grid' }, ...cheatEls),
+    el('h4', {}, 'Controls'),
+    opt('noLock', 'No locking'),
+    opt('noMultiSelect', 'No selecting several pieces'),
+    opt('noRectSelect', 'No selection box'),
+  );
+
   modal({
-    title: 'Правила комнаты', width: 620,
+    title: 'Room rules', width: 640,
     body: el('div', { class: 'rules' },
-      el('p', { class: 'sp-muted' }, can ? 'Правила общие для всех игроков в комнате.' : 'Менять правила может только хозяин (или тот, кому он разрешил).'),
-      el('h4', {}, 'Режим игры'),
-      opt('rotation', 'Поворот кусочков', 'Выключение выровняет все кусочки'),
-      opt('flip', 'Переворот рубашкой', 'F, клик по рубашке, Alt+клик'),
-      opt('fairLight', 'Честный свет', 'Объём кусочков без направления света — по блику нельзя понять, как повёрнут кусочек'),
-      el('h4', {}, 'Прилипание'),
-      opt('noStacking', 'Запретить сборку в куче', 'Кусочек не прилипает, если лежит поверх других или накрыт другим'),
-      el('div', { class: 'set-row' }, el('div', { class: 'set-label' }, 'Сила прилипания', el('div', { class: 'set-hint' }, 'Насколько близко нужно поднести кусочек к соседу')),
-        el('div', { class: 'set-slider' }, snap, snapVal)),
-      el('div', { class: 'rules-head' }, el('h4', {}, 'Помощники (можно выключить каждый)'),
-        el('div', { class: 'row' },
-          el('button', { class: 'btn small', disabled: !can, onclick: () => setAll(true), html: iconSvg('trophy', 14) + '<span>Честная игра</span>' }),
-          el('button', { class: 'btn small', disabled: !can, onclick: () => setAll(false) }, 'Разрешить всё'))),
-      el('div', { class: 'rules-grid' }, ...CHEATS.map(([k, label, hint]) => opt(k, label, hint, true))),
-      el('h4', {}, 'Управление'),
-      opt('noLock', 'Запретить закрепление'),
-      opt('noMultiSelect', 'Запретить выделять несколько кусочков'),
-      opt('noRectSelect', 'Запретить рамку выделения'),
-      el('h4', {}, 'Проигрыватель комнаты'),
+      lockBanner,
+      lockedSummary,
+      sharedHint,
+      editableRulesWrap,
+      el('h4', {}, 'Room player'),
       (() => {
-        const v = el('span', { class: 'set-val' }, (o.musicPrice ?? 50) ? '★ ' + (o.musicPrice ?? 50) : 'бесплатно');
+        const v = el('span', { class: 'set-val' }, (o.musicPrice ?? 50) ? '★ ' + (o.musicPrice ?? 50) : 'free');
         const r = el('input', { type: 'range', min: 0, max: 500, step: 10, value: o.musicPrice ?? 50, disabled: !can });
-        r.addEventListener('input', () => { v.textContent = +r.value ? '★ ' + r.value : 'бесплатно'; });
+        r.addEventListener('input', () => { v.textContent = +r.value ? '★ ' + r.value : 'free'; });
         r.addEventListener('change', () => send({ musicPrice: +r.value }));
-        return el('div', { class: 'set-row' }, el('div', { class: 'set-label' }, 'Цена трека', el('div', { class: 'set-hint' }, 'Сколько очков стоит поставить трек. 0 — бесплатно')), el('div', { class: 'set-slider' }, r, v));
+        return el('div', { class: 'set-row' }, el('div', { class: 'set-label' }, 'Track price', el('div', { class: 'set-hint' }, 'How many points it costs to queue a track. 0 - free')), el('div', { class: 'set-slider' }, r, v));
       })(),
-      el('h4', {}, 'Видео сборки'),
-      opt('record', 'Записывать ходы', 'Записываются только моменты, когда кусочки двигаются — из них потом делается видео'),
-      el('h4', {}, 'Действия'),
+      el('h4', {}, 'Assembly video'),
+      opt('record', 'Record moves', 'Only moments when pieces move are recorded - the video is made from them'),
+      el('h4', {}, 'Actions'),
       el('div', { class: 'row' },
-        el('button', { class: 'btn', onclick: () => { send({ flipAllUp: true }); toast('Все кусочки лицом вверх', 'info'); } }, 'Перевернуть все лицом вверх'),
-        el('button', { class: 'btn', onclick: () => game.renameRoom() }, 'Переименовать')),
+        flipUpBtn,
+        lockNowBtn,
+        el('button', { class: 'btn', onclick: () => game.renameRoom() }, 'Rename')),
     ),
   });
+  syncLockUi();
 }
 
 // ---------------- помощь ----------------
 
 const MOUSE_HELP = [
-  ['ЛКМ по кусочку + тянуть', 'Перенести кусочек / собранную часть'],
-  ['ЛКМ по пустому + тянуть', 'Рамка выделения (Shift — добавить)'],
-  ['ПКМ или колёсико + тянуть', 'Двигать стол'],
-  ['ПКМ (клик)', 'Меню действий'],
-  ['Shift + клик', 'Добавить / убрать из выделения'],
-  ['Ctrl + клик', 'Закрепить / открепить'],
-  ['Клик по рубашке, Alt + клик', 'Перевернуть'],
-  ['Колесо', 'Зум (и пока держишь кусочек)'],
-  ['Клик ЛКМ / ПКМ по кусочку', 'Повернуть влево / вправо на 90°'],
-  ['ПКМ (клик), пока держишь кусочки', 'Положить их и открыть меню'],
-  ['ЛКМ держит кусочек + ПКМ тянуть', 'Двигать стол, кусочек летит с курсором'],
-  ['Пробел / Shift+Пробел, пока держишь', 'Кусочки в руке — ровной сеткой / обратно'],
-  ['Shift + колесо', 'Распластать выделенную кучу / собрать плотнее'],
-  ['Ctrl + колесо', 'Раздвинуть / сдвинуть выделенные'],
-  ['Клик по мини-карте', 'Перейти в это место'],
+  ['LMB on a piece + drag', 'Move a piece / an assembled part'],
+  ['LMB on empty space + drag', 'Selection box (Shift - add)'],
+  ['RMB or wheel button + drag', 'Move the table'],
+  ['RMB (click)', 'Action menu'],
+  ['Shift + click', 'Add to / remove from selection'],
+  ['Ctrl + click', 'Lock / unlock'],
+  ['Click the back, Alt + click', 'Flip'],
+  ['Wheel', 'Zoom (also while holding a piece)'],
+  ['LMB / RMB click on a piece', 'Rotate left / right by 90°'],
+  ['RMB (click) while holding pieces', 'Drop them and open the menu'],
+  ['LMB holds a piece + drag with RMB', 'Move the table, the piece flies with the cursor'],
+  ['Space / Shift+Space while holding', 'Pieces in hand - into a neat grid / back'],
+  ['Shift + wheel', 'Spread the selected pile / pack it tighter'],
+  ['Ctrl + wheel', 'Push selected apart / together'],
+  ['Click on the mini-map', 'Jump to that spot'],
 ];
 
 export function openHelp() {
-  const rows = [el('tr', { class: 'hk-head' }, el('td', { colspan: 2 }, 'Мышь')),
+  const rows = [el('tr', { class: 'hk-head' }, el('td', { colspan: 2 }, 'Mouse')),
     ...MOUSE_HELP.map(([k, v]) => el('tr', {}, el('td', {}, el('kbd', {}, k)), el('td', {}, v)))];
   for (const [group, list] of ACTIONS) {
     rows.push(el('tr', { class: 'hk-head' }, el('td', { colspan: 2 }, group)));
@@ -376,14 +467,16 @@ export function openHelp() {
       rows.push(el('tr', {}, el('td', {}, ...keys.map((k) => el('kbd', {}, prettyKey(k)))), el('td', {}, label)));
     }
   }
-  rows.push(el('tr', { class: 'hk-head' }, el('td', { colspan: 2 }, 'Стол')),
-    el('tr', {}, el('td', {}, el('kbd', {}, 'Q W E / A S D / Z X C')), el('td', {}, '9 частей стола')),
-    el('tr', {}, el('td', {}, el('kbd', {}, '0…9')), el('td', {}, 'Перейти на стол (Shift — окном, Alt — отправить выделенное)')));
+  const zKeys = ZONE_ACTIONS.map(([id]) => zoneBindingsOf(id)[0]).filter(Boolean).map(prettyKey).join(' ');
+  if (zKeys) {
+    rows.push(el('tr', { class: 'hk-head' }, el('td', { colspan: 2 }, 'Table zones (9-zone jump mode)')),
+      el('tr', {}, el('td', {}, el('kbd', {}, zKeys)), el('td', {}, '9 table zones (in 9-zone jump mode)')));
+  }
   modal({
-    title: 'Управление', width: 660, cls: 'help',
+    title: 'Controls', width: 660, cls: 'help',
     body: el('div', {},
       el('table', { class: 'hotkeys' }, ...rows),
-      el('p', { class: 'sp-muted' }, 'Клавиши можно переназначить: Внешний вид и настройки → Клавиши. Кусочки прилипают только к соседям, никогда к «месту на столе».'),
+      el('p', { class: 'sp-muted' }, 'Keys can be remapped: Settings → Keys. Pieces snap only to their neighbours, never to a "spot on the table".'),
     ),
   });
 }
@@ -392,15 +485,17 @@ export function openHelp() {
 export function showComplete(game, profRes = null) {
   const C = game.client;
   const s = C.state.stats;
+  const hol = activeHoliday();
   const canvas = el('canvas', { class: 'confetti' });
   document.body.append(canvas);
-  confetti(canvas);
+  confetti(canvas, hol?.confetti);
   const snaps = Object.entries(s.snaps || {}).sort((a, b) => b[1] - a[1]);
   const hasRewards = profRes && (profRes.xpGained > 0 || profRes.leveledUp || profRes.unlocked?.length > 0);
   const rewardsBox = hasRewards ? el('div', { class: 'complete-rewards' },
     el('div', { class: 'complete-rewards-head' },
       profRes.xpGained > 0 ? el('span', { class: 'complete-xp' }, `+${profRes.xpGained} XP`) : null,
-      profRes.leveledUp ? el('span', { class: 'complete-lvl' }, `Уровень ${profRes.newLevel}!`) : null,
+      profRes.holiday ? el('span', { class: 'complete-hol' }, `${profRes.holiday.name} +${Math.round(profRes.holiday.xpBonus * 100)}% XP`) : null,
+      profRes.leveledUp ? el('span', { class: 'complete-lvl' }, `Level ${profRes.newLevel}!`) : null,
     ),
     profRes.unlocked?.length ? el('div', { class: 'complete-achs' },
       ...profRes.unlocked.map((a) => {
@@ -413,27 +508,28 @@ export function showComplete(game, profRes = null) {
     ) : null,
   ) : null;
   modal({
-    title: 'Пазл собран!', width: 480, cls: 'complete',
+    title: 'Puzzle complete!', width: 480, cls: 'complete',
     body: el('div', {},
       el('img', { class: 'complete-img', src: C.imageUrl }),
       rewardsBox,
       el('table', { class: 'stats' },
-        el('tr', {}, el('td', {}, 'Кусочков'), el('td', {}, C.geo.count)),
-        el('tr', {}, el('td', {}, 'Время'), el('td', {}, fmtTime(s.activeMs || 0))),
-        el('tr', {}, el('td', {}, 'Перемещений'), el('td', {}, s.moves || 0)),
-        ...snaps.map(([n, k]) => el('tr', {}, el('td', { 'data-notr': '' }, n), el('td', {}, `${k} соединений · ★ ${(s.points || {})[n] || 0}`))))),
-    buttons: [{ label: 'Полюбоваться', kind: 'primary' }, { label: 'В список комнат', onClick: () => game.exit(true) }],
+        el('tr', {}, el('td', {}, 'Pieces'), el('td', {}, C.geo.count)),
+        el('tr', {}, el('td', {}, 'Time'), el('td', {}, fmtTime(s.activeMs || 0))),
+        el('tr', {}, el('td', {}, 'Moves'), el('td', {}, s.moves || 0)),
+        ...snaps.map(([n, k]) => el('tr', {}, el('td', { 'data-notr': '' }, n), el('td', {}, `${k} joins · ★ ${(s.points || {})[n] || 0}`))))),
+    buttons: [{ label: 'Admire it', kind: 'primary' }, { label: 'To the room list', onClick: () => game.exit(true) }],
     onClose: () => canvas.remove(),
   });
 }
 
-function confetti(canvas) {
+function confetti(canvas, palette = null) {
   const ctx = canvas.getContext('2d');
+  const cols = Array.isArray(palette) && palette.length ? palette : PALETTE.slice(0, 10);
   canvas.width = innerWidth; canvas.height = innerHeight;
   const parts = Array.from({ length: 220 }, () => ({
     x: Math.random() * canvas.width, y: -20 - Math.random() * canvas.height * 0.5,
     vx: (Math.random() - 0.5) * 3, vy: 2 + Math.random() * 4, r: Math.random() * Math.PI, vr: (Math.random() - 0.5) * 0.3,
-    c: PALETTE[Math.floor(Math.random() * 10)], w: 6 + Math.random() * 6, h: 4 + Math.random() * 4,
+    c: cols[Math.floor(Math.random() * cols.length)], w: 6 + Math.random() * 6, h: 4 + Math.random() * 4,
   }));
   const t0 = performance.now();
   const step = (now) => {
@@ -474,14 +570,14 @@ export function openTableEditor(game, t, isNew) {
     const openWin = el('input', { type: 'checkbox', checked: true });
     const submit = () => { result = { name: name.value.trim() || t.name, color, marker, parent: parentSel.value, openWindow: openWin.checked }; };
     const m = modal({
-      title: isNew ? 'Новый мини-стол' : 'Стол «' + t.name + '»', width: 480,
+      title: isNew ? 'New mini-table' : 'Table "' + t.name + '"', width: 480,
       body: el('div', { class: 'settings' },
-        el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Название'), name),
-        el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Цвет'), sw),
-        el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Значок'), mk),
-        el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Внутри стола'), parentSel),
-        isNew ? el('label', { class: 'check' }, openWin, 'Сразу открыть окном') : null),
-      buttons: [{ label: 'Отмена' }, { label: isNew ? 'Создать' : 'Сохранить', kind: 'primary', onClick: submit }],
+        el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Name'), name),
+        el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Colour'), sw),
+        el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Icon'), mk),
+        el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Inside table'), parentSel),
+        isNew ? el('label', { class: 'check' }, openWin, 'Open as a window right away') : null),
+      buttons: [{ label: 'Cancel' }, { label: isNew ? 'Create' : 'Save', kind: 'primary', onClick: submit }],
       onClose: () => resolve(result),
     });
     name.addEventListener('keydown', (e) => { if (e.key === 'Enter') { submit(); m.close(); } });

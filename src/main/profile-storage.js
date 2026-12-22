@@ -1,7 +1,7 @@
 // Хранение переключаемых профилей и их аватаров:
 // <userData>/profiles/profiles.json
 // <userData>/profiles/avatars/<profileId>.<ext>
-// <userData>/profiles/<profileId>/rooms/ — изолированные комнаты каждого профиля
+// <userData>/profiles/<profileId>/rooms/ - изолированные комнаты каждого профиля
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -51,7 +51,7 @@ export class ProfileStorage {
     }
     // Первый запуск: создаём дефолтный профиль и переносим старые комнаты из <userData>/rooms
     const id = 'p_' + Date.now().toString(36) + '_' + crypto.randomBytes(3).toString('hex');
-    const first = createProfile({ id, name: 'Игрок', color: '#e9a84c' });
+    const first = createProfile({ id, name: 'Player', color: '#e9a84c' });
     first._fresh = true; // подсказка renderer синхронизировать ник/цвет из localStorage при первом старте
     const roomsDir = this.roomsDir(id);
     fs.mkdirSync(roomsDir, { recursive: true });
@@ -77,7 +77,7 @@ export class ProfileStorage {
           fs.rmSync(src, { recursive: true, force: true });
         }
       }
-      // если старая папка осталась пустой — убираем её, чтобы не путать
+      // если старая папка осталась пустой - убираем её, чтобы не путать
       if (fs.readdirSync(legacyDir).length === 0) fs.rmdirSync(legacyDir);
     } catch (e) {
       console.error('legacy rooms migration failed', e);
@@ -95,6 +95,15 @@ export class ProfileStorage {
 
   activeRoomsDir() {
     return this.roomsDir(this.data.activeId);
+  }
+
+  galleryDir(id) {
+    if (!validId(id)) throw new Error('bad profile id');
+    return path.join(this.baseDir, id, 'gallery');
+  }
+
+  activeGalleryDir() {
+    return this.galleryDir(this.data.activeId);
   }
 
   activeProfile() {
@@ -129,7 +138,7 @@ export class ProfileStorage {
 
   create({ name, color, avatarPreset } = {}) {
     const id = 'p_' + Date.now().toString(36) + '_' + crypto.randomBytes(3).toString('hex');
-    const p = createProfile({ id, name: name || 'Игрок', color: color || '#e9a84c', avatarPreset });
+    const p = createProfile({ id, name: name || 'Player', color: color || '#e9a84c', avatarPreset });
     fs.mkdirSync(this.roomsDir(id), { recursive: true });
     this.data.profiles.push(p);
     this.data.activeId = id;
@@ -140,7 +149,7 @@ export class ProfileStorage {
   switchTo(id) {
     if (!validId(id)) throw new Error('bad profile id');
     const target = this.data.profiles.find((p) => p.id === id);
-    if (!target) throw new Error('Профиль не найден');
+    if (!target) throw new Error('Profile not found');
     this.data.activeId = id;
     target.lastActiveAt = Date.now();
     fs.mkdirSync(this.roomsDir(id), { recursive: true });
@@ -151,7 +160,7 @@ export class ProfileStorage {
   saveProfile(updated) {
     if (!updated || !validId(updated.id)) throw new Error('bad profile');
     const idx = this.data.profiles.findIndex((p) => p.id === updated.id);
-    if (idx < 0) throw new Error('Профиль не найден');
+    if (idx < 0) throw new Error('Profile not found');
     const clean = migrateProfile(updated);
     delete clean._fresh;
     delete clean.avatarData;
@@ -163,7 +172,7 @@ export class ProfileStorage {
   saveAvatar(id, dataUrl) {
     if (!validId(id)) throw new Error('bad profile id');
     const p = this.data.profiles.find((x) => x.id === id);
-    if (!p) throw new Error('Профиль не найден');
+    if (!p) throw new Error('Profile not found');
     if (!dataUrl) {
       this._removeAvatarFile(p);
       p.avatar = { kind: 'preset', id: 'puzzle' };
@@ -171,8 +180,8 @@ export class ProfileStorage {
       return this._attachAvatar(p);
     }
     const m = /^data:image\/(webp|png|jpeg);base64,([A-Za-z0-9+/=]+)$/.exec(String(dataUrl));
-    if (!m) throw new Error('Неподдерживаемый формат изображения');
-    if (String(dataUrl).length > 512 * 1024) throw new Error('Изображение слишком большое');
+    if (!m) throw new Error('Unsupported image format');
+    if (String(dataUrl).length > 512 * 1024) throw new Error('Image is too large');
     const ext = m[1] === 'jpeg' ? 'jpg' : m[1];
     const buf = Buffer.from(m[2], 'base64');
     this._removeAvatarFile(p);
@@ -192,9 +201,9 @@ export class ProfileStorage {
 
   delete(id) {
     if (!validId(id)) throw new Error('bad profile id');
-    if (this.data.profiles.length <= 1) throw new Error('Нельзя удалить единственный профиль');
+    if (this.data.profiles.length <= 1) throw new Error('Cannot delete the only profile');
     const idx = this.data.profiles.findIndex((p) => p.id === id);
-    if (idx < 0) throw new Error('Профиль не найден');
+    if (idx < 0) throw new Error('Profile not found');
     const [removed] = this.data.profiles.splice(idx, 1);
     this._removeAvatarFile(removed);
     try { fs.rmSync(path.join(this.baseDir, id), { recursive: true, force: true }); } catch {}

@@ -90,7 +90,7 @@ await js(win, `__pr.setSettings({ language: 'uk' })`);
 await sleep(200);
 check(await js(win, `document.body.textContent.includes('Новий пазл')`), 'украинский язык переключается на лету');
 await shot(win, '00-lobby-uk');
-await js(win, `__pr.setSettings({ language: 'ru' })`); // дальше тест проверяет русские подписи
+await js(win, `__pr.setSettings({ language: 'ru', defaultRulePreset: 'all' })`); // дальше тест проверяет русские подписи и помощники
 await sleep(200);
 check(await js(win, `document.body.textContent.includes('Новый пазл')`), 'обратно на русский');
 await shot(win, '01-lobby-empty');
@@ -394,7 +394,7 @@ await js(win, `(() => { const s = JSON.parse(localStorage.getItem('puzzleroom.se
 }
 await js(win, `__pr.client.send({t:'options', patch:{ noEdgeHighlight: true, noAutoColor: true }})`);
 await sleep(500);
-check(await js(win, `__pr.game.btnEdges.style.display === 'none' && !__pr.game.sortItems().some(i => i && i.label && i.label.includes('по цвету'))`), 'читы выключаются правилами: кнопка краёв скрыта, сортировки по цвету нет в меню');
+check(await js(win, `__pr.game.btnEdges.style.display === 'none' && !__pr.game.sortItems().some(i => i && i.label && i.label.includes('by color'))`), 'читы выключаются правилами: кнопка краёв скрыта, сортировки по цвету нет в меню');
 await js(win, `__pr.client.send({t:'options', patch:{ noEdgeHighlight: false, noAutoColor: false }})`);
 await js(win, `__pr.game.pocket.toggle(true)`);
 await sleep(800);

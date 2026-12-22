@@ -15,9 +15,9 @@ export class Pocket {
     this.body = el('div', { class: 'pocket-body' });
     const head = el('div', { class: 'pocket-head' }, this.title,
       el('div', { class: 'twin-btns' },
-        el('button', { class: 'mini', 'data-tip': 'Показать всё в кармане', onclick: () => { this.userCam = false; this.view?.fit(this.game.client.tableBounds(this.tableId), 0.12); }, html: iconSvg('focus', 15) }),
-        el('button', { class: 'mini', 'data-tip': 'Спрятать карман (K)', onclick: () => this.toggle(false), html: iconSvg('close', 15) })));
-    const grip = el('div', { class: 'pocket-grip', 'data-tip': 'Потяни, чтобы изменить высоту' });
+        el('button', { class: 'mini', 'data-tip': 'Show everything in the pocket', onclick: () => { this.userCam = false; this.view?.fit(this.game.client.tableBounds(this.tableId), 0.12); }, html: iconSvg('focus', 15) }),
+        el('button', { class: 'mini', 'data-tip': 'Hide the pocket (K)', onclick: () => this.toggle(false), html: iconSvg('close', 15) })));
+    const grip = el('div', { class: 'pocket-grip', 'data-tip': 'Drag to change the height' });
     this.root.append(grip, head, this.body);
     grip.addEventListener('pointerdown', (e) => {
       grip.setPointerCapture(e.pointerId);
@@ -35,8 +35,8 @@ export class Pocket {
     const C = this.game.client;
     let t = C.pocketTable(this.name);
     if (t) return t.id;
-    if (!C.can('tables')) { toast('Хозяин запретил создавать столы — карман недоступен', 'warn'); return null; }
-    const r = await C.request({ t: 'tableCreate', table: { name: 'Карман · ' + this.name, pocket: this.name, parent: MAIN_TABLE, color: '#a68836' } }, 'tableCreated');
+    if (!C.can('tables')) { toast('The host doesn\'t allow creating tables - the pocket is unavailable', 'warn'); return null; }
+    const r = await C.request({ t: 'tableCreate', table: { name: 'Pocket · ' + this.name, pocket: this.name, parent: MAIN_TABLE, color: '#a68836' } }, 'tableCreated');
     return r?.id || null;
   }
 
@@ -64,10 +64,10 @@ export class Pocket {
   update() {
     if (!this.tableId) return;
     const n = this.game.client.tablePieceCount(this.tableId);
-    // пока сам не двигал камеру кармана — показываем всё, что в нём лежит
+    // пока сам не двигал камеру кармана - показываем всё, что в нём лежит
     if (this.view && n !== this.lastN && !this.userCam) requestAnimationFrame(() => this.view.fit(this.game.client.tableBounds(this.tableId), 0.12));
     this.lastN = n;
-    this.title.innerHTML = iconSvg('pocket', 16) + `<span>Карман</span><span class="sp-count">${n}</span><span class="set-hint">— перетащи сюда кусочки, они будут под рукой на любом столе</span>`;
+    this.title.innerHTML = iconSvg('pocket', 16) + `<span>Pocket</span><span class="sp-count">${n}</span><span class="set-hint">- drag pieces here to keep them handy on any table</span>`;
   }
 }
 
@@ -114,7 +114,7 @@ export class Minimap {
   visible() { return getSettings().showMinimap && !this.game.opt.noMinimap; }
   applyRules() { this.root.style.display = this.visible() ? '' : 'none'; this.game.hud?.layout(); }
   toggle() {
-    if (this.game.opt.noMinimap) { toast('Мини-карта выключена правилами комнаты', 'info', 1500); return; }
+    if (this.game.opt.noMinimap) { toast('The mini-map is off by room rules', 'info', 1500); return; }
     setSettings({ showMinimap: !getSettings().showMinimap });
   }
 
@@ -138,7 +138,7 @@ export class Minimap {
   destroy() { this.unsub?.(); this.view.destroy(); }
 }
 
-// ---------- Лупа: держи клавишу — под курсором увеличенный участок ----------
+// ---------- Лупа: держи клавишу - под курсором увеличенный участок ----------
 export class Magnifier {
   constructor(game) {
     this.game = game;
@@ -151,7 +151,7 @@ export class Magnifier {
 
   show() {
     const G = this.game;
-    if (G.opt.noMagnifier) { toast('Лупа выключена правилами комнаты', 'info', 1500); return; }
+    if (G.opt.noMagnifier) { toast('The magnifier is off by room rules', 'info', 1500); return; }
     if (this.on) return;
     this.on = true;
     this.root.classList.remove('hidden');

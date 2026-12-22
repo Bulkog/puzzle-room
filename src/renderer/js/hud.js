@@ -1,4 +1,4 @@
-// Плавающие панели поверх стола: их можно таскать за ручку куда угодно
+// Floating HUD panels over the table: draggable by their grip, with automatic collision avoidance.
 
 import { el } from './ui.js';
 import { getSettings, setSettings } from './settings.js';
@@ -11,22 +11,47 @@ const DEFAULTS = {
   minimap: { fx: 1, fy: 1 },
   jukebox: { fx: 0, fy: 1 },
 };
-const M = 12; // отступ от края
+const M = 12; // margin from viewport edges
+const GAP = 8; // minimum gap between top HUD panels
+
+function safeInsets() {
+  const cs = getComputedStyle(document.documentElement);
+  const px = (v) => Math.max(0, parseFloat(cs.getPropertyValue(v)) || 0);
+  return {
+    top: M + px('--safe-top'),
+    bottom: M + px('--safe-bottom'),
+    left: M + px('--safe-left'),
+    right: M + px('--safe-right'),
+  };
+}
 
 export class Hud {
   constructor(root) {
     this.root = root;
     this.pills = new Map();
-    this.ro = new ResizeObserver(() => this.layout());
+    this._draggingKey = null;
+    this._raf = 0;
+    this.ro = new ResizeObserver(() => this.scheduleLayout());
     this.ro.observe(root);
+    this._onResize = () => this.scheduleLayout();
+    window.addEventListener('resize', this._onResize);
+  }
+
+  scheduleLayout() {
+    if (this._raf) return;
+    this._raf = requestAnimationFrame(() => {
+      this._raf = 0;
+      this.layout();
+    });
   }
 
   add(key, pill) {
-    const grip = el('div', { class: 'hud-grip', 'data-tip': 'Перетащи панель · двойной клик — вернуть на место' });
+    const grip = el('div', { class: 'hud-grip', 'data-tip': 'Drag the panel · double-click - put it back' });
     pill.prepend(grip);
     pill.dataset.key = key;
     this.root.append(pill);
     this.pills.set(key, pill);
+    this.ro.observe(pill);
     grip.addEventListener('dblclick', () => {
       const pos = { ...(getSettings().hudPos || {}) };
       delete pos[key];
@@ -39,53 +64,102 @@ export class Hud {
       grip.setPointerCapture(e.pointerId);
       const R = this.root.getBoundingClientRect(), r = pill.getBoundingClientRect();
       const dx = e.clientX - r.left, dy = e.clientY - r.top;
+      this._draggingKey = key;
       pill.classList.add('dragging');
       const move = (ev) => {
-        const W = R.width - r.width - M * 2, H = R.height - r.height - M * 2;
-        const x = Math.max(0, Math.min(W, ev.clientX - R.left - dx - M));
-        const y = Math.max(0, Math.min(H, ev.clientY - R.top - dy - M));
-        pill.style.left = M + x + 'px';
-        pill.style.top = M + y + 'px';
+        const ins = safeInsets();
+        const W = Math.max(0, R.width - r.width - ins.left - ins.right);
+        const H = Math.max(0, R.height - r.height - ins.top - ins.bottom);
+        const x = Math.max(0, Math.min(W, ev.clientX - R.left - dx - ins.left));
+        const y = Math.max(0, Math.min(H, ev.clientY - R.top - dy - ins.top));
+        pill.style.left = Math.round(ins.left + x) + 'px';
+        pill.style.top = Math.round(ins.top + y) + 'px';
         pill._pos = { fx: W > 0 ? x / W : 0, fy: H > 0 ? y / H : 0 };
       };
       const up = () => {
         grip.removeEventListener('pointermove', move);
         grip.removeEventListener('pointerup', up);
+        grip.removeEventListener('pointercancel', up);
         pill.classList.remove('dragging');
+        if (this._draggingKey === key) this._draggingKey = null;
         if (pill._pos) setSettings({ hudPos: { ...(getSettings().hudPos || {}), [key]: pill._pos } });
+        this.scheduleLayout();
       };
       grip.addEventListener('pointermove', move);
       grip.addEventListener('pointerup', up);
+      grip.addEventListener('pointercancel', up);
     });
-    requestAnimationFrame(() => this.layout());
+    this.scheduleLayout();
     return pill;
   }
 
   layout() {
     const R = this.root.getBoundingClientRect();
-    const saved = getSettings().hudPos || {};
+    if (!R.width || !R.height) return;
+    const ins = safeInsets();
+    const isNarrow = R.width <= 820;
+    const saved = isNarrow ? {} : (getSettings().hudPos || {});
+    const rects = new Map();
     for (const [key, pill] of this.pills) {
-      const p = saved[key] || DEFAULTS[key] || { fx: 0, fy: 0 };
+      if (!pill.offsetParent) continue;
       const w = pill.offsetWidth, h = pill.offsetHeight;
-      const W = Math.max(0, R.width - w - M * 2), H = Math.max(0, R.height - h - M * 2);
-      pill.style.left = M + p.fx * W + 'px';
-      pill.style.top = M + p.fy * H + 'px';
-    }
-    // панели на своих местах по умолчанию не должны налезать друг на друга:
-    // если верхняя средняя задевает правую или левую — опускаем её под них
-    const c = this.pills.get('center');
-    if (c && !saved.center && c.offsetParent) {
-      const rc = c.getBoundingClientRect();
-      let top = M;
-      for (const k of ['left', 'right']) {
-        const o = this.pills.get(k);
-        if (!o || saved[k] || !o.offsetParent) continue;
-        const ro = o.getBoundingClientRect();
-        if (rc.left < ro.right + 6 && rc.right > ro.left - 6) top = Math.max(top, ro.bottom - R.top + 6);
+      if (key === this._draggingKey || pill.classList.contains('dragging')) {
+        rects.set(key, { x: parseFloat(pill.style.left) || ins.left, y: parseFloat(pill.style.top) || ins.top, w, h });
+        continue;
       }
-      c.style.top = top + 'px';
+      const p = saved[key] || DEFAULTS[key] || { fx: 0, fy: 0 };
+      const W = Math.max(0, R.width - w - ins.left - ins.right);
+      const H = Math.max(0, R.height - h - ins.top - ins.bottom);
+      const x = ins.left + p.fx * W;
+      const y = ins.top + p.fy * H;
+      pill.style.left = Math.round(x) + 'px';
+      pill.style.top = Math.round(y) + 'px';
+      rects.set(key, { x, y, w, h });
+    }
+
+    // Keep default top-row panels (left, center, right) completely free of overlaps:
+    const draggingTop = this._draggingKey === 'left' || this._draggingKey === 'center' || this._draggingKey === 'right';
+    const lPill = this.pills.get('left');
+    const rPill = this.pills.get('right');
+    const c = this.pills.get('center');
+    const rl = !saved.left ? rects.get('left') : null;
+    const rr = !saved.right ? rects.get('right') : null;
+
+    // On narrow portrait screens, if left and right collide on row 1, place right cleanly below left
+    if (rl && rr && lPill && rPill && !draggingTop && rl.x + rl.w + GAP > rr.x) {
+      const ny = rl.y + rl.h + GAP;
+      const nx = Math.max(ins.left, R.width - ins.right - rr.w);
+      rPill.style.left = Math.round(nx) + 'px';
+      rPill.style.top = Math.round(ny) + 'px';
+      rr.x = nx;
+      rr.y = ny;
+    }
+
+    const rc = rects.get('center');
+    if (c && rc && !saved.center && !draggingTop) {
+      const sameRow = rl && rr && Math.abs(rl.y - rr.y) < 4;
+      const freeLeft = rl ? rl.x + rl.w + GAP : ins.left;
+      const freeRight = (sameRow && rr) ? rr.x - GAP : R.width - ins.right;
+      const avail = freeRight - freeLeft;
+      if (rc.w <= avail && (!rr || sameRow)) {
+        const ideal = (R.width - rc.w) / 2;
+        const clamped = Math.max(freeLeft, Math.min(freeRight - rc.w, ideal));
+        c.style.left = Math.round(clamped) + 'px';
+        c.style.top = Math.round(ins.top) + 'px';
+      } else {
+        let rowNext = ins.top;
+        if (rl) rowNext = Math.max(rowNext, rl.y + rl.h + GAP);
+        if (rr) rowNext = Math.max(rowNext, rr.y + rr.h + GAP);
+        const centered = Math.max(ins.left, Math.min(R.width - ins.right - rc.w, (R.width - rc.w) / 2));
+        c.style.left = Math.round(centered) + 'px';
+        c.style.top = Math.round(rowNext) + 'px';
+      }
     }
   }
 
-  destroy() { this.ro.disconnect(); }
+  destroy() {
+    cancelAnimationFrame(this._raf);
+    window.removeEventListener('resize', this._onResize);
+    this.ro.disconnect();
+  }
 }

@@ -5,7 +5,7 @@ import { getSettings } from './settings.js';
 import { CUT_STYLES, cutStyleName } from '../../shared/geometry.js';
 import { sfx } from './sound.js';
 import { MAIN_TABLE } from './client.js';
-import { backFill } from './sprites.js';
+import { backFill, piecePath } from './sprites.js';
 
 const PIECE_SVG = 'M30 18h10a8 8 0 1 1 14 0h10v12a8 8 0 1 0 0 14v12H54a8 8 0 1 1-14 0H30V44a8 8 0 1 0 0-14z';
 
@@ -40,16 +40,16 @@ export class BoxOverlay {
       el('div', { class: 'lid-brand' },
         el('span', { class: 'lid-icon', html: `<svg viewBox="22 6 50 62" width="18" height="18"><path d="${PIECE_SVG}" fill="currentColor"/></svg>` }),
         'Puzzle Room'),
-      el('div', { class: 'lid-badge' }, el('b', {}, C.geo.count), el('span', {}, 'кусочков')),
+      el('div', { class: 'lid-badge' }, el('b', {}, C.geo.count), el('span', {}, 'pieces')),
       el('div', { class: 'lid-band' },
         el('div', { class: 'lid-name' }, C.state.name),
         el('div', { class: 'lid-meta' },
           `${C.geo.cols} × ${C.geo.rows}`, ' · ', cutStyleName(C.state.puzzle.chaos),
-          C.state.options.rotation ? ' · с поворотом' : '', C.state.options.flip ? ' · с переворотом' : '')));
-    this.bag = el('canvas', { class: 'bag', 'data-tip': 'Клик — высыпать весь пакет · ПКМ — горсть и другие варианты' });
+          C.state.options.rotation ? ' · with rotation' : '', C.state.options.flip ? ' · with flip' : '')));
+    this.bag = el('canvas', { class: 'bag', 'data-tip': 'Click - pour the whole bag · RMB - a handful and more' });
     const tray = el('div', { class: 'box-tray' }, el('div', { class: 'tray-inner' }, this.bag));
     const scene = el('div', { class: 'box-scene' + (this.opened ? ' opened' : '') }, tray, lid);
-    lid.setAttribute('data-tip', 'Нажми, чтобы открыть коробку');
+    lid.setAttribute('data-tip', 'Click to open the box');
     lid.addEventListener('click', () => { if (!this.opened) this.open(scene); });
     this.bag.addEventListener('click', (e) => { if (this.opened && e.button === 0) G.pour(C.boxCount()); });
     this.bag.addEventListener('contextmenu', (e) => {
@@ -57,9 +57,9 @@ export class BoxOverlay {
       if (!this.opened) return;
       const h = getSettings().handful;
       contextMenu(e.clientX, e.clientY, [
-        { icon: 'box', label: 'Высыпать весь пакет', action: () => G.pour(C.boxCount()) },
-        { icon: 'spread', label: `Высыпать горсть (${Math.min(h, C.boxCount())})`, key: 'H', action: () => G.pour(h) },
-        C.state.options.noSpreadAll ? null : { icon: 'grid', label: 'Высыпать и разложить вокруг зоны сборки', action: () => { G.pour(C.boxCount()); setTimeout(() => G.spreadAllLoose(G.mainView), 1300); } },
+        { icon: 'box', label: 'Pour the whole bag', action: () => G.pour(C.boxCount()) },
+        { icon: 'spread', label: `Pour a handful (${Math.min(h, C.boxCount())})`, key: 'H', action: () => G.pour(h) },
+        C.state.options.noSpreadAll ? null : { icon: 'grid', label: 'Pour and lay out around the assembly area', action: () => { G.pour(C.boxCount()); setTimeout(() => G.spreadAllLoose(G.mainView), 1300); } },
       ].filter(Boolean));
     });
     this.hint = el('div', { class: 'box-hint' }, this.hintText());
@@ -69,8 +69,8 @@ export class BoxOverlay {
 
   hintText() {
     return this.opened
-      ? 'Нажми на пакет, чтобы высыпать всё · ПКМ по пакету или H — горсть · остаток всегда в панели слева (Tab)'
-      : 'Нажми на коробку, чтобы открыть';
+      ? 'Click the bag to pour everything · RMB on the bag or H - a handful · the rest is always in the left panel (Tab)'
+      : 'Click the box to open it';
   }
 
   open(scene) {
@@ -123,7 +123,7 @@ export class BoxOverlay {
     bagPath.bezierCurveTo(4, H * 0.8, 2, H * 0.4, 10, top);
     bagPath.closePath();
 
-    // кусочки внутри — плотнее книзу
+    // кусочки внутри - плотнее книзу
     g.save();
     g.clip(bagPath);
     g.fillStyle = 'rgba(255,255,255,0.05)';
@@ -135,18 +135,24 @@ export class BoxOverlay {
     const k = Math.max(zoom, 7 / size);
     const pieceArea = (size * k) * (size * k);
     const n = Math.min(C.geo.count, 1400, Math.ceil(((W - 16) * (H - top)) / pieceArea * 0.9));
+    const useAtlases = !!(art.levels && art.sprites);
     const ratio = (art.scale || 1) / k;
-    const L = Math.max(0, Math.min(art.levels.length - 1, Math.floor(Math.log2(Math.max(1, ratio)))));
-    const lvl = art.levels[L], ls = 1 / (1 << L);
+    const L = useAtlases ? Math.max(0, Math.min(art.levels.length - 1, Math.floor(Math.log2(Math.max(1, ratio))))) : 0;
+    const lvl = useAtlases ? art.levels[L] : null, ls = 1 / (1 << L);
     let seed = 7;
     const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
     const back = backFill(g, S.backColor, S.backPattern);
-    // перемешанный набор настоящих кусочков, каждый не больше одного раза
     const ids = Array.from({ length: C.geo.count }, (_, i) => i);
     for (let i = ids.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [ids[i], ids[j]] = [ids[j], ids[i]]; }
+    const pathCache = new Map();
+    const getPath = (pid) => {
+      if (art.paths?.[pid]) return art.paths[pid];
+      let pt = pathCache.get(pid);
+      if (!pt) { pt = piecePath(C.geo.pieces[pid]); pathCache.set(pid, pt); }
+      return pt;
+    };
     for (let i = 0; i < n * 1.8; i++) {
       const pid = ids[i % ids.length];
-      const sp = art.sprites[pid];
       const x = 8 + rnd() * (W - 16);
       const y = top + 6 + Math.pow(rnd(), 0.5) * (H - top - 6);
       g.save();
@@ -156,14 +162,39 @@ export class BoxOverlay {
       const p = C.geo.pieces[pid];
       g.translate(-p.center.x, -p.center.y);
       const down = C.state.options.flip && rnd() < 0.45;
-      if (down && art.backLevels) {
-        g.drawImage(art.backLevels[L][sp.atlas], sp.sx * ls, sp.sy * ls, sp.sw * ls, sp.sh * ls, sp.ox, sp.oy, sp.w, sp.h);
-      } else if (down) {
-        g.fillStyle = back;
-        g.fill(art.paths[pid]);
-        g.strokeStyle = 'rgba(60,45,25,0.5)'; g.lineWidth = art.lw; g.stroke(art.paths[pid]);
+      if (useAtlases) {
+        const sp = art.sprites[pid];
+        if (down && art.backLevels) {
+          g.drawImage(art.backLevels[L][sp.atlas], sp.sx * ls, sp.sy * ls, sp.sw * ls, sp.sh * ls, sp.ox, sp.oy, sp.w, sp.h);
+        } else if (down) {
+          const pt = getPath(pid);
+          g.fillStyle = back;
+          g.fill(pt);
+          g.strokeStyle = 'rgba(60,45,25,0.5)'; g.lineWidth = art.lw; g.stroke(pt);
+        } else {
+          g.drawImage(lvl[sp.atlas], sp.sx * ls, sp.sy * ls, sp.sw * ls, sp.sh * ls, sp.ox, sp.oy, sp.w, sp.h);
+        }
       } else {
-        g.drawImage(lvl[sp.atlas], sp.sx * ls, sp.sy * ls, sp.sw * ls, sp.sh * ls, sp.ox, sp.oy, sp.w, sp.h);
+        const pt = getPath(pid);
+        g.save();
+        g.clip(pt);
+        if (down && C.backImage) {
+          const IW = C.geo.width;
+          g.save(); g.translate(IW, 0); g.scale(-1, 1);
+          g.drawImage(C.backImage, 0, 0, IW, C.geo.height);
+          g.restore();
+        } else if (down) {
+          g.fillStyle = back;
+          g.fillRect(p.bbox.x0 - 2, p.bbox.y0 - 2, p.bbox.x1 - p.bbox.x0 + 4, p.bbox.y1 - p.bbox.y0 + 4);
+        } else {
+          const x0 = Math.max(0, Math.floor(p.bbox.x0) - 1), y0 = Math.max(0, Math.floor(p.bbox.y0) - 1);
+          const x1 = Math.min(C.geo.width, Math.ceil(p.bbox.x1) + 1), y1 = Math.min(C.geo.height, Math.ceil(p.bbox.y1) + 1);
+          g.drawImage(C.image, x0, y0, x1 - x0, y1 - y0, x0, y0, x1 - x0, y1 - y0);
+        }
+        g.restore();
+        g.strokeStyle = down && !C.backImage ? 'rgba(60,45,25,0.5)' : 'rgba(0,0,0,0.35)';
+        g.lineWidth = art.lw || 1.2;
+        g.stroke(pt);
       }
       g.restore();
     }

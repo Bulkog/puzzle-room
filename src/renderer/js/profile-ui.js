@@ -7,6 +7,7 @@ import {
   levelFromXp, isUnlocked, dateKey, prevDateKey, calcStreak,
 } from '../../shared/profile-logic.js';
 import { parseJoinUrl } from '../../shared/room-logic.js';
+import { platform } from './platform.js';
 import {
   getProfile, getProfilesState, getAvatarUrl, onProfile,
   switchProfile, createProfile, deleteProfile, updateProfile, saveAvatar,
@@ -22,7 +23,7 @@ import { t } from './i18n.js';
 // ---------- Универсальный рендер аватара с рамкой ----------
 export function renderAvatar(source, { size = 36, showLevel = false, className = '' } = {}) {
   const isProfile = source && 'xp' in source;
-  const name = source?.name || 'Игрок';
+  const name = source?.name || 'Player';
   const color = source?.color || '#e9a84c';
   const frameId = FRAME_MAP[source?.frame] ? source.frame : 'none';
   const level = isProfile ? levelFromXp(source.xp).level : (source?.level || null);
@@ -62,11 +63,11 @@ export function renderAvatar(source, { size = 36, showLevel = false, className =
 // Хелпер отрисовки условия разблокировки с корректным переводом всех частей
 function renderUnlockReq(item) {
   if (!item?.unlock) return null;
-  if (item.unlock.type === 'level') return el('span', { class: 'p-lock-req' }, `Уровень ${item.unlock.value}`);
+  if (item.unlock.type === 'level') return el('span', { class: 'p-lock-req' }, `Level ${item.unlock.value}`);
   if (item.unlock.type === 'ach') {
     const a = ACH_MAP[item.unlock.value];
     return el('span', { class: 'p-lock-req' },
-      el('span', {}, 'Достижение: '),
+      el('span', {}, 'Achievement: '),
       el('span', {}, a ? a.name : item.unlock.value));
   }
   return null;
@@ -84,7 +85,7 @@ function renderShowcaseBadges(ids, { editable = false, onEdit = null } = {}) {
       const badge = el('div', {
         class: `p-badge rar-${rar.id}${editable ? ' editable' : ''}`,
         style: { '--rar': rar.color },
-        'data-tip': `${t(a.name)} — ${t(a.desc)}`,
+        'data-tip': `${t(a.name)} - ${t(a.desc)}`,
         onclick: editable ? () => onEdit?.(i) : null,
       },
         el('span', { class: 'p-badge-ic', html: iconSvg(a.icon || 'trophy', 16) }),
@@ -94,7 +95,7 @@ function renderShowcaseBadges(ids, { editable = false, onEdit = null } = {}) {
       wrap.append(el('button', {
         class: 'p-badge empty',
         onclick: () => onEdit?.(i),
-      }, el('span', { html: iconSvg('plus', 14) }), el('span', {}, 'Витрина')));
+      }, el('span', { html: iconSvg('plus', 14) }), el('span', {}, 'Showcase')));
     }
   }
   return wrap;
@@ -131,8 +132,8 @@ function renderCalendar(daily = {}) {
     for (let r = 0; r < 7; r++) {
       const c = cells[w * 7 + r];
       const tip = c.future ? '' : c.lvl === 0
-        ? `${c.key} · ${t('Нет активности')}`
-        : `${c.key} · ${t('Соединений')}: ${c.snaps}, ${t('Пазлов')}: ${c.puzzles}, ${c.mins} ${t('мин')}`;
+        ? `${c.key} · ${t('No activity')}`
+        : `${c.key} · ${t('Joins')}: ${c.snaps}, ${t('Puzzles')}: ${c.puzzles}, ${c.mins} ${t('min')}`;
       col.append(el('div', {
         class: `cal-cell lv-${c.future ? 'f' : c.lvl}${c.key === todayKey ? ' today' : ''}`,
         'data-tip': tip || null,
@@ -142,21 +143,21 @@ function renderCalendar(daily = {}) {
   }
 
   const streak = calcStreak(daily, todayKey);
-  const daysLabels = ['Пн', '', 'Ср', '', 'Пт', '', 'Вс'];
+  const daysLabels = ['Mon', '', 'Wed', '', 'Fri', '', 'Sun'];
   const body = el('div', { class: 'cal-wrap' },
     el('div', { class: 'cal-head' },
-      el('span', { class: 'cal-title' }, el('span', { html: iconSvg('calendar', 15) }), el('span', {}, 'Активность за 16 недель')),
+      el('span', { class: 'cal-title' }, el('span', { html: iconSvg('calendar', 15) }), el('span', {}, '16-week activity')),
       el('span', { class: 'cal-streaks' },
-        el('span', {}, `Серия: ${streak.current} дн.`),
+        el('span', {}, `Streak: ${streak.current} d`),
         el('span', { class: 'sp-muted' }, ' · '),
-        el('span', {}, `Лучшая: ${Math.max(streak.best, streak.current)} дн.`))),
+        el('span', {}, `Best: ${Math.max(streak.best, streak.current)} d`))),
     el('div', { class: 'cal-body' },
       el('div', { class: 'cal-days' }, ...daysLabels.map((l) => el('span', {}, l))),
       grid),
     el('div', { class: 'cal-legend' },
-      el('span', { class: 'sp-muted' }, 'Меньше'),
+      el('span', { class: 'sp-muted' }, 'Less'),
       ...[0, 1, 2, 3, 4].map((n) => el('span', { class: `cal-cell lv-${n}` })),
-      el('span', { class: 'sp-muted' }, 'Больше')),
+      el('span', { class: 'sp-muted' }, 'More')),
   );
   return body;
 }
@@ -234,15 +235,15 @@ export function openAvatarCropper(file) {
 
       draw();
       modal({
-        title: 'Обрезка аватара',
+        title: 'Crop avatar',
         width: 360,
         body: el('div', { class: 'crop-dlg' },
           canvas,
-          el('div', { class: 'sp-muted' }, 'Перетащи картинку и подбери масштаб'),
-          el('div', { class: 'row crop-zoom' }, el('span', {}, 'Масштаб'), slider)),
+          el('div', { class: 'sp-muted' }, 'Drag the image and adjust the zoom'),
+          el('div', { class: 'row crop-zoom' }, el('span', {}, 'Zoom'), slider)),
         buttons: [
-          { label: 'Отмена' },
-          { label: 'Сохранить', kind: 'primary', onClick: save },
+          { label: 'Cancel' },
+          { label: 'Save', kind: 'primary', onClick: save },
         ],
         onClose: () => {
           URL.revokeObjectURL(url);
@@ -252,7 +253,7 @@ export function openAvatarCropper(file) {
     };
     img.onerror = () => {
       URL.revokeObjectURL(url);
-      toast('Не удалось прочитать картинку', 'error');
+      toast('Couldn\'t read the image', 'error');
       resolve(null);
     };
     img.src = url;
@@ -268,7 +269,7 @@ function openShowcasePicker(profile, client, onDone) {
   const render = () => {
     grid.innerHTML = '';
     if (!unlockedIds.length) {
-      grid.append(el('div', { class: 'sp-muted' }, 'Пока нет полученных достижений — играй в пазлы, чтобы открыть значки для витрины.'));
+      grid.append(el('div', { class: 'sp-muted' }, 'No unlocked achievements yet - play puzzles to unlock badges for your showcase.'));
       return;
     }
     for (const id of unlockedIds) {
@@ -297,14 +298,14 @@ function openShowcasePicker(profile, client, onDone) {
   render();
 
   modal({
-    title: 'Витрина достижений',
+    title: 'Achievement showcase',
     width: 540,
     body: el('div', {},
-      el('p', { class: 'sp-muted' }, 'Выбери до 3 полученных достижений — они будут видны на твоей визитке и для друзей в комнате.'),
+      el('p', { class: 'sp-muted' }, 'Pick up to 3 unlocked achievements - they\'ll appear on your card and to friends in the room.'),
       grid),
     buttons: [
-      { label: 'Отмена' },
-      { label: 'Сохранить', kind: 'primary', onClick: async () => { await updateProfile({ showcase: selected }, { client }); onDone?.(); } },
+      { label: 'Cancel' },
+      { label: 'Save', kind: 'primary', onClick: async () => { await updateProfile({ showcase: selected }, { client }); onDone?.(); } },
     ],
   });
 }
@@ -319,11 +320,11 @@ export function openProfileModal({ initialTab = 'overview', onJoin = null, onSwi
   const pane = el('div', { class: 'set-pane prof-pane' });
   const nav = el('div', { class: 'set-nav' });
   const tabs = [
-    ['overview', 'user', 'Обзор'],
-    ['achievements', 'trophy', 'Достижения'],
-    ['customize', 'palette', 'Оформление'],
-    ['friends', 'users', 'Друзья'],
-    ['profiles', 'switchUser', 'Профили'],
+    ['overview', 'user', 'Overview'],
+    ['achievements', 'trophy', 'Achievements'],
+    ['customize', 'palette', 'Appearance'],
+    ['friends', 'users', 'Friends'],
+    ['profiles', 'switchUser', 'Profiles'],
   ];
 
   const renderNav = () => {
@@ -354,7 +355,7 @@ export function openProfileModal({ initialTab = 'overview', onJoin = null, onSwi
     const unlockedCount = Object.keys(p.achievements || {}).length;
     const streak = calcStreak(p.stats.daily);
 
-    const hero = el('div', { class: 'prof-banner', style: { background: banner.css } },
+    const hero = el('div', { class: 'prof-banner', style: { backgroundImage: banner.css } },
       renderAvatar(p, { size: 84, showLevel: true }),
       el('div', { class: 'prof-hero-info' },
         el('div', { class: 'prof-hero-row' },
@@ -363,25 +364,25 @@ export function openProfileModal({ initialTab = 'overview', onJoin = null, onSwi
         p.bio ? el('div', { class: 'prof-bio', 'data-notr': '' }, p.bio) : null,
         el('div', { class: 'prof-xp-box' },
           el('div', { class: 'prof-xp-top' },
-            el('span', {}, `Уровень ${lv.level}`),
+            el('span', {}, `Level ${lv.level}`),
             el('span', { class: 'sp-muted', 'data-notr': '' }, `${lv.current} / ${lv.needed} XP`)),
           el('div', { class: 'pbar' }, el('div', { class: 'pbar-fill', style: { width: Math.round(lv.progress * 100) + '%' } })))),
     );
 
     const showcaseBlock = el('div', { class: 'prof-section' },
       el('div', { class: 'prof-sec-head' },
-        el('span', { class: 'set-section-title' }, 'Витрина достижений'),
-        el('button', { class: 'btn small', onclick: () => openShowcasePicker(p, client, () => renderPane()) }, 'Выбрать')),
+        el('span', { class: 'set-section-title' }, 'Achievement showcase'),
+        el('button', { class: 'btn small', onclick: () => openShowcasePicker(p, client, () => renderPane()) }, 'Choose')),
       renderShowcaseBadges(p.showcase, { editable: true, onEdit: () => openShowcasePicker(p, client, () => renderPane()) }),
     );
 
     const statsGrid = el('div', { class: 'prof-stats-grid' },
-      statCard('Собрано пазлов', String(p.stats.puzzlesCompleted || 0)),
-      statCard('Соединений', (p.stats.snaps || 0).toLocaleString('ru-RU')),
-      statCard('Время за столом', fmtTime(p.stats.activeMs || 0)),
-      statCard('Достижения', `${unlockedCount} / ${ACHIEVEMENTS.length}`),
-      statCard('Серия дней', `${streak.current} дн.`),
-      statCard('Друзья', String(p.friends.length)),
+      statCard('Puzzles completed', String(p.stats.puzzlesCompleted || 0)),
+      statCard('Snaps', (p.stats.snaps || 0).toLocaleString('ru-RU')),
+      statCard('Table time', fmtTime(p.stats.activeMs || 0)),
+      statCard('Achievements', `${unlockedCount} / ${ACHIEVEMENTS.length}`),
+      statCard('Day streak', `${streak.current} d`),
+      statCard('Friends', String(p.friends.length)),
     );
 
     // Ближайшие достижения
@@ -396,7 +397,7 @@ export function openProfileModal({ initialTab = 'overview', onJoin = null, onSwi
       .slice(0, 3);
 
     const nearBlock = near.length ? el('div', { class: 'prof-section' },
-      el('div', { class: 'set-section-title' }, 'Ближайшие достижения'),
+      el('div', { class: 'set-section-title' }, 'Closest achievements'),
       el('div', { class: 'prof-near-list' }, ...near.map(({ a, cur, target, pct }) => {
         const rar = RARITIES[a.rarity] || RARITIES.common;
         return el('div', { class: `prof-near-item rar-${rar.id}`, style: { '--rar': rar.color } },
@@ -424,7 +425,7 @@ export function openProfileModal({ initialTab = 'overview', onJoin = null, onSwi
 
     const head = el('div', { class: 'ach-summary' },
       el('div', { class: 'ach-sum-top' },
-        el('div', { class: 'ach-sum-main' }, `Получено ${unlockedCount} из ${ACHIEVEMENTS.length}`),
+        el('div', { class: 'ach-sum-main' }, `Unlocked ${unlockedCount} of ${ACHIEVEMENTS.length}`),
         el('div', { class: 'sp-muted', 'data-notr': '' }, `${totalXpFromAch} XP`)),
       el('div', { class: 'pbar' }, el('div', { class: 'pbar-fill', style: { width: Math.round((unlockedCount / ACHIEVEMENTS.length) * 100) + '%' } })),
     );
@@ -436,7 +437,7 @@ export function openProfileModal({ initialTab = 'overview', onJoin = null, onSwi
       }, c.name)));
 
     const filterSeg = el('div', { class: 'seg' },
-      ...[['all', 'Все'], ['done', 'Получены'], ['todo', 'В процессе']].map(([id, lbl]) => el('button', {
+      ...[['all', 'All'], ['done', 'Unlocked'], ['todo', 'In progress']].map(([id, lbl]) => el('button', {
         class: 'seg-btn' + (achFilter === id ? ' on' : ''),
         onclick: () => { achFilter = id; renderPane(); },
       }, lbl)));
@@ -477,13 +478,13 @@ export function openProfileModal({ initialTab = 'overview', onJoin = null, onSwi
             el('div', { class: 'ach-name' }, hidden ? '???' : a.name),
             el('span', { class: 'ach-rar' }, rar.name),
             el('span', { class: 'ach-xp', 'data-notr': '' }, `+${rar.xp} XP`)),
-          el('div', { class: 'ach-desc' }, hidden ? 'Секретное достижение — открой во время игры' : a.desc),
+          el('div', { class: 'ach-desc' }, hidden ? 'Secret achievement - discover it while playing' : a.desc),
           doneAt
             ? el('div', { class: 'ach-foot' },
                 el('span', { class: 'sp-muted', 'data-notr': '' }, fmtDate(doneAt)),
                 el('button', {
                   class: 'mini ach-pin' + (inShowcase ? ' on' : ''),
-                  'data-tip': inShowcase ? 'Убрать с витрины' : 'На витрину',
+                  'data-tip': inShowcase ? 'Remove from showcase' : 'Pin to showcase',
                   html: iconSvg('star', 14),
                   onclick: async () => {
                     let next = [...(p.showcase || [])];
@@ -509,7 +510,7 @@ export function openProfileModal({ initialTab = 'overview', onJoin = null, onSwi
     pane.replaceChildren(
       head,
       el('div', { class: 'ach-toolbar' }, catBar, filterSeg),
-      list.children.length ? list : el('div', { class: 'sp-muted center', style: { padding: '32px' } }, 'В этом фильтре достижений нет'),
+      list.children.length ? list : el('div', { class: 'sp-muted center', style: { padding: '32px' } }, 'No achievements match this filter'),
     );
   };
 
@@ -520,7 +521,7 @@ export function openProfileModal({ initialTab = 'overview', onJoin = null, onSwi
       if (v) updateProfile({ name: v }, { client });
     });
 
-    const bioIn = el('input', { class: 'input', value: p.bio || '', maxlength: 120, placeholder: 'Короткая подпись на визитке…' });
+    const bioIn = el('input', { class: 'input', value: p.bio || '', maxlength: 120, placeholder: 'Short line on your card…' });
     bioIn.addEventListener('change', () => {
       updateProfile({ bio: bioIn.value.trim().slice(0, 120) }, { client });
     });
@@ -537,7 +538,7 @@ export function openProfileModal({ initialTab = 'overview', onJoin = null, onSwi
       }
       const custom = el('input', { type: 'color', value: p.color || '#e9a84c' });
       custom.addEventListener('change', async () => { await updateProfile({ color: custom.value }, { client }); renderPane(); });
-      sw.append(el('label', { class: 'swatch custom', title: 'Свой цвет' }, custom));
+      sw.append(el('label', { class: 'swatch custom', title: 'Custom colour' }, custom));
     };
     renderSw();
 
@@ -550,7 +551,7 @@ export function openProfileModal({ initialTab = 'overview', onJoin = null, onSwi
       const cropped = await openAvatarCropper(f);
       if (cropped) {
         await saveAvatar(cropped, { client });
-        toast('Аватар обновлён', 'info', 2000);
+        toast('Avatar updated', 'info', 2000);
         renderPane();
       }
     });
@@ -559,11 +560,11 @@ export function openProfileModal({ initialTab = 'overview', onJoin = null, onSwi
       renderAvatar(p, { size: 68, showLevel: true }),
       el('div', { class: 'cust-av-actions' },
         el('div', { class: 'row' },
-          el('button', { class: 'btn primary small', html: iconSvg('upload', 15) + '<span>Загрузить фото</span>', onclick: () => fileIn.click() }),
+          el('button', { class: 'btn primary small', html: iconSvg('upload', 15) + '<span>Upload photo</span>', onclick: () => fileIn.click() }),
           p.avatar?.kind === 'custom'
-            ? el('button', { class: 'btn small', onclick: async () => { await saveAvatar(null, { client }); renderPane(); } }, 'Убрать фото')
+            ? el('button', { class: 'btn small', onclick: async () => { await saveAvatar(null, { client }); renderPane(); } }, 'Remove photo')
             : null),
-        el('div', { class: 'sp-muted' }, 'Загрузи свою картинку или выбери эмблему ниже')),
+        el('div', { class: 'sp-muted' }, 'Upload your own image or pick an emblem below')),
       fileIn,
     );
 
@@ -602,7 +603,7 @@ export function openProfileModal({ initialTab = 'overview', onJoin = null, onSwi
           disabled: !ok,
           onclick: async () => { if (!ok) return; await updateProfile({ banner: b.id }, { client }); renderPane(); },
         },
-          el('div', { class: 'banner-prev', style: { background: b.css } }),
+          el('div', { class: 'banner-prev', style: { backgroundImage: b.css } }),
           el('div', { class: 'cos-name' }, b.name),
           ok ? null : el('div', { class: 'cos-lock' }, el('span', { html: iconSvg('lock', 12) }), renderUnlockReq(b)));
       }));
@@ -623,23 +624,23 @@ export function openProfileModal({ initialTab = 'overview', onJoin = null, onSwi
 
     pane.replaceChildren(
       el('div', { class: 'set-section' },
-        el('div', { class: 'set-section-title' }, 'Основные данные'),
+        el('div', { class: 'set-section-title' }, 'Basic info'),
         el('div', { class: 'cust-form' },
-          el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Имя игрока'), nameIn),
-          el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'О себе'), bioIn),
-          el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Цвет'), sw))),
+          el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Player name'), nameIn),
+          el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Bio'), bioIn),
+          el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Colour'), sw))),
       el('div', { class: 'set-section' },
-        el('div', { class: 'set-section-title' }, 'Аватар'),
+        el('div', { class: 'set-section-title' }, 'Avatar'),
         avatarRow,
         presetGrid),
       el('div', { class: 'set-section' },
-        el('div', { class: 'set-section-title' }, 'Рамка аватара'),
+        el('div', { class: 'set-section-title' }, 'Avatar frame'),
         frameGrid),
       el('div', { class: 'set-section' },
-        el('div', { class: 'set-section-title' }, 'Баннер профиля'),
+        el('div', { class: 'set-section-title' }, 'Profile banner'),
         bannerGrid),
       el('div', { class: 'set-section' },
-        el('div', { class: 'set-section-title' }, 'Титул'),
+        el('div', { class: 'set-section-title' }, 'Title'),
         titleGrid),
     );
   };
@@ -647,7 +648,7 @@ export function openProfileModal({ initialTab = 'overview', onJoin = null, onSwi
   const renderFriends = (p) => {
     const myAddrIn = el('input', {
       class: 'input',
-      placeholder: 'Необязательно: твой постоянный IP:порт (например, Radmin)',
+      placeholder: 'Optional: your static IP:port (e.g. Radmin)',
       value: '',
     });
     const codeEl = el('code', { class: 'friend-code-val', 'data-notr': '' }, getMyFriendCode(''));
@@ -658,19 +659,19 @@ export function openProfileModal({ initialTab = 'overview', onJoin = null, onSwi
     const copyBtn = el('button', {
       class: 'btn primary small',
       onclick: () => {
-        window.api.copy(codeEl.textContent);
-        toast('Код визитки скопирован', 'info', 2000);
+        platform.copy(codeEl.textContent);
+        toast('Card code copied', 'info', 2000);
       },
-    }, 'Копировать код');
+    }, 'Copy code');
 
-    const importIn = el('input', { class: 'input', placeholder: 'Вставь код визитки (PR1:…)' });
+    const importIn = el('input', { class: 'input', placeholder: 'Paste card code (PR1:…)' });
     const doImport = async () => {
       const val = importIn.value.trim();
       if (!val) return;
       const res = await importFriendCode(val);
       if (!res.ok) { toast(res.error, 'error', 3000); return; }
       importIn.value = '';
-      toast(res.added ? `${res.friend.name} добавлен в друзья` : `Визитка ${res.friend.name} обновлена`, 'info', 2500);
+      toast(res.added ? `${res.friend.name} added as a friend` : `${res.friend.name}'s card updated`, 'info', 2500);
       renderNav();
       renderPane();
     };
@@ -680,8 +681,8 @@ export function openProfileModal({ initialTab = 'overview', onJoin = null, onSwi
     if (!p.friends.length) {
       friendsList.append(el('div', { class: 'friends-empty' },
         el('div', { html: iconSvg('users', 32) }),
-        el('div', {}, 'Список друзей пока пуст'),
-        el('div', { class: 'sp-muted' }, 'Обменяйся кодом визитки выше или кликни по игроку в совместной комнате, чтобы добавить его в друзья.')));
+        el('div', {}, 'Your friends list is empty'),
+        el('div', { class: 'sp-muted' }, 'Share your card code above or click a player in a multiplayer room to add them as a friend.')));
     } else {
       const sorted = [...p.friends].sort((a, b) => (b.lastSeenAt || 0) - (a.lastSeenAt || 0));
       for (const f of sorted) {
@@ -690,7 +691,7 @@ export function openProfileModal({ initialTab = 'overview', onJoin = null, onSwi
         const canConnect = !!(f.lastAddress && onJoin && !game);
 
         friendsList.append(el('div', { class: 'friend-card' },
-          el('div', { class: 'friend-head', style: { background: banner.css } },
+          el('div', { class: 'friend-head', style: { backgroundImage: banner.css } },
             renderAvatar(f, { size: 52, showLevel: true }),
             el('div', { class: 'friend-head-info' },
               el('div', { class: 'friend-name-row' },
@@ -701,16 +702,16 @@ export function openProfileModal({ initialTab = 'overview', onJoin = null, onSwi
           el('div', { class: 'friend-body' },
             f.showcase?.length ? renderShowcaseBadges(f.showcase) : null,
             el('div', { class: 'friend-stats' },
-              el('span', {}, `Пазлов: ${f.stats?.puzzles || 0}`),
-              el('span', {}, `Достижений: ${f.stats?.achievements || 0}`),
-              f.coopSessions ? el('span', { class: 'friend-coop' }, `Вместе: ${f.coopSessions} игр · ${f.coopPuzzles || 0} пазлов`) : null),
+              el('span', {}, `Puzzles: ${f.stats?.puzzles || 0}`),
+              el('span', {}, `Achievements: ${f.stats?.achievements || 0}`),
+              f.coopSessions ? el('span', { class: 'friend-coop' }, `Together: ${f.coopSessions} games · ${f.coopPuzzles || 0} puzzles`) : null),
             el('div', { class: 'friend-actions' },
               canConnect ? el('button', {
                 class: 'btn primary small',
-                html: iconSvg('wifi', 14) + '<span>Подключиться</span>',
+                html: iconSvg('wifi', 14) + '<span>Connect</span>',
                 onclick: () => {
                   const url = parseJoinUrl(f.lastAddress, getSettings().lastPort || 47800);
-                  if (!url) { toast('Некорректный сохранённый адрес', 'error'); return; }
+                  if (!url) { toast('Invalid saved address', 'error'); return; }
                   m.close();
                   onJoin(url, f.lastAddress);
                 },
@@ -718,33 +719,33 @@ export function openProfileModal({ initialTab = 'overview', onJoin = null, onSwi
               el('button', {
                 class: 'btn small',
                 onclick: () => openEditFriendDialog(f, () => renderPane()),
-              }, 'Заметка и адрес'),
+              }, 'Note & address'),
               el('button', {
                 class: 'btn small danger',
                 onclick: async () => {
-                  if (await confirmBox(`Удалить ${f.name} из списка друзей?`, 'Удалить')) {
+                  if (await confirmBox(`Remove ${f.name} from friends?`, 'Delete')) {
                     await removeFriend(f.uid);
                     renderNav();
                     renderPane();
                   }
                 },
-              }, 'Удалить')))));
+              }, 'Delete')))));
       }
     }
 
     pane.replaceChildren(
       el('div', { class: 'set-section' },
-        el('div', { class: 'set-section-title' }, 'Твоя визитка'),
-        el('p', { class: 'sp-muted' }, 'Передай этот код другу — он сможет добавить тебя без регистрации и серверов. При совместной игре визитки обновляются автоматически.'),
+        el('div', { class: 'set-section-title' }, 'Your card'),
+        el('p', { class: 'sp-muted' }, 'Share this code with a friend - they can add you with no accounts or servers. Cards update automatically when you play together.'),
         el('div', { class: 'friend-code-row' }, codeEl, copyBtn),
         myAddrIn),
       el('div', { class: 'set-section' },
-        el('div', { class: 'set-section-title' }, 'Добавить друга по коду'),
+        el('div', { class: 'set-section-title' }, 'Add friend by code'),
         el('div', { class: 'row' },
           el('div', { style: { flex: '1', minWidth: '220px' } }, importIn),
-          el('button', { class: 'btn primary', onclick: doImport }, 'Добавить'))),
+          el('button', { class: 'btn primary', onclick: doImport }, 'Add'))),
       el('div', { class: 'set-section' },
-        el('div', { class: 'set-section-title' }, `Мои друзья (${p.friends.length})`),
+        el('div', { class: 'set-section-title' }, `My friends (${p.friends.length})`),
         friendsList),
     );
   };
@@ -763,57 +764,57 @@ export function openProfileModal({ initialTab = 'overview', onJoin = null, onSwi
       const achCnt = Object.keys(pr.achievements || {}).length;
 
       cards.append(el('div', { class: 'prof-switch-card' + (active ? ' active' : '') },
-        el('div', { class: 'prof-switch-banner', style: { background: banner.css } },
+        el('div', { class: 'prof-switch-banner', style: { backgroundImage: banner.css } },
           renderAvatar(pr, { size: 54, showLevel: true }),
           el('div', { class: 'prof-switch-info' },
             el('div', { class: 'prof-switch-name', 'data-notr': '' }, pr.name),
             el('div', { class: 'prof-title-pill' }, titleObj.name)),
-          active ? el('span', { class: 'prof-active-tag' }, 'Активный') : null),
+          active ? el('span', { class: 'prof-active-tag' }, 'Active') : null),
         el('div', { class: 'prof-switch-foot' },
-          el('div', { class: 'sp-muted' }, `Уровень ${lv.level} · Пазлов: ${pr.stats?.puzzlesCompleted || 0} · Достижений: ${achCnt}`),
+          el('div', { class: 'sp-muted' }, `Level ${lv.level} · Puzzles: ${pr.stats?.puzzlesCompleted || 0} · Achievements: ${achCnt}`),
           el('div', { class: 'row' },
-            el('button', {
+            platform.caps.dataDir ? el('button', {
               class: 'btn small',
-              html: iconSvg('upload', 14) + '<span>Экспорт</span>',
+              html: iconSvg('upload', 14) + '<span>Export</span>',
               onclick: () => openExportProfileDialog(pr),
-            }),
+            }) : null,
             !active ? el('button', {
               class: 'btn primary small',
               disabled: inGame,
               onclick: async () => {
                 await switchProfile(pr.id);
-                toast(`Профиль переключён: ${pr.name}`, 'info', 2200);
+                toast(`Switched profile: ${pr.name}`, 'info', 2200);
                 onSwitch?.();
                 renderNav();
                 renderPane();
               },
-            }, 'Переключить') : null,
+            }, 'Switch') : null,
             list.length > 1 ? el('button', {
               class: 'btn small danger',
               disabled: inGame,
               onclick: async () => {
-                if (await confirmBox(`Удалить профиль «${pr.name}» вместе со всеми его комнатами? Это действие нельзя отменить.`, 'Удалить')) {
+                if (await confirmBox(`Delete profile "${pr.name}" and all its rooms? This cannot be undone.`, 'Delete')) {
                   await deleteProfile(pr.id);
-                  toast(`Профиль «${pr.name}» удалён`, 'info', 2200);
+                  toast(`Profile "${pr.name}" deleted`, 'info', 2200);
                   onSwitch?.();
                   renderNav();
                   renderPane();
                 }
               },
-            }, 'Удалить') : null))));
+            }, 'Delete') : null))));
     }
 
     pane.replaceChildren(
       el('div', { class: 'set-section' },
         el('div', { class: 'prof-sec-head' },
           el('div', {},
-            el('div', { class: 'set-section-title' }, 'Профили на этом устройстве'),
-            el('div', { class: 'sp-muted' }, 'У каждого профиля свои комнаты, достижения, оформление и список друзей.')),
+            el('div', { class: 'set-section-title' }, 'Profiles on this device'),
+            el('div', { class: 'sp-muted' }, 'Each profile has its own rooms, achievements, appearance and friends list.')),
           el('div', { class: 'row' },
-            el('button', {
+            platform.caps.dataDir ? el('button', {
               class: 'btn',
               disabled: inGame,
-              html: iconSvg('download', 16) + '<span>Импорт</span>',
+              html: iconSvg('download', 16) + '<span>Import</span>',
               onclick: async () => {
                 try {
                   const res = await pickImportProfile();
@@ -824,21 +825,21 @@ export function openProfileModal({ initialTab = 'overview', onJoin = null, onSwi
                     renderPane();
                   });
                 } catch (e) {
-                  toast(e?.message || 'Не удалось прочитать файл профиля', 'error', 4000);
+                  toast(e?.message || 'Failed to read profile file', 'error', 4000);
                 }
               },
-            }),
+            }) : null,
             el('button', {
               class: 'btn primary',
               disabled: inGame,
-              html: iconSvg('userPlus', 16) + '<span>Новый профиль</span>',
+              html: iconSvg('userPlus', 16) + '<span>New profile</span>',
               onclick: () => openCreateProfileDialog(async () => {
                 onSwitch?.();
                 renderNav();
                 renderPane();
               }),
             }))),
-        inGame ? el('p', { class: 'sp-muted' }, 'Чтобы переключить, создать, импортировать или удалить профиль, выйди в список комнат.') : null,
+        inGame ? el('p', { class: 'sp-muted' }, 'Return to the room list to switch, create, import or delete a profile.') : null,
         cards),
     );
   };
@@ -857,7 +858,7 @@ export function openProfileModal({ initialTab = 'overview', onJoin = null, onSwi
   renderPane();
   const off = onProfile(() => { renderNav(); });
   const m = modal({
-    title: 'Профиль игрока',
+    title: 'Player profile',
     width: 920,
     cls: 'settings-modal profile-modal',
     body: el('div', { class: 'set-wrap' }, nav, pane),
@@ -868,7 +869,7 @@ export function openProfileModal({ initialTab = 'overview', onJoin = null, onSwi
 
 // ---------- Диалог создания нового профиля ----------
 function openCreateProfileDialog(onCreated) {
-  const nameIn = el('input', { class: 'input', placeholder: 'Имя игрока', maxlength: 24 });
+  const nameIn = el('input', { class: 'input', placeholder: 'Player name', maxlength: 24 });
   let color = PALETTE[Math.floor(Math.random() * 9)];
   let preset = AVATAR_PRESETS[Math.floor(Math.random() * AVATAR_PRESETS.length)].id;
 
@@ -896,22 +897,22 @@ function openCreateProfileDialog(onCreated) {
   render();
 
   const submit = async () => {
-    const name = nameIn.value.trim().slice(0, 24) || 'Игрок';
+    const name = nameIn.value.trim().slice(0, 24) || 'Player';
     await createProfile({ name, color, avatarPreset: preset });
-    toast(`Создан профиль: ${name}`, 'info', 2200);
+    toast(`Profile created: ${name}`, 'info', 2200);
     onCreated?.();
   };
 
   const m = modal({
-    title: 'Новый профиль',
+    title: 'New profile',
     width: 500,
     body: el('div', { class: 'settings' },
-      el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Имя игрока'), nameIn),
-      el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Цвет'), sw),
-      el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Аватар'), presets)),
+      el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Player name'), nameIn),
+      el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Colour'), sw),
+      el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Avatar'), presets)),
     buttons: [
-      { label: 'Отмена' },
-      { label: 'Создать', kind: 'primary', onClick: submit },
+      { label: 'Cancel' },
+      { label: 'Create', kind: 'primary', onClick: submit },
     ],
   });
   nameIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { submit(); m.close(); } });
@@ -920,17 +921,17 @@ function openCreateProfileDialog(onCreated) {
 
 // ---------- Диалог редактирования заметки и адреса друга ----------
 function openEditFriendDialog(friend, onSaved) {
-  const noteIn = el('input', { class: 'input', value: friend.note || '', maxlength: 120, placeholder: 'Например: играем по пятницам' });
-  const addrIn = el('input', { class: 'input', value: friend.lastAddress || '', maxlength: 120, placeholder: '26.12.34.56:47800 или ссылка' });
+  const noteIn = el('input', { class: 'input', value: friend.note || '', maxlength: 120, placeholder: 'E.g. Friday puzzle night' });
+  const addrIn = el('input', { class: 'input', value: friend.lastAddress || '', maxlength: 120, placeholder: '26.12.34.56:47800 or link' });
   modal({
     title: friend.name,
     width: 440,
     body: el('div', { class: 'settings' },
-      el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Заметка'), noteIn),
-      el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Адрес для быстрого подключения'), addrIn)),
+      el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Note'), noteIn),
+      el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Quick-connect address'), addrIn)),
     buttons: [
-      { label: 'Отмена' },
-      { label: 'Сохранить', kind: 'primary', onClick: async () => { await updateFriendMeta(friend.uid, { note: noteIn.value, lastAddress: addrIn.value }); onSaved?.(); } },
+      { label: 'Cancel' },
+      { label: 'Save', kind: 'primary', onClick: async () => { await updateFriendMeta(friend.uid, { note: noteIn.value, lastAddress: addrIn.value }); onSaved?.(); } },
     ],
   });
 }
@@ -955,30 +956,30 @@ export function openPlayerCardModal(player, game) {
 
   const actions = el('div', { class: 'row pcard-actions' });
   const m = modal({
-    title: 'Визитка игрока',
+    title: 'Player card',
     width: 440,
     cls: 'pcard-modal',
     body: el('div', { class: 'pcard' },
-      el('div', { class: 'prof-banner compact', style: { background: banner.css } },
+      el('div', { class: 'prof-banner compact', style: { backgroundImage: banner.css } },
         renderAvatar(card, { size: 68, showLevel: !!player.card }),
         el('div', { class: 'prof-hero-info' },
           el('div', { class: 'prof-hero-row' },
             el('div', { class: 'prof-name', 'data-notr': '' }, card.name),
-            player.host ? el('span', { class: 'tag' }, 'хозяин') : null,
-            isMe ? el('span', { class: 'tag' }, 'ты') : null),
+            player.host ? el('span', { class: 'tag' }, 'host') : null,
+            isMe ? el('span', { class: 'tag' }, 'you') : null),
           player.card ? el('span', { class: 'prof-title-pill' }, titleObj.name) : null,
           card.bio ? el('div', { class: 'prof-bio', 'data-notr': '' }, card.bio) : null)),
       card.showcase?.length ? el('div', { class: 'pcard-sec' }, renderShowcaseBadges(card.showcase)) : null,
       card.stats ? el('div', { class: 'prof-stats-grid compact' },
-        statItem('Пазлов', String(card.stats.puzzles || 0)),
-        statItem('Соединений', (card.stats.snaps || 0).toLocaleString('ru-RU')),
-        statItem('Время', fmtTime(card.stats.activeMs || 0)),
-        statItem('Достижений', `${card.stats.achievements || 0} / ${ACHIEVEMENTS.length}`),
-      ) : el('p', { class: 'sp-muted' }, 'Игрок использует старую версию без карточки профиля.'),
+        statItem('Puzzles', String(card.stats.puzzles || 0)),
+        statItem('Snaps', (card.stats.snaps || 0).toLocaleString('ru-RU')),
+        statItem('Time', fmtTime(card.stats.activeMs || 0)),
+        statItem('Achievements', `${card.stats.achievements || 0} / ${ACHIEVEMENTS.length}`),
+      ) : el('p', { class: 'sp-muted' }, 'This player uses an older version without a profile card.'),
       friendObj ? el('div', { class: 'pcard-friend-badge' },
         el('span', { html: iconSvg('check', 15) }),
-        el('span', {}, 'В твоём списке друзей'),
-        friendObj.coopSessions ? el('span', { class: 'sp-muted' }, `· Вместе: ${friendObj.coopSessions} игр`) : null) : null,
+        el('span', {}, 'In your friends list'),
+        friendObj.coopSessions ? el('span', { class: 'sp-muted' }, `· Together: ${friendObj.coopSessions} games`) : null) : null,
       actions),
   });
 
@@ -986,16 +987,16 @@ export function openPlayerCardModal(player, game) {
     actions.append(el('button', {
       class: 'btn primary wide',
       onclick: () => { m.close(); openProfileModal({ game }); },
-    }, 'Открыть мой профиль'));
+    }, 'Open my profile'));
   } else if (card.uid && !friendObj) {
     const btn = el('button', {
       class: 'btn primary wide',
-      html: iconSvg('userPlus', 16) + '<span>Добавить в друзья</span>',
+      html: iconSvg('userPlus', 16) + '<span>Add friend</span>',
       onclick: () => {
         C.send({ t: 'friendReq', to: player.id });
         btn.disabled = true;
-        btn.textContent = t('Запрос отправлен');
-        toast(`Запрос в друзья отправлен игроку ${player.name}`, 'info', 2500);
+        btn.textContent = t('Request sent');
+        toast(`Friend request sent to ${player.name}`, 'info', 2500);
       },
     });
     actions.append(btn);
@@ -1021,23 +1022,23 @@ export function showFriendRequestDialog(msg, game) {
     C.send({ t: 'friendRes', to: msg.from, accept });
     if (accept && msg.card?.uid) {
       await addOrUpdateFriend(msg.card, { address: game.joinAddress || '' });
-      toast(`${card.name} добавлен в друзья!`, 'info', 3000);
+      toast(`${card.name} added as a friend!`, 'info', 3000);
     }
   };
 
   modal({
-    title: 'Запрос в друзья',
+    title: 'Friend request',
     width: 400,
     body: el('div', { class: 'freq-dlg' },
-      el('div', { class: 'prof-banner compact', style: { background: banner.css } },
+      el('div', { class: 'prof-banner compact', style: { backgroundImage: banner.css } },
         renderAvatar(card, { size: 56, showLevel: true }),
         el('div', { class: 'prof-hero-info' },
           el('div', { class: 'prof-name', 'data-notr': '' }, card.name),
-          el('div', { class: 'prof-bio' }, 'хочет добавить тебя в друзья'))),
-      el('p', { class: 'sp-muted' }, 'После подтверждения вы обменяетесь визитками и сможете видеть совместную статистику.')),
+          el('div', { class: 'prof-bio' }, 'wants to add you as a friend'))),
+      el('p', { class: 'sp-muted' }, 'Once accepted, you\'ll exchange cards and track your co-op stats together.')),
     buttons: [
-      { label: 'Отклонить', onClick: () => reply(false) },
-      { label: 'Принять', kind: 'primary', onClick: () => reply(true) },
+      { label: 'Decline', onClick: () => reply(false) },
+      { label: 'Accept', kind: 'primary', onClick: () => reply(true) },
     ],
     onClose: () => { if (!answered) reply(false); },
   });
@@ -1046,9 +1047,9 @@ export function showFriendRequestDialog(msg, game) {
 // ---------- Экспорт и импорт профилей (.prprofile) ----------
 function fmtBytes(n) {
   const b = Math.max(0, Number(n) || 0);
-  if (b < 1024) return `${b} Б`;
-  if (b < 1024 * 1024) return `${(b / 1024).toFixed(b < 10 * 1024 ? 1 : 0)} КБ`;
-  return `${(b / (1024 * 1024)).toFixed(1)} МБ`;
+  if (b < 1024) return `${b} B`;
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(b < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(b / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function portOptionRow({ title, desc, checked, disabled = false, sub = false, meta = '', onChange }) {
@@ -1069,10 +1070,10 @@ function portOptionRow({ title, desc, checked, disabled = false, sub = false, me
 
 function renderPortRoomsSection({ rooms, selectedRooms, includeTimelines, onToggleRoom, onSelectAll, onSelectNone }) {
   const header = el('div', { class: 'port-rooms-head' },
-    el('span', { class: 'sp-muted' }, `Выбрано комнат: ${selectedRooms.size} из ${rooms.length}`),
+    el('span', { class: 'sp-muted' }, `Selected rooms: ${selectedRooms.size} of ${rooms.length}`),
     el('div', { class: 'row' },
-      el('button', { type: 'button', class: 'btn small ghost', onclick: onSelectAll }, 'Все'),
-      el('button', { type: 'button', class: 'btn small ghost', onclick: onSelectNone }, 'Ни одной')));
+      el('button', { type: 'button', class: 'btn small ghost', onclick: onSelectAll }, 'All'),
+      el('button', { type: 'button', class: 'btn small ghost', onclick: onSelectNone }, 'None')));
 
   const list = el('div', { class: 'port-rooms' });
   for (const r of rooms) {
@@ -1091,7 +1092,7 @@ function renderPortRoomsSection({ rooms, selectedRooms, includeTimelines, onTogg
         : el('div', { class: 'port-room-thumb empty', html: iconSvg('image', 16) }),
       el('div', { class: 'port-room-info' },
         el('div', { class: 'port-room-name', 'data-notr': '' }, r.name),
-        el('div', { class: 'sp-muted' }, `${r.pieces} дет. · ${pct}%`)),
+        el('div', { class: 'sp-muted' }, `${r.pieces} pcs · ${pct}%`)),
       el('span', { class: 'port-opt-meta' }, fmtBytes(size))));
   }
   return el('div', { class: 'port-rooms-wrap' }, header, list);
@@ -1102,11 +1103,12 @@ async function openExportProfileDialog(profile) {
   try {
     info = await getExportInfo(profile.id);
   } catch (e) {
-    toast(e?.message || 'Не удалось получить данные профиля', 'error', 3500);
+    toast(e?.message || 'Failed to load profile data', 'error', 3500);
     return;
   }
 
   const rooms = info.rooms || [];
+  const gal = info.gallery || { count: 0, packsCount: 0, totalBytes: 0 };
   const anyTimelines = rooms.some((r) => r.hasTimeline);
   const opts = {
     appearance: true,
@@ -1114,6 +1116,7 @@ async function openExportProfileDialog(profile) {
     friends: info.profile.friendsCount > 0,
     rooms: rooms.length > 0,
     timelines: anyTimelines,
+    gallery: gal.count > 0 || gal.packsCount > 0,
   };
   const selectedRooms = new Set(rooms.map((r) => r.id));
 
@@ -1126,6 +1129,7 @@ async function openExportProfileDialog(profile) {
     if (opts.appearance) total += info.sizes.appearanceBytes || 0;
     if (opts.progress) total += info.sizes.progressBytes || 0;
     if (opts.friends) total += info.sizes.friendsBytes || 0;
+    if (opts.gallery) total += gal.totalBytes || 0;
     if (opts.rooms) {
       for (const r of rooms) {
         if (!selectedRooms.has(r.id)) continue;
@@ -1143,57 +1147,67 @@ async function openExportProfileDialog(profile) {
     const roomsTlBytes = selectedRoomsArr.reduce((s, r) => s + Math.round((r.timelineBytes || 0) * 0.25), 0);
 
     const nodes = [
-      el('div', { class: 'prof-banner compact', style: { background: banner.css } },
+      el('div', { class: 'prof-banner compact', style: { backgroundImage: banner.css } },
         renderAvatar(profile, { size: 52, showLevel: true }),
         el('div', { class: 'prof-hero-info' },
           el('div', { class: 'prof-name', 'data-notr': '' }, profile.name),
-          el('div', { class: 'prof-bio' }, `Уровень ${info.profile.level} · Достижений: ${info.profile.achievementsCount} · Комнат: ${rooms.length}`))),
-      el('div', { class: 'set-section-title' }, 'Что включить в файл'),
+          el('div', { class: 'prof-bio' }, `Level ${info.profile.level} · Achievements: ${info.profile.achievementsCount} · Rooms: ${rooms.length}`))),
+      el('div', { class: 'set-section-title' }, 'What to include in the file'),
       el('div', { class: 'port-opts' },
         portOptionRow({
-          title: 'Оформление и аватар',
+          title: 'Appearance & avatar',
           desc: info.profile.hasCustomAvatar
-            ? 'Загруженная картинка аватара, описание, цвет, рамка, баннер, титул и витрина'
-            : 'Аватар, описание, цвет, рамка, баннер, титул и витрина',
+            ? 'Custom avatar image, bio, color, frame, banner, title and showcase'
+            : 'Avatar, bio, color, frame, banner, title and showcase',
           checked: opts.appearance,
           meta: fmtBytes(info.sizes.appearanceBytes),
           onChange: (v) => { opts.appearance = v; render(); },
         }),
         portOptionRow({
-          title: 'Уровень, достижения и статистика',
-          desc: `Опыт, полученные достижения (${info.profile.achievementsCount}), календарь активности и счётчики`,
+          title: 'Level, achievements & stats',
+          desc: `XP, unlocked achievements (${info.profile.achievementsCount}), activity calendar, and stats`,
           checked: opts.progress,
           meta: fmtBytes(info.sizes.progressBytes),
           onChange: (v) => { opts.progress = v; render(); },
         }),
         portOptionRow({
-          title: 'Список друзей',
+          title: 'Friends list',
           desc: info.profile.friendsCount
-            ? `Карточки друзей (${info.profile.friendsCount}), их аватары, заметки и сохранённые адреса`
-            : 'Список друзей пуст',
+            ? `Friend cards (${info.profile.friendsCount}), avatars, notes, and saved addresses`
+            : 'Friends list is empty',
           checked: opts.friends,
           disabled: !info.profile.friendsCount,
           meta: info.profile.friendsCount ? fmtBytes(info.sizes.friendsBytes) : '',
           onChange: (v) => { opts.friends = v; render(); },
         }),
         portOptionRow({
-          title: 'Комнаты и пазлы (с картинками)',
+          title: 'Rooms & puzzles (with images)',
           desc: rooms.length
-            ? 'Исходные изображения пазлов, обратные стороны, миниатюры и текущий прогресс сборки'
-            : 'У профиля нет комнат',
+            ? 'Original puzzle images, back sides, thumbnails and current assembly progress'
+            : 'This profile has no rooms',
           checked: opts.rooms,
           disabled: !rooms.length,
           meta: rooms.length ? fmtBytes(roomsImgBytes) : '',
           onChange: (v) => { opts.rooms = v; render(); },
         }),
         opts.rooms && anyTimelines ? portOptionRow({
-          title: 'Таймлапс-история комнат',
-          desc: 'Записи ходов для экспорта видео сборки',
+          title: 'Room timelapse history',
+          desc: 'Move logs for exporting assembly videos',
           checked: opts.timelines,
           sub: true,
           meta: fmtBytes(roomsTlBytes),
           onChange: (v) => { opts.timelines = v; render(); },
         }) : null,
+        portOptionRow({
+          title: 'Image gallery & packs',
+          desc: gal.count
+            ? `${gal.count} images, ${gal.packsCount} packs, tags and used history`
+            : 'Image gallery is empty',
+          checked: opts.gallery,
+          disabled: !gal.count && !gal.packsCount,
+          meta: gal.totalBytes ? fmtBytes(gal.totalBytes) : '',
+          onChange: (v) => { opts.gallery = v; render(); },
+        }),
       ),
     ];
 
@@ -1209,7 +1223,7 @@ async function openExportProfileDialog(profile) {
     }
 
     nodes.push(el('div', { class: 'port-summary-bar' },
-      el('span', { class: 'sp-muted' }, 'Примерный размер файла'),
+      el('span', { class: 'sp-muted' }, 'Estimated file size'),
       el('strong', {}, fmtBytes(estimateBytes()))));
 
     body.replaceChildren(...nodes);
@@ -1218,19 +1232,20 @@ async function openExportProfileDialog(profile) {
   render();
 
   const m = modal({
-    title: 'Экспорт профиля',
+    title: 'Export profile',
     width: 560,
     body,
     buttons: [
-      { label: 'Отмена' },
+      { label: 'Cancel' },
       {
-        label: 'Экспортировать...',
+        label: 'Export...',
         kind: 'primary',
         onClick: () => {
           if (busy) return false;
           const incRooms = opts.rooms && selectedRooms.size > 0;
-          if (!opts.appearance && !opts.progress && !opts.friends && !incRooms) {
-            toast('Выбери хотя бы один раздел для экспорта', 'error', 2600);
+          const incGal = opts.gallery && (gal.count > 0 || gal.packsCount > 0);
+          if (!opts.appearance && !opts.progress && !opts.friends && !incRooms && !incGal) {
+            toast('Select at least one section to export', 'error', 2600);
             return false;
           }
           busy = true;
@@ -1241,14 +1256,15 @@ async function openExportProfileDialog(profile) {
             rooms: incRooms,
             roomIds: incRooms ? [...selectedRooms] : [],
             timelines: incRooms && opts.timelines,
+            gallery: incGal,
           }).then((res) => {
             busy = false;
             if (!res || res.canceled) return;
             m.close();
-            toast(`Профиль экспортирован (${fmtBytes(res.size)})`, 'info', 3400);
+            toast(`Profile exported (${fmtBytes(res.size)})`, 'info', 3400);
           }).catch((e) => {
             busy = false;
-            toast(e?.message || 'Не удалось экспортировать профиль', 'error', 4000);
+            toast(e?.message || 'Failed to export profile', 'error', 4000);
           });
           return false;
         },
@@ -1260,16 +1276,18 @@ async function openExportProfileDialog(profile) {
 function openImportProfileDialog(token, summary, onImported) {
   const inc = summary.includes || {};
   const rooms = summary.rooms || [];
+  const gal = summary.gallery || { count: 0, packsCount: 0, totalBytes: 0 };
   const currentProfile = getProfile();
 
   let mode = 'new'; // 'new' | 'merge'
-  let newName = summary.profile?.name || 'Игрок';
+  let newName = summary.profile?.name || 'Player';
   const opts = {
     appearance: !!inc.appearance,
     progress: !!inc.progress,
     friends: !!inc.friends && (summary.profile?.friendsCount || 0) > 0,
     rooms: !!inc.rooms && rooms.length > 0,
     timelines: !!inc.timelines,
+    gallery: !!inc.gallery && (gal.count > 0 || gal.packsCount > 0),
   };
   const selectedRooms = new Set(rooms.map((r) => r.id));
 
@@ -1280,8 +1298,8 @@ function openImportProfileDialog(token, summary, onImported) {
   const render = () => {
     const expDate = summary.exportedAt ? fmtDate(summary.exportedAt) : '';
     const subParts = [];
-    if (inc.progress) subParts.push(`Уровень ${summary.profile.level}`);
-    if (rooms.length) subParts.push(`Комнат: ${rooms.length}`);
+    if (inc.progress) subParts.push(`Level ${summary.profile.level}`);
+    if (rooms.length) subParts.push(`Rooms: ${rooms.length}`);
     if (expDate) subParts.push(expDate);
     subParts.push(fmtBytes(summary.fileSize));
 
@@ -1292,29 +1310,29 @@ function openImportProfileDialog(token, summary, onImported) {
     }
 
     const nodes = [
-      el('div', { class: 'prof-banner compact', style: { background: banner.css } },
+      el('div', { class: 'prof-banner compact', style: { backgroundImage: banner.css } },
         renderAvatar(summary.profile, { size: 54, showLevel: !!inc.progress }),
         el('div', { class: 'prof-hero-info' },
-          el('div', { class: 'prof-name', 'data-notr': '' }, summary.profile?.name || 'Игрок'),
+          el('div', { class: 'prof-name', 'data-notr': '' }, summary.profile?.name || 'Player'),
           el('div', { class: 'prof-bio' }, ...subNodes))),
-      el('div', { class: 'set-section-title' }, 'Куда импортировать'),
+      el('div', { class: 'set-section-title' }, 'Import destination'),
       el('div', { class: 'port-mode' },
         el('button', {
           type: 'button',
           class: 'port-mode-btn' + (mode === 'new' ? ' on' : ''),
           onclick: () => { mode = 'new'; render(); },
         },
-          el('div', { class: 'port-mode-title' }, 'Создать новый профиль'),
-          el('div', { class: 'port-opt-desc' }, 'Отдельный профиль с переключением на него')),
+          el('div', { class: 'port-mode-title' }, 'Create new profile'),
+          el('div', { class: 'port-opt-desc' }, 'A separate profile and switch to it')),
         el('button', {
           type: 'button',
           class: 'port-mode-btn' + (mode === 'merge' ? ' on' : ''),
           disabled: !currentProfile,
           onclick: () => { mode = 'merge'; render(); },
         },
-          el('div', { class: 'port-mode-title' }, 'Объединить с текущим'),
+          el('div', { class: 'port-mode-title' }, 'Merge into current'),
           el('div', { class: 'port-opt-desc' }, currentProfile
-            ? el('span', {}, 'Добавить данные в ', el('b', { 'data-notr': '' }, currentProfile.name))
+            ? el('span', {}, 'Add data to ', el('b', { 'data-notr': '' }, currentProfile.name))
             : ''))),
     ];
 
@@ -1323,66 +1341,78 @@ function openImportProfileDialog(token, summary, onImported) {
         class: 'input',
         value: newName,
         maxlength: 24,
-        placeholder: 'Имя игрока',
+        placeholder: 'Player name',
         oninput: () => { newName = nameIn.value; },
       });
       nodes.push(el('div', { class: 'field' },
-        el('div', { class: 'field-label' }, 'Имя нового профиля'),
+        el('div', { class: 'field-label' }, 'New profile name'),
         nameIn));
     }
 
     nodes.push(
-      el('div', { class: 'set-section-title' }, 'Что импортировать'),
+      el('div', { class: 'set-section-title' }, 'What to import'),
       el('div', { class: 'port-opts' },
         portOptionRow({
-          title: 'Оформление и аватар',
+          title: 'Appearance & avatar',
           desc: inc.appearance
             ? (mode === 'merge'
-              ? 'Обновит картинку аватара, описание, рамку, баннер, титул и витрину'
-              : 'Картинка аватара, описание, цвет, рамка, баннер, титул и витрина')
-            : 'Не включено в файл',
+              ? 'Will update avatar image, bio, frame, banner, title and showcase'
+              : 'Avatar image, bio, color, frame, banner, title and showcase')
+            : 'Not included in file',
           checked: opts.appearance,
           disabled: !inc.appearance,
           onChange: (v) => { opts.appearance = v; render(); },
         }),
         portOptionRow({
-          title: 'Уровень, достижения и статистика',
+          title: 'Level, achievements & stats',
           desc: inc.progress
             ? (mode === 'merge'
-              ? `Объединит опыт, достижения (${summary.profile.achievementsCount}), статистику и календарь без потерь`
-              : `Уровень ${summary.profile.level}, достижения (${summary.profile.achievementsCount}), статистика и календарь`)
-            : 'Не включено в файл',
+              ? `Merges XP, achievements (${summary.profile.achievementsCount}), stats, and calendar without data loss`
+              : `Level ${summary.profile.level}, achievements (${summary.profile.achievementsCount}), stats, and calendar`)
+            : 'Not included in file',
           checked: opts.progress,
           disabled: !inc.progress,
           onChange: (v) => { opts.progress = v; render(); },
         }),
         portOptionRow({
-          title: 'Список друзей',
+          title: 'Friends list',
           desc: inc.friends && summary.profile.friendsCount
-            ? `Карточки друзей (${summary.profile.friendsCount}), их аватары, заметки и адреса`
-            : 'Не включено в файл',
+            ? `Friend cards (${summary.profile.friendsCount}), avatars, notes, and addresses`
+            : 'Not included in file',
           checked: opts.friends,
           disabled: !inc.friends || !summary.profile.friendsCount,
           onChange: (v) => { opts.friends = v; render(); },
         }),
         portOptionRow({
-          title: 'Комнаты и пазлы (с картинками)',
+          title: 'Rooms & puzzles (with images)',
           desc: inc.rooms && rooms.length
             ? (mode === 'merge'
-              ? 'Добавит выбранные пазлы с картинками к текущим комнатам без перезаписи'
-              : 'Исходные изображения пазлов, обратные стороны, миниатюры и прогресс сборки')
-            : 'Не включено в файл',
+              ? 'Will add selected puzzles with images to current rooms without overwriting'
+              : 'Original puzzle images, back sides, thumbnails and assembly progress')
+            : 'Not included in file',
           checked: opts.rooms,
           disabled: !inc.rooms || !rooms.length,
           onChange: (v) => { opts.rooms = v; render(); },
         }),
         opts.rooms && inc.timelines ? portOptionRow({
-          title: 'Таймлапс-история комнат',
-          desc: 'Записи ходов для экспорта видео сборки',
+          title: 'Room timelapse history',
+          desc: 'Move logs for exporting assembly videos',
           checked: opts.timelines,
           sub: true,
           onChange: (v) => { opts.timelines = v; render(); },
         }) : null,
+        portOptionRow({
+          title: 'Image gallery & packs',
+          desc: inc.gallery && (gal.count || gal.packsCount)
+            ? (mode === 'merge'
+              ? `Merges ${gal.count} images & ${gal.packsCount} packs (duplicates skipped automatically)`
+              : `${gal.count} images, ${gal.packsCount} packs, tags and used history`)
+            : 'Not included in file',
+          checked: opts.gallery,
+          disabled: !inc.gallery || (!gal.count && !gal.packsCount),
+          meta: gal.totalBytes ? fmtBytes(gal.totalBytes) : '',
+          onChange: (v) => { opts.gallery = v; render(); },
+        }),
       ),
     );
 
@@ -1403,25 +1433,26 @@ function openImportProfileDialog(token, summary, onImported) {
   render();
 
   const m = modal({
-    title: 'Импорт профиля',
+    title: 'Import profile',
     width: 560,
     body,
     buttons: [
-      { label: 'Отмена' },
+      { label: 'Cancel' },
       {
-        label: 'Импортировать',
+        label: 'Import',
         kind: 'primary',
         onClick: () => {
           if (busy) return false;
           const incRooms = opts.rooms && selectedRooms.size > 0;
-          if (mode === 'merge' && !opts.appearance && !opts.progress && !opts.friends && !incRooms) {
-            toast('Выбери хотя бы один раздел для импорта', 'error', 2600);
+          const incGal = opts.gallery && !!inc.gallery;
+          if (mode === 'merge' && !opts.appearance && !opts.progress && !opts.friends && !incRooms && !incGal) {
+            toast('Select at least one section to import', 'error', 2600);
             return false;
           }
           busy = true;
           importProfileFromToken(token, {
             mode,
-            name: mode === 'new' ? (newName.trim() || summary.profile?.name || 'Игрок') : undefined,
+            name: mode === 'new' ? (newName.trim() || summary.profile?.name || 'Player') : undefined,
             targetProfileId: mode === 'merge' ? currentProfile?.id : undefined,
             appearance: opts.appearance,
             progress: opts.progress,
@@ -1429,18 +1460,19 @@ function openImportProfileDialog(token, summary, onImported) {
             rooms: incRooms,
             roomIds: incRooms ? [...selectedRooms] : [],
             timelines: incRooms && opts.timelines,
+            gallery: incGal,
           }).then((res) => {
             busy = false;
             m.close();
             const imp = res?.imported;
             const msg = imp?.roomsCount
-              ? `Профиль импортирован: ${imp.profileName} (комнат: ${imp.roomsCount})`
-              : `Профиль импортирован: ${imp?.profileName || ''}`;
+              ? `Profile imported: ${imp.profileName} (rooms: ${imp.roomsCount})`
+              : `Profile imported: ${imp?.profileName || ''}`;
             toast(msg, 'info', 3400);
             onImported?.();
           }).catch((e) => {
             busy = false;
-            toast(e?.message || 'Не удалось импортировать профиль', 'error', 4000);
+            toast(e?.message || 'Failed to import profile', 'error', 4000);
           });
           return false;
         },

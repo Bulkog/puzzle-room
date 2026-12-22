@@ -1,57 +1,57 @@
 // Общая логика библиотеки пазлов: статусы, папки, теги, рейтинг контента (SFW/NSFW/NSFL), фильтрация и сортировка
 
 export const ROOM_STATUSES = [
-  { id: 'auto',      name: 'Авто (по прогрессу)', short: 'Авто',      icon: 'sparkle',     color: 'var(--muted)' },
-  { id: 'playing',   name: 'В процессе',          short: 'В процессе', icon: 'clock',       color: '#4da6ff' },
-  { id: 'planned',   name: 'Планирую',            short: 'В планах',   icon: 'bookmark',    color: '#b47cff' },
-  { id: 'onhold',    name: 'Отложен',             short: 'Отложен',    icon: 'pauseCircle', color: '#e9a84c' },
-  { id: 'completed', name: 'Закончен',            short: 'Закончен',   icon: 'checkCircle', color: '#52c480' },
-  { id: 'dropped',   name: 'Брошен',              short: 'Брошен',     icon: 'xCircle',     color: '#e05555' },
+  { id: 'auto',      name: 'Auto (by progress)', short: 'Auto',      icon: 'sparkle',     color: 'var(--muted)' },
+  { id: 'playing',   name: 'In progress',          short: 'In progress', icon: 'clock',       color: '#4da6ff' },
+  { id: 'planned',   name: 'Planned',            short: 'Planned',   icon: 'bookmark',    color: '#b47cff' },
+  { id: 'onhold',    name: 'On hold',             short: 'On hold',    icon: 'pauseCircle', color: '#e9a84c' },
+  { id: 'completed', name: 'Completed',            short: 'Completed',   icon: 'checkCircle', color: '#52c480' },
+  { id: 'dropped',   name: 'Dropped',              short: 'Dropped',     icon: 'xCircle',     color: '#e05555' },
 ];
 export const ROOM_STATUS_MAP = Object.assign(Object.create(null), Object.fromEntries(ROOM_STATUSES.map((s) => [s.id, s])));
 
 export const CONTENT_RATINGS = [
-  { id: 'sfw',  name: 'Обычный (SFW)', short: 'SFW',  color: '#52c480', desc: 'Подходит для всех, всегда видно открыто' },
-  { id: 'nsfw', name: 'NSFW',          short: 'NSFW', color: '#e98b3c', desc: 'Откровенный контент — можно размывать или скрывать' },
-  { id: 'nsfl', name: 'NSFL',          short: 'NSFL', color: '#e05555', desc: 'Шокирующий/жёсткий контент — можно размывать или скрывать' },
+  { id: 'sfw',  name: 'Regular (SFW)', short: 'SFW',  color: '#52c480', desc: 'Safe for everyone, always visible' },
+  { id: 'nsfw', name: 'NSFW',          short: 'NSFW', color: '#e98b3c', desc: 'Mature content - can be blurred or hidden' },
+  { id: 'nsfl', name: 'NSFL',          short: 'NSFL', color: '#e05555', desc: 'Graphic/extreme content - can be blurred or hidden' },
 ];
 export const CONTENT_RATING_MAP = Object.assign(Object.create(null), Object.fromEntries(CONTENT_RATINGS.map((r) => [r.id, r])));
 
 export const CONTENT_MODES = ['hide', 'blur', 'show'];
 
 export const FOLDER_ICONS = [
-  'folder', 'star', 'heart', 'crown', 'sparkle', 'image', 'shape', 'map', 'clock', 'lock',
+  'folder', 'download', 'star', 'heart', 'crown', 'sparkle', 'image', 'shape', 'map', 'clock', 'lock',
 ];
 
 export const SORT_FIELDS = [
-  { id: 'lastPlayedAt', name: 'По последней игре' },
-  { id: 'createdAt',    name: 'По дате добавления' },
-  { id: 'name',         name: 'По названию' },
-  { id: 'progress',     name: 'По прогрессу' },
-  { id: 'pieces',       name: 'По числу кусочков' },
-  { id: 'activeMs',     name: 'По времени сборки' },
-  { id: 'completedAt',  name: 'По дате завершения' },
+  { id: 'lastPlayedAt', name: 'Last played' },
+  { id: 'createdAt',    name: 'Date added' },
+  { id: 'name',         name: 'Name' },
+  { id: 'progress',     name: 'Progress' },
+  { id: 'pieces',       name: 'Piece count' },
+  { id: 'activeMs',     name: 'Play time' },
+  { id: 'completedAt',  name: 'Completion date' },
 ];
 
 export const GROUP_MODES = [
-  { id: 'none',   name: 'Без группировки' },
-  { id: 'status', name: 'По статусу' },
-  { id: 'folder', name: 'По папке' },
-  { id: 'size',   name: 'По размеру' },
+  { id: 'none',   name: 'No grouping' },
+  { id: 'status', name: 'By status' },
+  { id: 'folder', name: 'By folder' },
+  { id: 'size',   name: 'By size' },
 ];
 
 export const SIZE_BUCKETS = [
-  { id: 'all', name: 'Любой размер', min: 0,    max: Infinity },
-  { id: 'xs',  name: 'До 100 шт.',   min: 0,    max: 99 },
-  { id: 's',   name: '100–499 шт.',  min: 100,  max: 499 },
-  { id: 'm',   name: '500–999 шт.',  min: 500,  max: 999 },
-  { id: 'l',   name: '1000+ шт.',    min: 1000, max: Infinity },
+  { id: 'all', name: 'Any size', min: 0,    max: Infinity },
+  { id: 'xs',  name: 'Under 100 pcs',   min: 0,    max: 99 },
+  { id: 's',   name: '100–499 pcs',  min: 100,  max: 499 },
+  { id: 'm',   name: '500–999 pcs',  min: 500,  max: 999 },
+  { id: 'l',   name: '1000+ pcs',    min: 1000, max: Infinity },
 ];
 export const SIZE_BUCKET_MAP = Object.assign(Object.create(null), Object.fromEntries(SIZE_BUCKETS.map((b) => [b.id, b])));
 
 export const MAX_TAGS_PER_ROOM = 30;
 export const MAX_TAG_LENGTH = 40;
-export const MAX_FOLDERS = 50;
+export const MAX_FOLDERS = 150;
 
 export function defaultRoomMeta() {
   return {
@@ -77,6 +77,7 @@ export function defaultLibraryView() {
     onlyFlip: false,
     onlyBox: false,
     onlyRating: 'all',  // 'all' | 'sfw' | 'nsfw' | 'nsfl'
+    hideCompleted: false, // hide completed puzzles from 'all' pool
     nsfwMode: 'blur',   // 'hide' | 'blur' | 'show'
     nsflMode: 'blur',   // 'hide' | 'blur' | 'show'
     safeMode: false,    // мгновенно скрывает все NSFW и NSFL
@@ -140,16 +141,19 @@ export function sanitizeRoomMeta(raw) {
 
 export function sanitizeFolder(raw) {
   if (!raw || typeof raw !== 'object') return null;
-  const id = typeof raw.id === 'string' && /^[a-z0-9_-]{2,40}$/i.test(raw.id)
+  const id = typeof raw.id === 'string' && /^[a-z0-9_-]{2,48}$/i.test(raw.id)
     ? raw.id
     : null;
   const name = typeof raw.name === 'string' ? raw.name.trim().slice(0, 40) : '';
   if (!id || !name) return null;
-  const color = typeof raw.color === 'string' && /^#[0-9a-f]{6}$/i.test(raw.color)
+  const color = typeof raw.color === 'string' && /^#[0-9a-f]{3,8}$/i.test(raw.color)
     ? raw.color
     : '#e9a84c';
   const icon = FOLDER_ICONS.includes(raw.icon) ? raw.icon : 'folder';
-  return { id, name, color, icon };
+  const parentId = typeof raw.parentId === 'string' && /^[a-z0-9_-]{2,48}$/i.test(raw.parentId)
+    ? raw.parentId
+    : null;
+  return { id, name, color, icon, parentId };
 }
 
 export function sanitizeFolders(raw) {
@@ -163,7 +167,118 @@ export function sanitizeFolders(raw) {
     out.push(f);
     if (out.length >= MAX_FOLDERS) break;
   }
+  // Break invalid parent links and cycles
+  const byId = new Map(out.map((f) => [f.id, f]));
+  for (const f of out) {
+    if (!f.parentId || f.parentId === f.id || !byId.has(f.parentId)) {
+      f.parentId = null;
+      continue;
+    }
+    const chain = new Set([f.id]);
+    let cur = byId.get(f.parentId);
+    while (cur) {
+      if (chain.has(cur.id)) { f.parentId = null; break; }
+      chain.add(cur.id);
+      cur = cur.parentId ? byId.get(cur.parentId) : null;
+    }
+  }
   return out;
+}
+
+export function folderSubtreeIds(list = [], rootId) {
+  const out = new Set();
+  if (!rootId) return out;
+  out.add(rootId);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const f of list || []) {
+      if (f?.parentId && out.has(f.parentId) && !out.has(f.id)) {
+        out.add(f.id);
+        changed = true;
+      }
+    }
+  }
+  return out;
+}
+
+export function folderDisplayPath(list = [], id) {
+  const byId = new Map((list || []).map((f) => [f.id, f]));
+  const parts = [];
+  const seen = new Set();
+  let cur = byId.get(id);
+  while (cur && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    parts.unshift(cur.name);
+    cur = cur.parentId ? byId.get(cur.parentId) : null;
+  }
+  return parts.join(' / ');
+}
+
+/**
+ * Pure immutable tree reorder / re-parent helper used for both Puzzle folders and Gallery packs.
+ * position: 'before' | 'after' | 'inside' | 'root_end'
+ */
+export function reorderTreeNode(list = [], dragId, targetId, position = 'after') {
+  if (!dragId || !Array.isArray(list)) return list;
+  const items = list.map((x) => ({ ...x }));
+  const dragIdx = items.findIndex((x) => x.id === dragId);
+  if (dragIdx < 0) return list;
+
+  if (position === 'root_end') {
+    const [node] = items.splice(dragIdx, 1);
+    node.parentId = null;
+    items.push(node);
+    return items;
+  }
+
+  if (!targetId || targetId === dragId) return list;
+  const subtree = folderSubtreeIds(items, dragId);
+  if (subtree.has(targetId)) return list; // prevent dropping a folder into its own descendant
+
+  const [node] = items.splice(dragIdx, 1);
+  const tIdx = items.findIndex((x) => x.id === targetId);
+  if (tIdx < 0) return list;
+  const target = items[tIdx];
+
+  if (position === 'inside') {
+    node.parentId = target.id;
+    // Insert right after the last existing child of target (or directly after target)
+    let insertAt = tIdx + 1;
+    const tSub = folderSubtreeIds(items, target.id);
+    while (insertAt < items.length && tSub.has(items[insertAt].id)) insertAt++;
+    items.splice(insertAt, 0, node);
+  } else if (position === 'before') {
+    node.parentId = target.parentId || null;
+    items.splice(tIdx, 0, node);
+  } else {
+    node.parentId = target.parentId || null;
+    items.splice(tIdx + 1, 0, node);
+  }
+  return items;
+}
+
+/**
+ * Move a folder/pack up (-1) or down (+1) among its siblings sharing the same parentId.
+ */
+export function moveTreeNodeStep(list = [], id, dir = -1) {
+  if (!id || !Array.isArray(list) || !dir) return list;
+  const items = list.map((x) => ({ ...x }));
+  const idx = items.findIndex((x) => x.id === id);
+  if (idx < 0) return list;
+  const pid = items[idx].parentId || null;
+  const sibIndices = [];
+  for (let i = 0; i < items.length; i++) {
+    if ((items[i].parentId || null) === pid) sibIndices.push(i);
+  }
+  const pos = sibIndices.indexOf(idx);
+  const swapPos = pos + (dir < 0 ? -1 : 1);
+  if (pos < 0 || swapPos < 0 || swapPos >= sibIndices.length) return list;
+  const otherIdx = sibIndices[swapPos];
+  const tmp = items[idx];
+  items[idx] = items[otherIdx];
+  items[otherIdx] = tmp;
+  return items;
 }
 
 export function effectiveRoomStatus(room) {
@@ -195,7 +310,11 @@ function wildcardRegex(pattern) {
   return new RegExp(`^${esc}$`, 'i');
 }
 
-function matchBooruTerm(term, tags, hay, words) {
+function matchBooruTerm(term, tags, hay, words, rating = 'sfw') {
+  if (term.startsWith('rating:')) {
+    const target = term.slice(7);
+    return rating === target || (target === 'safe' && rating === 'sfw');
+  }
   if (term.includes('*')) {
     const re = wildcardRegex(term);
     if (tags.some((t) => re.test(t))) return true;
@@ -206,7 +325,11 @@ function matchBooruTerm(term, tags, hay, words) {
   return hay.includes(term);
 }
 
-function matchBooruExclude(term, tags, words) {
+function matchBooruExclude(term, tags, words, rating = 'sfw') {
+  if (term.startsWith('rating:')) {
+    const target = term.slice(7);
+    return rating === target || (target === 'safe' && rating === 'sfw');
+  }
   if (term.includes('*')) {
     const re = wildcardRegex(term);
     return tags.some((t) => re.test(t)) || words.some((w) => re.test(w));
@@ -242,16 +365,17 @@ export function matchesSearch(room, parsed) {
   if (!incTerms.length && !orTerms.length && !excTerms.length) return true;
 
   const tags = room?.meta?.tags || [];
+  const rating = room?.meta?.rating || 'sfw';
   const hay = [room?.name || '', room?.meta?.note || '', tags.join(' ')].join(' ').toLowerCase();
   const words = hay.split(/\s+/).filter(Boolean);
 
   for (const t of excTerms) {
-    if (matchBooruExclude(t, tags, words)) return false;
+    if (matchBooruExclude(t, tags, words, rating)) return false;
   }
   for (const t of incTerms) {
-    if (!matchBooruTerm(t, tags, hay, words)) return false;
+    if (!matchBooruTerm(t, tags, hay, words, rating)) return false;
   }
-  if (orTerms.length && !orTerms.some((t) => matchBooruTerm(t, tags, hay, words))) {
+  if (orTerms.length && !orTerms.some((t) => matchBooruTerm(t, tags, hay, words, rating))) {
     return false;
   }
   return true;
@@ -278,6 +402,9 @@ export function countActiveFilters(view = {}) {
 export function filterAndSortRooms(rooms = [], viewInput = {}, folders = []) {
   const view = { ...defaultLibraryView(), ...viewInput };
   const validFolderIds = new Set((folders || []).map((f) => f.id));
+  const folderFilterSet = (view.folderId && view.folderId !== 'all' && view.folderId !== 'none')
+    ? folderSubtreeIds(folders, view.folderId)
+    : null;
   const parsed = parseSearchQuery(view.search);
   const incTags = Array.isArray(view.includeTags) ? view.includeTags : [];
   const excTags = Array.isArray(view.excludeTags) ? view.excludeTags : [];
@@ -296,14 +423,16 @@ export function filterAndSortRooms(rooms = [], viewInput = {}, folders = []) {
     const effStatus = effectiveRoomStatus(r);
     if (view.status && view.status !== 'all') {
       if (effStatus !== view.status) continue;
+    } else if (view.hideCompleted && effStatus === 'completed') {
+      continue;
     }
 
-    // Папка
+    // Папка (выбор родительской папки включает все вложенные подпапки)
     const roomFolder = r.meta?.folderId && validFolderIds.has(r.meta.folderId) ? r.meta.folderId : null;
     if (view.folderId === 'none') {
       if (roomFolder !== null) continue;
-    } else if (view.folderId && view.folderId !== 'all') {
-      if (roomFolder !== view.folderId) continue;
+    } else if (folderFilterSet) {
+      if (!roomFolder || !folderFilterSet.has(roomFolder)) continue;
     }
 
     // Теги
@@ -394,7 +523,7 @@ export function groupRooms(rooms = [], groupBy = 'none', folders = []) {
       if (items?.length) out.push({ key: f.id, title: f.name, color: f.color, icon: f.icon, rawTitle: true, items });
     }
     const none = groups.get('__none__');
-    if (none?.length) out.push({ key: '__none__', title: 'Без папки', icon: 'folder', items: none });
+    if (none?.length) out.push({ key: '__none__', title: 'No folder', icon: 'folder', items: none });
     return out;
   }
 
@@ -419,6 +548,7 @@ export function groupRooms(rooms = [], groupBy = 'none', folders = []) {
 // Счётчики для левой панели (учитывают скрытые NSFW/NSFL, чтобы ничего лишнего не «светилось»)
 export function collectLibraryCounts(rooms = [], view = {}, folders = []) {
   const validFolderIds = new Set((folders || []).map((f) => f.id));
+  const byId = new Map((folders || []).map((f) => [f.id, f]));
   const status = { all: 0, playing: 0, planned: 0, onhold: 0, completed: 0, dropped: 0 };
   const folder = { all: 0, none: 0 };
   for (const f of folders || []) folder[f.id] = 0;
@@ -439,8 +569,17 @@ export function collectLibraryCounts(rooms = [], view = {}, folders = []) {
     const st = effectiveRoomStatus(r);
     if (st in status) status[st]++;
     const fid = r.meta?.folderId && validFolderIds.has(r.meta.folderId) ? r.meta.folderId : null;
-    if (fid) folder[fid]++;
-    else folder.none++;
+    if (fid) {
+      const seen = new Set();
+      let cur = fid;
+      while (cur && !seen.has(cur)) {
+        seen.add(cur);
+        folder[cur] = (folder[cur] || 0) + 1;
+        cur = byId.get(cur)?.parentId || null;
+      }
+    } else {
+      folder.none++;
+    }
   }
 
   return { status, folder, hiddenSensitive, totalNsfw, totalNsfl };
