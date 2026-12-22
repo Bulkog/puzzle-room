@@ -348,6 +348,7 @@ const BUILD = {
         row('Maximum zoom', segmented('maxZoom', [[2, 'Normal'], [4, 'Strong'], [8, 'Very strong']])),
         row('Wheel while holding pieces', segmented('wheelDuringDrag', [['zoom', 'Zoom'], ['rotate', 'Rotate']])),
         row('Drag threshold', slider('dragThreshold', 1, 12, 1, (v) => v + ' px'), 'Pixels of movement before a click becomes a drag'),
+        row('Tap to move pieces (touch)', toggle('touchTapPlace'), 'Tap a piece to select it, then tap anywhere on the table to teleport and snap it there'),
       ),
       section('Keyboard',
         row('Table navigation keys', segmented('keyNavMode', [['wasd', 'Smooth pan (rebindable)'], ['zones', '9-zone jump'], ['off', 'Off']]), 'Pan keys (W/A/S/D) and rotate keys (Q/E) can all be remapped in Keybindings · Shift pans faster'),

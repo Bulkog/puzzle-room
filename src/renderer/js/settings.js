@@ -175,6 +175,7 @@ export const DEFAULTS = {
   smallOnTop: true,
   // ещё управление
   dragThreshold: 3,
+  touchTapPlace: false,  // tap a piece then tap destination to move/snap it on touch screens
   wheelDuringDrag: 'zoom', // zoom | rotate
   keymap: {},
   zoneKeymap: {},

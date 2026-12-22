@@ -908,12 +908,43 @@ export class Game {
       mode: 'pinch',
       id1: t1.identifier,
       id2: t2.identifier,
+      mx0: mx,
+      my0: my,
       prevMx: mx,
       prevMy: my,
       dist0: dist,
       prevDist: dist,
       pinchActive: false,
     };
+  }
+
+  _teleportSelectionTo(v, w) {
+    const C = this.client;
+    const ids = [...this.selection].filter((id) => {
+      const g = C.group(id);
+      return g && !g.locked && g.table === v.table;
+    });
+    if (!ids.length) return false;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const id of ids) {
+      const g = C.group(id);
+      const b = C.groupWorldBox(g);
+      x0 = Math.min(x0, b.x0); y0 = Math.min(y0, b.y0);
+      x1 = Math.max(x1, b.x1); y1 = Math.max(y1, b.y1);
+    }
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    const dx = w.x - cx, dy = w.y - cy;
+    const items = ids.map((id) => {
+      const g = C.group(id);
+      return { gid: id, x: g.x + dx, y: g.y + dy, rot: g.rot };
+    });
+    this.markLocalActivity();
+    this.lastSnapPoint = { x: w.x, y: w.y, table: v.table };
+    this.selection.clear();
+    this.applyPlace(items, { snap: true, animate: { dur: 210, stagger: 0 } });
+    sfx.drop();
+    this.dirty();
+    return true;
   }
 
   onTouchStart(v, e) {
@@ -969,18 +1000,28 @@ export class Game {
       const inSel = this.selection.has(g.id);
       const group = inSel ? [...this.selection].filter((id) => C.group(id)?.table === v.table) : [g.id];
       const sx = t0.clientX, sy = t0.clientY;
-      // Wait briefly (70ms or 8px drag) before firing grab+sound so 2-finger pinch on a pile stays silent & clean!
+      // Never auto-grab on a timer: only start dragging once 1 finger actually moves (>7px),
+      // so resting a finger or placing 2 fingers on a pile NEVER grabs or makes a pick sound!
       this.touch = {
         view: v, mode: 'pending_drag', id1: t0.identifier,
-        sx, sy, w, g, group, inSel, t0: performance.now(),
+        sx, sy, w, g, group, inSel, t0: performance.now(), longOpened: false,
       };
       this._clearTouchPending();
-      this._touchDragTimer = setTimeout(() => this._commitPendingTouchDrag(), 70);
+      this._clearTouchLong();
+      this._touchLongTimer = setTimeout(() => {
+        if (!this.touch || this.touch.mode !== 'pending_drag') return;
+        this.touch.longOpened = true;
+        this.selection.clear();
+        if (C.group(g.id)) this.selection.add(g.id);
+        this.dirty();
+        this.openContextMenu(v, { clientX: sx, clientY: sy }, { forSelection: true });
+      }, 480);
       return;
     }
 
     // Empty board or locked piece -> 1-finger pan + long-press context menu
-    if (!hit && this.selection.size) { this.selection.clear(); this.dirty(); }
+    // In Tap-to-Place mode keep selection alive so user can pan/zoom before tapping destination!
+    if (!hit && this.selection.size && !getSettings().touchTapPlace) { this.selection.clear(); this.dirty(); }
     const sx = t0.clientX, sy = t0.clientY;
     this.touch = {
       view: v, mode: 'pan', id1: t0.identifier,
@@ -1003,7 +1044,8 @@ export class Game {
     if (T.mode === 'pending_drag') {
       const t1 = this._findTouch(touches, T.id1);
       if (!t1) return;
-      if (Math.hypot(t1.clientX - T.sx, t1.clientY - T.sy) > 8) {
+      if (Math.hypot(t1.clientX - T.sx, t1.clientY - T.sy) > 7) {
+        this._clearTouchLong();
         this._commitPendingTouchDrag(t1.clientX, t1.clientY);
         this.dirty();
         this.sendDrag();
@@ -1018,15 +1060,20 @@ export class Game {
       const mx = (t1.clientX + t2.clientX) / 2;
       const my = (t1.clientY + t2.clientY) / 2;
       const dist = Math.max(12, Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY));
-      // Smooth incremental pan (zero wobble when sliding 2 fingers together)
+      // Smooth incremental pan (locked zoom while sliding 2 fingers together)
       v.cam.x -= (mx - T.prevMx) / v.cam.zoom;
       v.cam.y -= (my - T.prevMy) / v.cam.zoom;
-      // Unlock zoom only after intentional pinch distance change (>14px)
-      if (!T.pinchActive && Math.abs(dist - T.dist0) >= 14) {
-        T.pinchActive = true;
-        T.prevDist = dist;
+      // Only unlock zoom on clear intentional pinch/spread (prevents accidental zoom during 2-finger pan)
+      if (!T.pinchActive) {
+        const dDist = Math.abs(dist - T.dist0);
+        const ratioDelta = Math.abs(dist / Math.max(12, T.dist0) - 1);
+        const panDist = Math.hypot(mx - T.mx0, my - T.my0);
+        if ((dDist >= 26 && ratioDelta >= 0.14 && dDist >= panDist * 0.45) || dDist >= 48) {
+          T.pinchActive = true;
+          T.prevDist = dist;
+        }
       }
-      if (T.pinchActive) {
+      if (T.pinchActive && Math.abs(dist - T.prevDist) >= 1.5) {
         const before = v.toWorld(mx, my);
         const lim = v.zoomLimits();
         v.cam.zoom = Math.max(lim.min, Math.min(lim.max, v.cam.zoom * (dist / Math.max(12, T.prevDist))));
@@ -1172,13 +1219,30 @@ export class Game {
     if (T.mode === 'pending_drag') {
       if (this._findTouch(touches, T.id1)) return;
       this._clearTouchPending();
-      const { g, group } = T;
+      this._clearTouchLong();
+      const { g, group, w, longOpened } = T;
       this.touch = null;
-      if (canceled) return;
+      if (canceled || longOpened) return;
       const cur = this.client.group(g.id);
       if (!cur) return;
       if (cur.flipped && cur.pieces.length === 1) {
         this.flip([cur.id]);
+        return;
+      }
+      if (getSettings().touchTapPlace) {
+        if (this.selection.size > 0) {
+          if (this.selection.has(cur.id)) {
+            if (this.opt.rotation && getSettings().clickRotate !== false) this.rotate([...this.selection], 1);
+            else { this.selection.clear(); this.dirty(); }
+          } else {
+            this._teleportSelectionTo(v, w);
+          }
+        } else {
+          this.selection.clear();
+          this.selection.add(cur.id);
+          sfx.pick();
+          this.dirty();
+        }
         return;
       }
       if (this.opt.rotation && getSettings().clickRotate !== false) {
@@ -1225,7 +1289,13 @@ export class Game {
     if (T.mode === 'pan') {
       if (this._findTouch(touches, T.id1)) return;
       this._clearTouchLong();
+      const wasTap = !canceled && !T.moved && !T.longOpened;
+      const sx = T.sx, sy = T.sy;
       this.touch = null;
+      if (wasTap && getSettings().touchTapPlace && this.selection.size > 0) {
+        v.updateBounds();
+        this._teleportSelectionTo(v, v.toWorld(sx, sy));
+      }
     }
   }
 
@@ -1358,6 +1428,12 @@ export class Game {
         this._setMobFabOpen(false);
         if (this.touchSelectMode) toast('Drag on board to select pieces', 'info', 2000);
       }, { active: this.touchSelectMode, show: rectAllowed }),
+      item('send', 'Tap move', () => {
+        const next = !getSettings().touchTapPlace;
+        setSettings({ touchTapPlace: next });
+        this._setMobFabOpen(false);
+        toast(next ? 'Tap-to-move enabled: tap piece, then tap destination' : 'Tap-to-move disabled', 'info', 2200);
+      }, { active: !!getSettings().touchTapPlace }),
       item('undo', 'Undo', () => this.undo()),
       item('edges', 'Edges', () => this.toggleEdges(), { active: this.edgesOnly, show: !o.noEdgeHighlight }),
       item('image', 'Reference', () => { this.togglePreview(); this._setMobFabOpen(false); }, { active: !!this.preview?.isOpen(), show: !o.noPreview }),
@@ -2286,6 +2362,12 @@ export class Game {
       { icon: 'user', label: 'Profile', action: () => openProfileModal({ game: this }) },
       '-',
       { icon: 'eyeOff', label: getSettings().hudAutoHide ? 'Disable auto-hide' : 'Auto-hide toolbars', action: () => this.toggleHudAutoHide() },
+      { icon: 'send', label: getSettings().touchTapPlace ? 'Disable tap-to-move' : 'Tap-to-move pieces', action: () => {
+        const next = !getSettings().touchTapPlace;
+        setSettings({ touchTapPlace: next });
+        this._updateMobileFab?.();
+        toast(next ? 'Tap-to-move enabled: tap piece, then tap destination' : 'Tap-to-move disabled', 'info', 2200);
+      } },
       { icon: 'eye', label: this.zen ? 'Exit Zen mode' : 'Zen mode (hide UI)', action: () => this.toggleZen() },
       { icon: 'expand', label: 'Full screen', action: () => platform.toggleFullscreen() },
       '-',
