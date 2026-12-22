@@ -376,6 +376,7 @@ public class MainActivity extends Activity {
         if (target == null || target.trim().isEmpty()) {
             return textResponse(400, "Bad Request", "Missing url");
         }
+        String auth = reqUri.getQueryParameter("auth");
         String ref = reqUri.getQueryParameter("ref");
 
         HttpURLConnection conn = null;
@@ -393,6 +394,9 @@ public class MainActivity extends Activity {
                 conn.setRequestMethod("GET");
                 conn.setRequestProperty("User-Agent", "PuzzleRoom/" + APP_VERSION + " (Android)");
                 conn.setRequestProperty("Accept", "*/*");
+                if (auth != null && !auth.isEmpty() && hop == 0) {
+                    conn.setRequestProperty("Authorization", auth);
+                }
                 if (ref != null && !ref.isEmpty()) {
                     conn.setRequestProperty("Referer", ref);
                 }

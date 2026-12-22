@@ -54,10 +54,12 @@ export class Lobby {
     const saved = getSettings().libraryView;
     const v = {
       ...defaultLibraryView(),
+      status: 'playing', // start on "In progress"; "All puzzles" includes completed
+      hideCompleted: false,
       ...(saved && typeof saved === 'object' ? saved : {}),
     };
     if (window.innerWidth <= 820) v.sidebarOpen = false;
-    if (!SIDEBAR_STATUSES.some((s) => s.id === v.status)) v.status = 'all';
+    if (!SIDEBAR_STATUSES.some((s) => s.id === v.status)) v.status = 'playing';
     return v;
   }
 

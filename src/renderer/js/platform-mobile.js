@@ -179,9 +179,10 @@ async function makeThumbBlob(srcBlob, mime) {
 }
 
 // ---------- Native Android CORS-free HTTP fetch helper ----------
-function proxyUrl(targetUrl, { referer = '' } = {}) {
+function proxyUrl(targetUrl, { auth = '', referer = '' } = {}) {
   if (!hasAndroidBridge()) return targetUrl;
   const p = new URLSearchParams({ url: targetUrl });
+  if (auth) p.set('auth', auth);
   if (referer) p.set('ref', referer);
   return `${location.origin}/__fetch__?${p.toString()}`;
 }
@@ -1518,15 +1519,15 @@ export const mobilePlatform = {
     return { added, duplicates, errors, addedIds, itemIds };
   },
 
-  async galleryImportUrl(rawUrl, { packId = null } = {}) {
+  async galleryImportUrl(rawUrl, { packId = null, credentials = null } = {}) {
     await ensureGalleryLoaded();
-    const { imageUrl, referer, post } = await resolveImageUrl((url) => fetchJsonSafe(url), rawUrl);
+    const { imageUrl, referer, post } = await resolveImageUrl((url, opts) => fetchJsonSafe(url, opts), rawUrl, credentials);
     const bytes = await fetchBytesSafe(imageUrl, { referer });
     if (!sniffMime(bytes)) throw new Error('This link does not lead to a picture or a video');
     const res = await addGalleryBuffer(bytes, {
       filename: new URL(imageUrl).pathname.split('/').pop() || 'image.jpg',
       packId,
-      sidecar: { tags: post?.tags || [], rating: null, source: post?.source || String(rawUrl).trim().slice(0, 200) },
+      sidecar: { tags: post?.tags || [], rating: post?.rating || null, source: post?.source || String(rawUrl).trim().slice(0, 200) },
     });
     if (res.status === 'invalid') throw new Error('This link does not lead to a picture or a video');
     if (post) res.item.booruSource = post.site;
@@ -1659,7 +1660,7 @@ export const mobilePlatform = {
     await ensureGalleryLoaded();
     const { pendingIds, skippedAlreadyTagged, hintUrl } = pickItemsToTag(galData.items, ids, opts);
     if (!pendingIds.length) return { job: null, toScan: 0, skippedAlreadyTagged };
-    return { job: queue.addTagging(pendingIds, { hintUrl, skippedAlreadyTagged }), toScan: pendingIds.length, skippedAlreadyTagged };
+    return { job: queue.addTagging(pendingIds, { hintUrl, skippedAlreadyTagged, credentials: opts.credentials || null }), toScan: pendingIds.length, skippedAlreadyTagged };
   },
   async galleryBooruPause(id) { await ensureGalleryLoaded(); return queue.pause(id); },
   async galleryBooruResume(id) { await ensureGalleryLoaded(); return queue.resume(id); },

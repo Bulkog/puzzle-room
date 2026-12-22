@@ -54,10 +54,11 @@ export const THEMES = {
 export const DEFAULTS = {
   // профиль
   language: 'en',
-  defaultRulePreset: 'all',    // fair | normal | assisted | all
-  defaultCreateMode: 'exact',  // random | exact
-  showPuzzleNames: true,       // names on puzzle cards
+  defaultRulePreset: 'fair',   // fair | normal | assisted | all
+  defaultCreateMode: 'random', // random | exact
+  showPuzzleNames: false,      // show names on puzzle cards (off by default)
   showGalleryNames: false,     // show file names on gallery cards (off by default)
+  booruCreds: {},              // optional per-site API credentials for Booru downloads
   dismissedHolidays: [],
   nickname: '',
   color: '#e9a84c',
@@ -115,7 +116,7 @@ export const DEFAULTS = {
   maxZoom: 4,
   rotateWithClicks: true,
   clickRotate: true,       // клик по кусочку: ЛКМ - повернуть влево, ПКМ - вправо
-  keyNavMode: 'zones',     // zones (QWEASDZXC jump over the table, like on jiggie) | wasd (smooth pan) | off
+  keyNavMode: 'wasd',      // wasd (smooth pan) | zones (QWEASDZXC 9-zone jump) | off
   panSpeed: 1,             // smooth keyboard pan speed multiplier
   keyGrabMode: 'hold',     // hold (acts like LMB) | toggle (tap to pick / drop)
   // звук
@@ -235,7 +236,7 @@ export function getSettings() {
     }
     if ((cache.settingsRev || 0) < 6) {
       // лишнее из прошлых версий
-      for (const k of ['boardKeys', 'wasdRotateQE', 'booruCreds']) delete cache[k];
+      for (const k of ['boardKeys', 'wasdRotateQE']) delete cache[k];
       cache.settingsRev = 6;
     }
     const isMobileEnv = typeof window !== 'undefined' && !window.api && (!!window.AndroidBridge || /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent || ''));

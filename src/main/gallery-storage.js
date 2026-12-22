@@ -115,8 +115,8 @@ export class GalleryStorage {
     let saved = [];
     try { if (fs.existsSync(jobsFile)) saved = JSON.parse(fs.readFileSync(jobsFile, 'utf8')); } catch (e) { console.error('gallery queue', e); }
     return new BooruQueue({
-      fetchJson: (url) => fetchJson(url),
-      fetchBytes: (url) => fetchBytes(url, { maxBytes: MAX_IMPORT_BYTES }),
+      fetchJson: (url, opts) => fetchJson(url, opts),
+      fetchBytes: (url, opts) => fetchBytes(url, { maxBytes: MAX_IMPORT_BYTES, ...(opts || {}) }),
       knownMd5: () => new Set(this.data.items.map((x) => x.md5).filter(Boolean)),
       item: (id) => this.data.items.find((x) => x.id === id) || null,
       packFor: (job) => {
@@ -407,10 +407,10 @@ export class GalleryStorage {
     return { added, duplicates, errors, addedIds, itemIds };
   }
 
-  /** One picture by link: a board post (only if rated safe) or an ordinary picture address. */
-  async importFromUrl(rawUrl, { packId = null } = {}) {
+  /** One picture by link: board post (with tags & rating) or direct picture URL. */
+  async importFromUrl(rawUrl, { packId = null, credentials = null } = {}) {
     const dirBefore = this.dir;
-    const { imageUrl, referer, post } = await resolveImageUrl((url) => fetchJson(url), rawUrl);
+    const { imageUrl, referer, post } = await resolveImageUrl((url, opts) => fetchJson(url, opts), rawUrl, credentials);
     const buf = await fetchBytes(imageUrl, { maxBytes: MAX_IMPORT_BYTES, referer });
     if (this.dir !== dirBefore) throw new Error('The profile was switched during the download');
     if (!sniffMime(buf)) throw new Error('This link does not lead to a picture or a video');
@@ -418,7 +418,7 @@ export class GalleryStorage {
     try { filename = decodeURIComponent(path.posix.basename(new URL(imageUrl).pathname)) || filename; } catch {}
     const res = this._addOneBuffer(buf, {
       filename, packId,
-      sidecar: { tags: post?.tags || [], rating: null, source: post?.source || String(rawUrl).trim().slice(0, 200) },
+      sidecar: { tags: post?.tags || [], rating: post?.rating || null, source: post?.source || String(rawUrl).trim().slice(0, 200) },
     });
     if (res.status === 'invalid') throw new Error('This link does not lead to a picture or a video');
     if (post) res.item.booruSource = post.site;
@@ -554,6 +554,6 @@ export class GalleryStorage {
   enqueueBooruTag(ids = [], opts = {}) {
     const { pendingIds, skippedAlreadyTagged, hintUrl } = pickItemsToTag(this.data.items, ids, opts);
     if (!pendingIds.length) return { job: null, toScan: 0, skippedAlreadyTagged };
-    return { job: this.queue.addTagging(pendingIds, { hintUrl, skippedAlreadyTagged }), toScan: pendingIds.length, skippedAlreadyTagged };
+    return { job: this.queue.addTagging(pendingIds, { hintUrl, skippedAlreadyTagged, credentials: opts.credentials || null }), toScan: pendingIds.length, skippedAlreadyTagged };
   }
 }

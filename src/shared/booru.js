@@ -1,10 +1,6 @@
 // Art-board ("booru") downloads and tag lookup, shared by the desktop and Android backends.
-//
-// Safety policy, enforced here in code and not only in the UI:
-//  - only boards whose whole catalogue is the safe-for-work one are supported;
-//  - a post is used only when the board itself explicitly rates it as safe.
-//    An unknown, missing or ambiguous rating means "no";
-//  - there is no setting that turns this off.
+// Supports e621, Gelbooru, Danbooru, Rule34, Safebooru, e926, Yande.re and Konachan
+// with optional rating filter (any / sfw / nsfw) and optional per-site API credentials.
 // Zero Node/DOM dependencies: the caller passes in how to fetch things and where to store them.
 
 import {
@@ -13,9 +9,61 @@ import {
 
 const enc = encodeURIComponent;
 
-// `safe` lists the exact rating values this board uses for "safe". The letters mean different
-// things on different boards ("s" is "safe" on one and "sensitive" on another), so no shared table.
+function appendKeyParams(url, cred) {
+  if (!cred?.apiKey) return url;
+  const sep = url.includes('?') ? '&' : '?';
+  let q = `${sep}api_key=${enc(cred.apiKey)}`;
+  if (cred.userId) q += `&user_id=${enc(cred.userId)}`;
+  return url + q;
+}
+
+export function authHeaderForSite(site, cred) {
+  if (!cred?.login || !cred?.apiKey) return '';
+  if (site === 'e621' || site === 'e926' || site === 'danbooru') {
+    const raw = `${cred.login}:${cred.apiKey}`;
+    if (typeof btoa === 'function') return 'Basic ' + btoa(raw);
+    if (typeof Buffer !== 'undefined') return 'Basic ' + Buffer.from(raw, 'utf8').toString('base64');
+  }
+  return '';
+}
+
 const SITES = {
+  e621: {
+    name: 'e621', desc: 'Full archive, animations & rich tags',
+    hosts: ['e621.net', 'e6ai.net', 'static1.e621.net'],
+    safe: ['s'],
+    search: (tags, limit, page) => `https://e621.net/posts.json?tags=${enc(tags)}&limit=${limit}&page=${page}`,
+    post: (id) => `https://e621.net/posts/${id}.json`,
+    postId: (u) => u.pathname.match(/\/posts\/(\d+)/)?.[1],
+    maxTerms: 40, pause: 650,
+  },
+  gelbooru: {
+    name: 'Gelbooru', desc: 'Huge anime/art archive (API key optional)',
+    hosts: ['gelbooru.com'],
+    safe: ['general', 'safe'],
+    search: (tags, limit, page, cred) => appendKeyParams(`https://gelbooru.com/index.php?page=dapi&s=post&q=index&json=1&tags=${enc(tags)}&limit=${limit}&pid=${page - 1}`, cred),
+    post: (id, cred) => appendKeyParams(`https://gelbooru.com/index.php?page=dapi&s=post&q=index&json=1&id=${id}`, cred),
+    postId: (u) => u.searchParams.get('id'),
+    maxTerms: 40, pause: 250,
+  },
+  danbooru: {
+    name: 'Danbooru', desc: 'Curated illustrations & detailed tags',
+    hosts: ['danbooru.donmai.us', 'cdn.donmai.us', 'safebooru.donmai.us'],
+    safe: ['g'],
+    search: (tags, limit, page) => `https://danbooru.donmai.us/posts.json?tags=${enc(tags)}&limit=${limit}&page=${page}`,
+    post: (id) => `https://danbooru.donmai.us/posts/${id}.json`,
+    postId: (u) => u.pathname.match(/\/posts\/(\d+)/)?.[1],
+    maxTerms: 2, pause: 250,
+  },
+  rule34: {
+    name: 'Rule34', desc: 'Large adult archive (API key optional)',
+    hosts: ['rule34.xxx', 'api.rule34.xxx'],
+    safe: ['safe', 'general'],
+    search: (tags, limit, page, cred) => appendKeyParams(`https://api.rule34.xxx/index.php?page=dapi&s=post&q=index&json=1&tags=${enc(tags)}&limit=${limit}&pid=${page - 1}`, cred),
+    post: (id, cred) => appendKeyParams(`https://api.rule34.xxx/index.php?page=dapi&s=post&q=index&json=1&id=${id}`, cred),
+    postId: (u) => u.searchParams.get('id'),
+    maxTerms: 40, pause: 250,
+  },
   safebooru: {
     name: 'Safebooru', desc: 'Safe-for-work anime & art',
     hosts: ['safebooru.org'],
@@ -26,65 +74,64 @@ const SITES = {
     maxTerms: 20, pause: 150,
   },
   e926: {
-    name: 'e926', desc: 'Safe-for-work animal & character art',
-    hosts: ['e926.net'],
+    name: 'e926', desc: 'Safe-for-work e621 mirror',
+    hosts: ['e926.net', 'static1.e926.net'],
     safe: ['s'],
     search: (tags, limit, page) => `https://e926.net/posts.json?tags=${enc(tags)}&limit=${limit}&page=${page}`,
     post: (id) => `https://e926.net/posts/${id}.json`,
     postId: (u) => u.pathname.match(/\/posts\/(\d+)/)?.[1],
-    maxTerms: 20, pause: 600,
+    maxTerms: 40, pause: 600,
   },
-  danbooru: {
-    name: 'Danbooru (safe mirror)', desc: 'Illustrations rated "general"',
-    hosts: ['safebooru.donmai.us'],
-    safe: ['g'],
-    search: (tags, limit, page) => `https://safebooru.donmai.us/posts.json?tags=${enc(tags)}&limit=${limit}&page=${page}`,
-    post: (id) => `https://safebooru.donmai.us/posts/${id}.json`,
-    postId: (u) => u.pathname.match(/\/posts\/(\d+)/)?.[1],
-    maxTerms: 2, pause: 250,
+  yandere: {
+    name: 'Yande.re', desc: 'High-res anime art & scans',
+    hosts: ['yande.re'],
+    safe: ['s'],
+    search: (tags, limit, page) => `https://yande.re/post.json?tags=${enc(tags)}&limit=${limit}&page=${page}`,
+    post: (id) => `https://yande.re/post.json?tags=${enc('id:' + id)}`,
+    postId: (u) => u.pathname.match(/\/post\/show\/(\d+)/)?.[1],
+    maxTerms: 6, pause: 250,
   },
   konachan: {
-    name: 'Konachan.net', desc: 'Safe-for-work wallpapers',
-    hosts: ['konachan.net'],
+    name: 'Konachan', desc: 'High-res wallpapers',
+    hosts: ['konachan.com', 'konachan.net'],
     safe: ['s'],
-    search: (tags, limit, page) => `https://konachan.net/post.json?tags=${enc(tags)}&limit=${limit}&page=${page}`,
-    post: (id) => `https://konachan.net/post.json?tags=${enc('id:' + id)}`,
+    search: (tags, limit, page) => `https://konachan.com/post.json?tags=${enc(tags)}&limit=${limit}&page=${page}`,
+    post: (id) => `https://konachan.com/post.json?tags=${enc('id:' + id)}`,
     postId: (u) => u.pathname.match(/\/post\/show\/(\d+)/)?.[1],
     maxTerms: 6, pause: 250,
   },
 };
 
 export const BOORU_SITES = Object.entries(SITES).map(([id, s]) => ({ id, name: s.name, desc: s.desc }));
-export const BOORU_DEFAULT_SITE = 'safebooru';
-export const BOORU_MAX_LIMIT = 500;
-
-// Boards that mix in adult content: links from them are refused outright.
-const REFUSED_HOSTS = [
-  'e621.net', 'e6ai.net', 'gelbooru.com', 'danbooru.donmai.us', 'cdn.donmai.us', 'yande.re', 'konachan.com',
-  'rule34.xxx', 'rule34.us', 'rule34.paheal.net', 'rule34video.com', 'realbooru.com', 'xbooru.com', 'hypnohub.net',
-  'tbib.org', 'sankakucomplex.com', 'booru.org', 'nhentai.net', 'e-hentai.org', 'exhentai.org', 'hitomi.la',
-];
+export const BOORU_DEFAULT_SITE = 'e621';
+export const BOORU_MAX_LIMIT = 1000;
 
 const hostIs = (host, base) => host === base || host.endsWith('.' + base);
 const isMd5 = (s) => typeof s === 'string' && /^[0-9a-f]{32}$/.test(s);
 const VIDEO_EXTS = ['mp4', 'm4v', 'webm', 'mov', 'ogv'];
 
-export function isRefusedHost(host) {
-  const h = String(host || '').toLowerCase().replace(/\.$/, '');
-  // safebooru.donmai.us is the safe mirror; everything else on donmai.us is not
-  if (Object.values(SITES).some((s) => s.hosts.includes(h))) return false;
-  return REFUSED_HOSTS.some((b) => hostIs(h, b));
-}
+export function isRefusedHost() { return false; }
 
 export function isBooruSite(id) { return typeof id === 'string' && Object.hasOwn(SITES, id); }
 
-/** True only for a rating value that this very board uses for its safe category. */
+/** True when the board's rating value represents its safe/general category. */
 export function isSafeBooruRating(site, rating) {
   if (!isBooruSite(site) || typeof rating !== 'string') return false;
   return SITES[site].safe.includes(rating.trim().toLowerCase());
 }
 
-/** Normalizes one post of any supported board. `safe` says whether it may be used at all. */
+/** Normalizes a board rating + tags into gallery content rating: 'sfw' | 'nsfw' | 'nsfl'. */
+export function normalizeBooruRating(site, rawRating, tags = []) {
+  const fromTags = inferRatingFromTags(tags);
+  if (fromTags === 'nsfl') return 'nsfl';
+  const r = typeof rawRating === 'string' ? rawRating.trim().toLowerCase() : '';
+  if (!r) return fromTags;
+  if (isSafeBooruRating(site, r)) return fromTags === 'nsfw' ? 'nsfw' : 'sfw';
+  if (['e', 'explicit', 'q', 'questionable', 's', 'sensitive', 'nsfw'].includes(r)) return 'nsfw';
+  return fromTags;
+}
+
+/** Normalizes one post of any supported board. */
 export function parseBooruPost(site, post) {
   if (!isBooruSite(site) || !post || typeof post !== 'object') return null;
   const raw = [];
@@ -107,9 +154,9 @@ export function parseBooruPost(site, post) {
     for (const tk of words(post[f])) push(tk);
   }
 
-  // the check looks at every tag, before the list is cut to the gallery's limit
   const plain = raw.map((x) => x.toLowerCase());
-  const safe = isSafeBooruRating(site, post.rating) && inferRatingFromTags(plain) === 'sfw';
+  const rating = normalizeBooruRating(site, post.rating, plain);
+  const safe = rating === 'sfw' && isSafeBooruRating(site, post.rating);
 
   const src = typeof post.source === 'string' ? post.source : (Array.isArray(post.sources) ? post.sources[0] : '');
   const imageUrl = [
@@ -122,6 +169,7 @@ export function parseBooruPost(site, post) {
   return {
     id: post.id ? String(post.id) : '',
     site,
+    rating,
     safe,
     tags: sanitizeGalleryTags(raw),
     source: typeof src === 'string' ? src.trim().slice(0, 200) : '',
@@ -158,7 +206,7 @@ export function parseBooruUrl(rawUrl) {
     url: u.href,
     host,
     site,
-    refused: isRefusedHost(host),
+    refused: false,
     postId: pid && /^\d{1,12}$/.test(pid) ? pid : null,
     md5,
     isDirectImage: /\.(?:jpe?g|png|webp|gif|bmp|avif|mp4|webm|mov|m4v|ogv)$/i.test(u.pathname),
@@ -180,46 +228,52 @@ export function cleanBooruPackLabel(rawTags = '', site = '') {
 const SERVICE_TERM = /^(?:rating|order|sort|score|favcount|status|type|date|id|limit|user|pool):/i;
 
 // ---------- network ----------
-/** `fetchJson(url)` returns the parsed answer or null. Only safe posts are ever returned. */
-export async function lookupBooruPost(fetchJson, site, postId) {
+export async function lookupBooruPost(fetchJson, site, postId, cred = null) {
   if (!isBooruSite(site) || !/^\d{1,12}$/.test(String(postId || ''))) return null;
-  const json = await fetchJson(SITES[site].post(postId));
-  return parseBooruPosts(site, json).find((p) => p.safe) || null;
+  const auth = authHeaderForSite(site, cred);
+  const json = await fetchJson(SITES[site].post(postId, cred), auth ? { auth } : undefined);
+  return parseBooruPosts(site, json)[0] || null;
 }
 
-export async function lookupBooruMd5(fetchJson, md5, preferredSite = null) {
+export async function lookupBooruMd5(fetchJson, md5, preferredSite = null, creds = null) {
   if (!isMd5(md5)) return null;
   const ids = Object.keys(SITES);
   if (isBooruSite(preferredSite)) ids.sort((a, b) => (b === preferredSite) - (a === preferredSite));
   for (const id of ids) {
-    const json = await fetchJson(SITES[id].search('md5:' + md5, 1, 1));
+    const cred = creds?.[id] || null;
+    const auth = authHeaderForSite(id, cred);
+    const json = await fetchJson(SITES[id].search('md5:' + md5, 1, 1, cred), auth ? { auth } : undefined);
     // the board must confirm the hash: some answer an unknown query with unrelated posts
-    const hit = parseBooruPosts(id, json).find((p) => p.safe && p.md5 === md5 && p.tags.length);
+    const hit = parseBooruPosts(id, json).find((p) => p.md5 === md5 && p.tags.length);
     if (hit) return hit;
   }
   return null;
 }
 
 /**
- * What to download for a pasted link. Links to boards are resolved through the board's own API so
- * that the rating is always known; any other link is taken as an ordinary picture address.
+ * Resolves a pasted link: board post links fetch image + tags via API; direct image links
+ * also look up metadata if a board/MD5 is recognized, falling back to downloading the URL directly.
  */
-export async function resolveImageUrl(fetchJson, rawUrl) {
+export async function resolveImageUrl(fetchJson, rawUrl, creds = null) {
   const p = parseBooruUrl(rawUrl);
   if (!p) throw new Error('That does not look like a link to a picture');
-  if (p.refused) throw new Error('This site is not supported');
-  if (!p.site) return { imageUrl: p.url, referer: '', post: null };
+  if (!p.site) {
+    const post = p.md5 ? await lookupBooruMd5(fetchJson, p.md5, null, creds) : null;
+    return { imageUrl: p.url, referer: '', post };
+  }
+  const cred = creds?.[p.site] || null;
   const post = p.postId
-    ? await lookupBooruPost(fetchJson, p.site, p.postId)
-    : (p.md5 ? await lookupBooruMd5(fetchJson, p.md5, p.site) : null);
-  if (!post?.imageUrl) throw new Error('This post is not available or is not rated safe');
-  return { imageUrl: post.imageUrl, referer: p.url, post };
+    ? await lookupBooruPost(fetchJson, p.site, p.postId, cred)
+    : (p.md5 ? await lookupBooruMd5(fetchJson, p.md5, p.site, creds) : null);
+  if (post?.imageUrl) return { imageUrl: post.imageUrl, referer: p.url, post };
+  if (p.isDirectImage) return { imageUrl: p.url, referer: '', post };
+  throw new Error('Could not find a picture at this link');
 }
 
 // ---------- background queue ----------
 const splitTerms = (s) => String(s || '').trim().split(/[\s,]+/).filter(Boolean);
 
-/** Turns the dialog's options (or an old saved job) into a clean download job. */
+/** Turns the dialog's options into a clean download job. */
 export function createDownloadJob(id, opts = {}) {
   let site = String(opts.site || BOORU_DEFAULT_SITE).toLowerCase();
   let query = String(opts.tags || '').trim();
@@ -233,24 +287,25 @@ export function createDownloadJob(id, opts = {}) {
   const include = [];
   const exclude = new Set(splitTerms(opts.excludeTags).map((x) => x.replace(/^-+/, '').toLowerCase()).filter(Boolean));
   for (const tk of splitTerms(query)) {
-    if (/^[-~]?rating:/i.test(tk)) continue; // the rating is not up for discussion
     if (tk.startsWith('-')) { if (tk.length > 1) exclude.add(tk.slice(1).toLowerCase()); } else include.push(tk.slice(0, 80));
   }
   if (!include.length) throw new Error('Enter at least one tag or artist name');
-  const tags = include.slice(0, 20).join(' ');
+  const tags = include.slice(0, 30).join(' ');
   const packId = typeof opts.packId === 'string' && opts.packId ? opts.packId : null;
   let autoPackName = '';
   if (!packId && (opts.autoPackName || opts.useInbox)) {
     const n = String(opts.autoPackName || '').trim();
     autoPackName = (n && !/^https?:\/\//i.test(n) ? n : cleanBooruPackLabel(tags, site)).slice(0, 40);
   }
+  const ratingFilter = ['any', 'sfw', 'nsfw'].includes(opts.ratingFilter) ? opts.ratingFilter : 'any';
   const now = Date.now();
   return {
     id, kind: 'download', site, tags,
     excludeTags: [...exclude].slice(0, 40).join(' '),
     label: autoPackName || cleanBooruPackLabel(tags, site),
-    limit: Math.max(1, Math.min(BOORU_MAX_LIMIT, Math.round(Number(opts.limit)) || 50)),
+    limit: Math.max(1, Math.min(BOORU_MAX_LIMIT, Math.round(Number(opts.limit)) || 100)),
     mediaFilter: ['all', 'image', 'video'].includes(opts.mediaFilter) ? opts.mediaFilter : 'all',
+    ratingFilter,
     syncMode: opts.syncMode === 'new_only' ? 'new_only' : 'fill',
     packId, autoPackName,
     parentPackId: opts.parentPackId || (opts.useInbox ? 'pk_inbox' : null),
@@ -260,14 +315,17 @@ export function createDownloadJob(id, opts = {}) {
   };
 }
 
-/** Jobs read from disk: running ones become paused, jobs of dropped boards become errors. */
+/** Jobs read from disk: running ones become paused, unknown sites become errors. */
 export function restoreJobs(raw) {
   if (!Array.isArray(raw)) return [];
   return raw.slice(-40).filter((j) => j && typeof j === 'object' && typeof j.id === 'string').map((j) => {
-    const { _req, ratingFilter, likelyReencoded, ...job } = j;
+    const { _req, credentials, ...job } = j;
     if (job.status === 'running' || job.status === 'queued') { job.status = 'paused'; job.statusText = 'Paused'; }
-    if (job.kind === 'download' && !isBooruSite(job.site) && job.status !== 'done') {
-      job.status = 'error'; job.statusText = 'This site is not supported';
+    if (job.kind === 'download') {
+      if (!['any', 'sfw', 'nsfw'].includes(job.ratingFilter)) job.ratingFilter = 'any';
+      if (!isBooruSite(job.site) && job.status !== 'done') {
+        job.status = 'error'; job.statusText = 'This site is not supported';
+      }
     }
     if (job.kind === 'tag' && !Array.isArray(job.pendingIds)) job.pendingIds = [];
     return job;
@@ -276,7 +334,7 @@ export function restoreJobs(raw) {
 
 export function publicJob(j) {
   if (!j) return null;
-  const { _req, pendingIds, ...rest } = j;
+  const { _req, pendingIds, credentials, ...rest } = j;
   return { ...rest, pendingCount: Array.isArray(pendingIds) ? pendingIds.length : 0 };
 }
 
@@ -297,28 +355,37 @@ function failJob(job, e) {
   job.updatedAt = Date.now();
 }
 
+function matchesRatingFilter(post, filter) {
+  if (!filter || filter === 'any') return true;
+  if (filter === 'sfw') return post.rating === 'sfw';
+  if (filter === 'nsfw') return post.rating === 'nsfw' || post.rating === 'nsfl';
+  return true;
+}
+
 /**
  * Downloads posts for a job. `io` is what a backend provides:
- *   stale()                 - the profile was switched, stop touching anything
- *   fetchJson(url), fetchBytes(url)
- *   knownMd5()              - Set of hashes already in the gallery
- *   packFor(job)            - pack id for new pictures, created on first use
- *   add(bytes, meta)        - stores one file, returns { status, item }
- *   save(), saveJobs()      - persist the gallery / the queue
- *   emit(event)             - progress for the UI
+ *   stale()                        - the profile was switched, stop touching anything
+ *   fetchJson(url, opts), fetchBytes(url, opts)
+ *   knownMd5()                     - Set of hashes already in the gallery
+ *   packFor(job)                   - pack id for new pictures, created on first use
+ *   add(bytes, meta)               - stores one file, returns { status, item }
+ *   save(), saveJobs()             - persist the gallery / the queue
+ *   emit(event)                    - progress for the UI
  */
-export async function runDownloadJob(job, io) {
+export async function runDownloadJob(job, io, cred = null) {
   const cfg = SITES[job.site];
   if (!isBooruSite(job.site)) { failJob(job, new Error('This site is not supported')); return; }
   const stop = () => !!job._req || io.stale();
-  const include = splitTerms(job.tags).filter((x) => !/^[-~]?rating:/i.test(x));
+  const include = splitTerms(job.tags);
   const exclude = splitTerms(job.excludeTags);
   if (!include.length) { failJob(job, new Error('Enter at least one tag or artist name')); return; }
   const query = [...include, ...exclude.map((x) => '-' + x)].slice(0, cfg.maxTerms).join(' ');
   const banned = new Set(exclude);
   const known = io.knownMd5();
   const pageSize = 100;
-  const maxPages = Math.min(60, Math.ceil((job.limit * 4) / pageSize) + 10);
+  const maxPages = Math.min(80, Math.ceil((job.limit * 4) / pageSize) + 10);
+  const auth = authHeaderForSite(job.site, cred);
+  const reqOpts = auth ? { auth } : undefined;
   job.status = 'running';
   job.statusText = `Searching ${cfg.name}…`;
   io.emit(null);
@@ -326,7 +393,7 @@ export async function runDownloadJob(job, io) {
     while (job.downloaded < job.limit && job.page <= maxPages && !stop()) {
       job.statusText = `Fetching page ${job.page}…`;
       io.emit(null);
-      const json = await io.fetchJson(cfg.search(query, pageSize, job.page));
+      const json = await io.fetchJson(cfg.search(query, pageSize, job.page, cred), reqOpts);
       if (stop()) break;
       if (json == null && job.page === 1) throw new Error(`${cfg.name} did not answer`);
       const posts = parseBooruPosts(job.site, json);
@@ -335,7 +402,7 @@ export async function runDownloadJob(job, io) {
       for (const post of posts) {
         if (stop() || job.downloaded >= job.limit) break;
         const anim = post.isVideo || post.ext === 'gif' || post.tags.includes('meta:animated');
-        if (!post.safe || !post.imageUrl || !GALLERY_FILE_EXTS.has(post.ext)
+        if (!matchesRatingFilter(post, job.ratingFilter) || !post.imageUrl || !GALLERY_FILE_EXTS.has(post.ext)
           || (job.mediaFilter === 'image' && post.isVideo)
           || (job.mediaFilter === 'video' && !anim)
           || post.tags.some((x) => banned.has(x))) { job.skippedFilter++; continue; }
@@ -349,7 +416,7 @@ export async function runDownloadJob(job, io) {
             const res = await io.add(bytes, {
               filename: `${job.site}_${post.id || post.md5 || Date.now()}.${post.ext}`,
               packId: io.packFor(job),
-              sidecar: { tags: post.tags, rating: 'sfw', source: post.source },
+              sidecar: { tags: post.tags, rating: post.rating, source: post.source },
             });
             if (res.status === 'added') {
               res.item.booruSource = job.site;
@@ -384,8 +451,8 @@ export async function runDownloadJob(job, io) {
   }
 }
 
-/** Looks pictures up by file hash and adds the tags that were found. */
-export async function runTagJob(job, io) {
+/** Looks pictures up by file hash and adds the tags and rating that were found. */
+export async function runTagJob(job, io, creds = null) {
   const hint = job.hintUrl ? parseBooruUrl(job.hintUrl) : null;
   const hintMd5 = isMd5(String(job.hintUrl || '').toLowerCase()) ? job.hintUrl.toLowerCase() : hint?.md5;
   const stop = () => !!job._req || io.stale();
@@ -397,18 +464,18 @@ export async function runTagJob(job, io) {
       const item = io.item(job.pendingIds[0]);
       let found = null;
       if (item) {
-        if (hint?.site && hint.postId) found = await lookupBooruPost(io.fetchJson, hint.site, hint.postId);
+        if (hint?.site && hint.postId) found = await lookupBooruPost(io.fetchJson, hint.site, hint.postId, creds?.[hint.site]);
         for (const md5 of new Set([hintMd5, item.md5, item.md5FromName])) {
           if (found || stop()) break;
-          found = await lookupBooruMd5(io.fetchJson, md5, hint?.site);
+          found = await lookupBooruMd5(io.fetchJson, md5, hint?.site, creds);
         }
         if (stop()) break;
       }
       job.pendingIds.shift();
       job.done++;
       if (found?.tags.length) {
-        // the rating is left alone: the person's own choice for the picture is what counts
         item.tags = sanitizeGalleryTags([...(item.tags || []), ...found.tags]);
+        if (found.rating && (!item.rating || item.rating === 'sfw')) item.rating = found.rating;
         item.source ||= found.source;
         item.booruSource = found.site;
         job.matched++;
@@ -433,6 +500,7 @@ export class BooruQueue {
   constructor(io, saved = []) {
     this.io = { ...io, stale: () => this.closed, saveJobs: () => this.save(), emit: (ev) => this.emit(ev) };
     this.jobs = restoreJobs(saved);
+    this.creds = new Map(); // in-memory credentials per job id (never written to disk)
     this.running = false;
     this.closed = false;
     this.seq = 0;
@@ -440,7 +508,7 @@ export class BooruQueue {
 
   state() { return { jobs: this.jobs.map(publicJob) }; }
   emit(event = null) { if (!this.closed) this.io.onChange?.({ ...this.state(), event }); }
-  save() { return this.io.storeJobs(this.jobs.slice(-40).map(({ _req, ...rest }) => rest)); }
+  save() { return this.io.storeJobs(this.jobs.slice(-40).map(({ _req, credentials, ...rest }) => rest)); }
   find(id) { return this.jobs.find((j) => j.id === id) || null; }
   newId(p) { return `${p}_${Date.now().toString(36)}_${(this.seq++).toString(36)}${Math.random().toString(36).slice(2, 5)}`; }
 
@@ -452,12 +520,14 @@ export class BooruQueue {
     return p;
   }
 
-  push(job) {
+  push(job, cred = null) {
+    if (cred) this.creds.set(job.id, cred);
     this.jobs.push(job);
     while (this.jobs.length > 40) {
       const i = this.jobs.findIndex((j) => ['done', 'canceled', 'error'].includes(j.status));
       if (i < 0) break;
-      this.jobs.splice(i, 1);
+      const [rem] = this.jobs.splice(i, 1);
+      if (rem) this.creds.delete(rem.id);
     }
     this.changed();
     this.kick();
@@ -465,15 +535,17 @@ export class BooruQueue {
   }
   changed() { this.save(); this.emit(); }
 
-  addDownload(opts = {}) { return this.push(createDownloadJob(this.newId('bj'), opts)); }
+  addDownload(opts = {}) {
+    return this.push(createDownloadJob(this.newId('bj'), opts), opts.credentials || null);
+  }
 
-  addTagging(ids, { hintUrl = '', total = ids.length, skippedAlreadyTagged = 0 } = {}) {
+  addTagging(ids, { hintUrl = '', total = ids.length, skippedAlreadyTagged = 0, credentials = null } = {}) {
     const now = Date.now();
     return this.push({
       id: this.newId('bt'), kind: 'tag', label: `Auto-tag (${total})`, hintUrl: String(hintUrl).slice(0, 500),
       pendingIds: [...ids], total, done: 0, matched: 0, skippedAlreadyTagged,
       status: 'queued', statusText: 'Queued', createdAt: now, updatedAt: now,
-    });
+    }, credentials);
   }
 
   pause(id) {
@@ -502,19 +574,24 @@ export class BooruQueue {
     if (!j) return false;
     if (j.status === 'running') j._req = 'cancel';
     this.jobs = this.jobs.filter((x) => x !== j);
+    this.creds.delete(id);
     this.changed();
     return true;
   }
   clearFinished() {
     const n = this.jobs.length;
-    this.jobs = this.jobs.filter((j) => !['done', 'canceled', 'error'].includes(j.status));
+    this.jobs = this.jobs.filter((j) => {
+      const done = ['done', 'canceled', 'error'].includes(j.status);
+      if (done) this.creds.delete(j.id);
+      return !done;
+    });
     if (this.jobs.length !== n) this.changed();
     return n - this.jobs.length;
   }
   recheck(id) {
     const old = this.find(id);
     if (old?.kind !== 'download') return null;
-    return this.addDownload({ ...old, syncMode: 'new_only' });
+    return this.addDownload({ ...old, syncMode: 'new_only', credentials: this.creds.get(old.id) || null });
   }
 
   async kick() {
@@ -523,8 +600,9 @@ export class BooruQueue {
     try {
       let job;
       while (!this.closed && (job = this.jobs.find((j) => j.status === 'queued'))) {
-        if (job.kind === 'download') await runDownloadJob(job, this.io);
-        else if (job.kind === 'tag') await runTagJob(job, this.io);
+        const cred = this.creds.get(job.id) || null;
+        if (job.kind === 'download') await runDownloadJob(job, this.io, cred);
+        else if (job.kind === 'tag') await runTagJob(job, this.io, cred);
         else failJob(job, new Error('Unknown job'));
         if (this.closed) return;
         await this.save();

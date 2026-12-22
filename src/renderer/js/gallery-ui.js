@@ -395,9 +395,9 @@ export class GalleryView {
 
     const booruDlBtn = !platform.caps.booru ? null : el('button', {
       class: 'btn lib-tool-btn',
-      'data-tip': 'Find and download art by tags or artist from safe-for-work art boards',
+      'data-tip': 'Hydrus-style bulk download by tags or artist from e621, Gelbooru, Danbooru, Rule34…',
       onclick: () => this.openBooruDownloadModal(),
-      html: iconSvg('download', 16) + '<span>Find art</span>',
+      html: iconSvg('download', 16) + '<span>Booru</span>',
     });
 
     this.queueBtn = el('button', {
@@ -534,7 +534,7 @@ export class GalleryView {
   }
 
   async promptImportUrl() {
-    const url = await promptBox('Paste a link to a picture or a video', '');
+    const url = await promptBox('Paste a Gelbooru / Danbooru / e621 / Safebooru / Rule34 post URL or direct image URL', '');
     if (url && url.trim()) await this.importFromUrl(url.trim());
   }
 
@@ -542,8 +542,9 @@ export class GalleryView {
     if (!url || !/^https?:\/\//i.test(url)) return;
     toast('Downloading image from URL…', 'info', 2500);
     try {
-      const res = await platform.galleryImportUrl(url, { packId: this._currentTargetPackId() });
-      if (res?.booruMatched) toast('Added together with its tags', 'info', 3200);
+      const creds = getSettings().booruCreds || {};
+      const res = await platform.galleryImportUrl(url, { packId: this._currentTargetPackId(), credentials: creds });
+      if (res?.booruMatched) toast('Imported with Booru tags', 'info', 3200);
       else this._toastImportResult(res);
       await this.refresh();
     } catch (e) {
@@ -582,17 +583,19 @@ export class GalleryView {
   openBooruDownloadModal() {
     let site = BOORU_DEFAULT_SITE;
     let mediaFilter = 'all';
+    let ratingFilter = 'any';
     let syncMode = 'fill';
-    let limit = 50;
+    let limit = 100;
+    const S = getSettings();
+    const creds = { ...(S.booruCreds || {}) };
     const hasActive = (this.jobs || []).some((j) => j.status === 'running' || j.status === 'queued');
 
     const siteSel = el('select', { class: 'input' }, ...BOORU_SITES.map((s) =>
       el('option', { value: s.id, selected: s.id === site }, `${s.name} - ${t(s.desc)}`)));
-    siteSel.addEventListener('change', () => { site = siteSel.value; });
-    const tagsIn = el('input', { class: 'input', placeholder: 'landscape sunset, or a link to a search page' });
+    const tagsIn = el('input', { class: 'input', placeholder: 'e.g. artist_name or paste e621 / gelbooru search URL' });
     const excIn = el('input', { class: 'input', placeholder: 'e.g. comic monochrome lowres' });
     const limitIn = el('input', { class: 'input small', type: 'number', min: 1, max: BOORU_MAX_LIMIT, value: limit });
-    const limitChips = el('div', { class: 'presets' }, ...[10, 20, 50, 100, 250, 500].map((n) =>
+    const limitChips = el('div', { class: 'presets' }, ...[20, 50, 100, 250, 500, 1000].map((n) =>
       el('button', {
         type: 'button',
         class: 'chip' + (n === limit ? ' on' : ''),
@@ -628,6 +631,16 @@ export class GalleryView {
       return box;
     };
 
+    const userIn = el('input', { class: 'input', placeholder: 'User ID (Gelbooru / Rule34) or Login (e621 / Danbooru)' });
+    const keyIn = el('input', { class: 'input', type: 'password', placeholder: 'API key' });
+    const syncCreds = () => {
+      const c = creds[site] || {};
+      userIn.value = c.userId || c.login || '';
+      keyIn.value = c.apiKey || '';
+    };
+    siteSel.addEventListener('change', () => { site = siteSel.value; syncCreds(); });
+    syncCreds();
+
     const startDownload = async () => {
       const q = tagsIn.value.trim();
       const ex = excIn.value.trim();
@@ -635,6 +648,16 @@ export class GalleryView {
         toast('Enter at least one tag or artist name', 'warn', 2400);
         tagsIn.focus();
         return false;
+      }
+      const uVal = userIn.value.trim();
+      const kVal = keyIn.value.trim();
+      let siteCred = null;
+      if (uVal || kVal) {
+        siteCred = (site === 'gelbooru' || site === 'rule34')
+          ? { userId: uVal, apiKey: kVal }
+          : { login: uVal, apiKey: kVal };
+        creds[site] = siteCred;
+        setSettings({ booruCreds: creds });
       }
       const packChoice = packSel.value;
       const useInbox = packChoice === '__inbox_auto__';
@@ -650,10 +673,12 @@ export class GalleryView {
           excludeTags: ex,
           limit,
           mediaFilter,
+          ratingFilter,
           syncMode,
           packId,
           useInbox,
           autoPackName,
+          credentials: siteCred,
         });
         toast('Added to download queue - continues while you solve puzzles', 'info', 3400);
         await this._syncQueueState();
@@ -665,10 +690,10 @@ export class GalleryView {
     };
 
     modal({
-      title: 'Find art',
+      title: 'Booru batch download',
       width: 580,
       body: el('div', { class: 'settings' },
-        el('div', { class: 'set-hint', style: { marginBottom: '8px' } }, 'Downloads pictures by tags or artist from art boards. Only pictures the board itself rates as safe are taken. Duplicates are skipped, and downloads go on while you solve puzzles.'),
+        el('div', { class: 'set-hint', style: { marginBottom: '8px' } }, 'Downloads posts by tags or artist directly into your Gallery with all tags and ratings. Duplicates are skipped via MD5/SHA-256, and downloads keep running while you solve puzzles.'),
         el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Site'), siteSel),
         el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Tags / artist (space-separated)'), tagsIn),
         el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Exclude tags (optional)'), excIn),
@@ -676,12 +701,20 @@ export class GalleryView {
           el('span', { class: 'field-label' }, 'Media type'),
           seg([['all', 'Images & videos'], ['image', 'Images only'], ['video', 'Videos / animated']], mediaFilter, (v) => { mediaFilter = v; })),
         el('div', { class: 'field' },
+          el('span', { class: 'field-label' }, 'Rating'),
+          seg([['any', 'Any'], ['sfw', 'Safe only'], ['nsfw', 'NSFW only']], ratingFilter, (v) => { ratingFilter = v; })),
+        el('div', { class: 'field' },
           el('span', { class: 'field-label' }, 'If some posts already exist'),
           seg([['fill', 'Skip duplicates & get N new'], ['new_only', 'New posts only (stop when caught up)']], syncMode, (v) => { syncMode = v; })),
         el('div', { class: 'field' },
           el('span', { class: 'field-label' }, 'Maximum files to download'),
           el('div', { class: 'row' }, limitIn, limitChips)),
-        el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Save into pack'), packSel)),
+        el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Save into pack'), packSel),
+        el('details', { class: 'restr' },
+          el('summary', {}, 'API credentials (optional)'),
+          el('div', { class: 'set-hint', style: { marginBottom: '6px' } }, 'Gelbooru and Rule34 may require an API key + User ID for search API. Saved locally in settings.'),
+          el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'User ID / Login'), userIn),
+          el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'API key'), keyIn))),
       buttons: [
         { label: 'Cancel' },
         { label: hasActive ? 'Add to queue' : 'Start download', kind: 'primary', onClick: startDownload },
@@ -703,6 +736,7 @@ export class GalleryView {
     try {
       const res = await platform.galleryBooruEnqueueTag(ids, {
         ...opts,
+        credentials: getSettings().booruCreds || {},
         force: isSingle ? true : !!opts.force,
         skipTagged: isSingle ? false : (opts.skipTagged !== false),
       });

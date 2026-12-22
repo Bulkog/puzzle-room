@@ -42,11 +42,12 @@ async function assertPublic(url) {
 }
 
 /** fetch() with redirects followed by hand, so that each hop is checked. */
-async function openPublic(url, { headers, signal }) {
+async function openPublic(url, { headers, auth = '', signal }) {
   let cur = String(url);
   for (let hop = 0; hop < 6; hop++) {
     await assertPublic(cur);
-    const res = await fetch(cur, { headers, signal, redirect: 'manual' });
+    const hopHeaders = (hop === 0 && auth) ? { ...headers, Authorization: auth } : headers;
+    const res = await fetch(cur, { headers: hopHeaders, signal, redirect: 'manual' });
     if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
       res.body?.cancel().catch(() => {});
       cur = new URL(res.headers.get('location'), cur).href;
@@ -59,11 +60,11 @@ async function openPublic(url, { headers, signal }) {
 }
 
 /** Whole answer as a Buffer. Stops reading as soon as the limit is passed. */
-export async function fetchBytes(url, { maxBytes = 50e6, timeoutMs = 60000, referer = '', accept = null } = {}) {
+export async function fetchBytes(url, { maxBytes = 50e6, timeoutMs = 60000, referer = '', auth = '', accept = null } = {}) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(new Error('The site took too long to answer')), timeoutMs);
   try {
-    const res = await openPublic(url, { signal: ctrl.signal, headers: { 'User-Agent': UA, ...(referer ? { Referer: referer } : {}) } });
+    const res = await openPublic(url, { signal: ctrl.signal, auth, headers: { 'User-Agent': UA, ...(referer ? { Referer: referer } : {}) } });
     accept?.(res);
     if (Number(res.headers.get('content-length')) > maxBytes) { ctrl.abort(); throw new Error('The file is too large'); }
     const chunks = [];
@@ -81,9 +82,9 @@ export async function fetchBytes(url, { maxBytes = 50e6, timeoutMs = 60000, refe
 }
 
 /** Parsed JSON or null (no answer, not JSON, an error). */
-export async function fetchJson(url, { timeoutMs = 12000 } = {}) {
+export async function fetchJson(url, { timeoutMs = 12000, auth = '' } = {}) {
   try {
-    const buf = await fetchBytes(url, { timeoutMs, maxBytes: 8e6 });
+    const buf = await fetchBytes(url, { timeoutMs, maxBytes: 8e6, auth });
     return JSON.parse(buf.toString('utf8'));
   } catch {
     return null;
