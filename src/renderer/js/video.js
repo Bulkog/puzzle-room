@@ -1,5 +1,5 @@
 // Видео сборки: проигрываем записанные ходы и кодируем в MP4/WebM прямо в приложении.
-// В запись попадают только моменты, когда кусочки двигались, — простой комнаты не тратит время видео.
+// В запись попадают только моменты, когда кусочки двигались, - простой комнаты не тратит время видео.
 
 import { el, modal, toast } from './ui.js';
 import { t } from './i18n.js';
@@ -9,8 +9,18 @@ import { backgroundTile } from './backgrounds.js';
 import { iconSvg } from './icons.js';
 import { fmtTime } from './ui.js';
 import { recordEvent } from './profile.js';
-import * as MP4 from '../../../node_modules/mp4-muxer/build/mp4-muxer.mjs';
-import * as WEBM from '../../../node_modules/webm-muxer/build/webm-muxer.mjs';
+import { platform } from './platform.js';
+
+let _mp4Mod = null;
+let _webmMod = null;
+async function loadMp4Muxer() {
+  if (!_mp4Mod) _mp4Mod = await import('../../../node_modules/mp4-muxer/build/mp4-muxer.mjs');
+  return _mp4Mod;
+}
+async function loadWebmMuxer() {
+  if (!_webmMod) _webmMod = await import('../../../node_modules/webm-muxer/build/webm-muxer.mjs');
+  return _webmMod;
+}
 
 function parseTimeline(text) {
   const out = [];
@@ -23,17 +33,17 @@ function parseTimeline(text) {
 
 export async function openVideo(game) {
   const C = game.client;
-  if (!C.isHost) { toast('Видео делает хозяин комнаты — запись ходов хранится у него', 'info', 3500); return; }
-  if (!window.VideoEncoder) { toast('Эта сборка не умеет кодировать видео', 'error'); return; }
-  const lines = parseTimeline(await window.api.timeline());
+  if (!C.isHost) { toast('The host makes the video - the move recording is kept on their computer', 'info', 3500); return; }
+  if (!window.VideoEncoder) { toast('This build can\'t encode video', 'error'); return; }
+  const lines = parseTimeline(await platform.timeline());
   const moves = lines.filter((l) => l.u || l.d).length;
   const S = getSettings();
   const body = el('div', { class: 'video-dlg' });
   if (!moves) {
     body.append(el('p', {}, C.state.options.record === false
-      ? 'Запись ходов выключена в правилах комнаты. Включи её — и с этого момента всё начнёт записываться.'
-      : 'Пока нечего показывать. Запись идёт, только когда кусочки двигаются — собери что-нибудь и возвращайся.'));
-    modal({ title: 'Видео сборки', width: 480, body });
+      ? 'Move recording is off in the room rules. Turn it on and everything from then on will be recorded.'
+      : 'Nothing to show yet. Recording runs only while pieces move - assemble something and come back.'));
+    modal({ title: 'Assembly video', width: 480, body });
     return;
   }
   const first = lines.find((l) => l.u || l.d)?.t, last = [...lines].reverse().find((l) => l.u || l.d)?.t;
@@ -46,57 +56,57 @@ export async function openVideo(game) {
     return wrap;
   };
   const row = (label, ctrl, hint) => el('div', { class: 'set-row' }, el('div', { class: 'set-label' }, label, hint ? el('div', { class: 'set-hint' }, hint) : null), el('div', { class: 'set-ctrl' }, ctrl));
-  const durVal = el('span', { class: 'set-val' }, S.videoSeconds + ' с');
+  const durVal = el('span', { class: 'set-val' }, S.videoSeconds + ' s');
   const dur = el('input', { type: 'range', min: 5, max: 240, step: 5, value: S.videoSeconds });
-  dur.addEventListener('input', () => { durVal.textContent = dur.value + ' с'; setSettings({ videoSeconds: +dur.value }); });
-  const holdVal = el('span', { class: 'set-val' }, (S.videoHold ?? 3) + ' с');
+  dur.addEventListener('input', () => { durVal.textContent = dur.value + ' s'; setSettings({ videoSeconds: +dur.value }); });
+  const holdVal = el('span', { class: 'set-val' }, (S.videoHold ?? 3) + ' s');
   const hold = el('input', { type: 'range', min: 0, max: 10, step: 1, value: S.videoHold ?? 3 });
-  hold.addEventListener('input', () => { holdVal.textContent = hold.value + ' с'; setSettings({ videoHold: +hold.value }); });
+  hold.addEventListener('input', () => { holdVal.textContent = hold.value + ' s'; setSettings({ videoHold: +hold.value }); });
   const overlay = el('input', { type: 'checkbox', checked: S.videoOverlay });
   overlay.addEventListener('change', () => setSettings({ videoOverlay: overlay.checked }));
   const smooth = el('input', { type: 'checkbox', checked: S.videoSmooth !== false });
   smooth.addEventListener('change', () => setSettings({ videoSmooth: smooth.checked }));
   const status = el('div', { class: 'video-status' });
   const bar = el('div', { class: 'bar' }, el('div', { class: 'bar-fill' }));
-  const go = el('button', { class: 'btn primary big wide', html: iconSvg('film', 18) + '<span>Сделать видео</span>' });
+  const go = el('button', { class: 'btn primary big wide', html: iconSvg('film', 18) + '<span>Make video</span>' });
   let cancel = { v: false };
   body.append(
-    el('p', { class: 'sp-muted' }, `Записано ходов: ${moves}. От первого до последнего хода прошло ${fmtTime(last - first)} — в видео попадут только моменты движения, без простоя.`),
-    row('Длительность', el('div', { class: 'set-slider' }, dur, durVal)),
-    row('Финальный кадр', el('div', { class: 'set-slider' }, hold, holdVal), 'Сколько показывать результат в конце'),
-    row('Разрешение', seg('videoRes', [[720, '720p'], [1080, '1080p'], [1440, '1440p'], [2160, '4K']])),
-    row('Кадров в секунду', seg('videoFps', [[24, '24'], [30, '30'], [60, '60']])),
-    row('Формат', seg('videoFormat', [['mp4', 'MP4'], ['webm', 'WebM']]), 'MP4 открывается везде'),
-    row('Камера', seg('videoCamera', [['board', 'Весь стол'], ['assembly', 'Зона сборки'], ['follow', 'Следить за сборкой']])),
-    row('Плавное движение кусочков', el('label', { class: 'switch' }, smooth, el('span', { class: 'slider-knob' }))),
-    row('Название и прогресс в кадре', el('label', { class: 'switch' }, overlay, el('span', { class: 'slider-knob' }))),
+    el('p', { class: 'sp-muted' }, `Recorded moves: ${moves}. Elapsed time from first to last move: ${fmtTime(last - first)} - only active movement is included.`),
+    row('Duration', el('div', { class: 'set-slider' }, dur, durVal)),
+    row('Final frame', el('div', { class: 'set-slider' }, hold, holdVal), 'How long to show the result at the end'),
+    row('Resolution', seg('videoRes', [[720, '720p'], [1080, '1080p'], [1440, '1440p'], [2160, '4K']])),
+    row('Frames per second', seg('videoFps', [[24, '24'], [30, '30'], [60, '60']])),
+    row('Format', seg('videoFormat', [['mp4', 'MP4'], ['webm', 'WebM']]), 'MP4 plays everywhere'),
+    row('Camera', seg('videoCamera', [['board', 'Whole table'], ['assembly', 'Assembly area'], ['follow', 'Follow the assembly']])),
+    row('Smooth piece motion', el('label', { class: 'switch' }, smooth, el('span', { class: 'slider-knob' }))),
+    row('Name and progress in frame', el('label', { class: 'switch' }, overlay, el('span', { class: 'slider-knob' }))),
     status, bar, go,
   );
   bar.style.display = 'none';
-  const m = modal({ title: 'Видео сборки', width: 640, body, onClose: () => { cancel.v = true; } });
+  const m = modal({ title: 'Assembly video', width: 640, body, onClose: () => { cancel.v = true; } });
   go.addEventListener('click', async () => {
     if (go.dataset.busy) { cancel.v = true; return; }
     go.dataset.busy = '1';
     cancel = { v: false };
-    go.innerHTML = '<span>Отменить</span>';
+    go.innerHTML = '<span>Cancel</span>';
     bar.style.display = '';
     try {
       const res = await renderVideo(game, lines, getSettings(), (p, text) => { bar.firstChild.style.width = Math.round(p * 100) + '%'; status.textContent = text; }, cancel);
-      if (!res) { status.textContent = 'Отменено'; return; }
-      status.textContent = 'Сохраняю…';
+      if (!res) { status.textContent = 'Cancelled'; return; }
+      status.textContent = 'Saving…';
       const safe = C.state.name.replace(/[^\p{L}\p{N} _-]+/gu, '').trim() || 'puzzle';
-      const path = await window.api.saveFile({ name: t(`${safe} — сборка.${res.ext}`), data: res.buffer, ext: res.ext, label: t(res.ext === 'mp4' ? 'Видео MP4' : 'Видео WebM') });
+      const path = await platform.saveFile({ name: t(`${safe} - timelapse.${res.ext}`), data: res.buffer, ext: res.ext, label: t(res.ext === 'mp4' ? 'MP4 video' : 'WebM video') });
       if (path) {
         recordEvent({ type: 'videoExport' });
         status.innerHTML = '';
-        status.append(el('span', {}, 'Готово! '), el('a', { href: '#', onclick: (e) => { e.preventDefault(); window.api.showFile(path); } }, 'Показать в папке'));
-      } else status.textContent = 'Не сохранено';
+        status.append(el('span', {}, 'Done! '), el('a', { href: '#', onclick: (e) => { e.preventDefault(); platform.showFile(path); } }, 'Show in folder'));
+      } else status.textContent = 'Not saved';
     } catch (e) {
       console.error(e);
-      status.textContent = 'Ошибка: ' + e.message;
+      status.textContent = 'Error: ' + e.message;
     } finally {
       delete go.dataset.busy;
-      go.innerHTML = iconSvg('film', 18) + '<span>Сделать видео</span>';
+      go.innerHTML = iconSvg('film', 18) + '<span>Make video</span>';
     }
   });
 }
@@ -106,14 +116,14 @@ async function makeEncoder(format, W, H, fps) {
   if (format === 'mp4') {
     for (const codec of ['avc1.640033', 'avc1.640028', 'avc1.4d0033', 'avc1.42E033']) {
       const cfg = { codec, width: W, height: H, bitrate, framerate: fps, avc: { format: 'avc' } };
-      try { if ((await VideoEncoder.isConfigSupported(cfg)).supported) return { cfg, ext: 'mp4', lib: MP4, mcodec: 'avc' }; } catch {}
+      try { if ((await VideoEncoder.isConfigSupported(cfg)).supported) return { cfg, ext: 'mp4', lib: await loadMp4Muxer(), mcodec: 'avc' }; } catch {}
     }
   }
   for (const [codec, mcodec] of [['vp09.00.41.08', 'V_VP9'], ['vp09.00.10.08', 'V_VP9'], ['vp8', 'V_VP8']]) {
     const cfg = { codec, width: W, height: H, bitrate, framerate: fps };
-    try { if ((await VideoEncoder.isConfigSupported(cfg)).supported) return { cfg, ext: 'webm', lib: WEBM, mcodec }; } catch {}
+    try { if ((await VideoEncoder.isConfigSupported(cfg)).supported) return { cfg, ext: 'webm', lib: await loadWebmMuxer(), mcodec }; } catch {}
   }
-  throw new Error('Не нашлось подходящего видеокодека');
+  throw new Error('No suitable video codec found');
 }
 
 function roundRect(ctx, x, y, w, h, r) {
@@ -209,7 +219,7 @@ export async function renderVideo(game, lines, S, onProgress, cancel) {
     ctx.setTransform(z, 0, 0, z, ox, oy);
     const br = size * (S.boardRadius ?? 0.6);
     roundRect(ctx, B.x0, B.y0, B.x1 - B.x0, B.y1 - B.y0, br);
-    const tw = (size * 2.6 * S.textureScale) / 256;
+    const tw = (size * 2.6 * S.textureScale) / tile.width;
     pat.setTransform(new DOMMatrix([tw, 0, 0, tw, 0, 0]));
     ctx.fillStyle = pat; ctx.fill();
     if (S.showAssembly && S.assemblyStyle !== 'none') {
@@ -217,25 +227,46 @@ export async function renderVideo(game, lines, S, onProgress, cancel) {
       ctx.setLineDash(S.assemblyStyle === 'dashed' ? [size * 0.25, size * 0.18] : []);
       ctx.lineWidth = size * 0.03; ctx.strokeStyle = `rgba(255,255,255,${0.3 * S.assemblyOpacity})`; ctx.stroke(); ctx.setLineDash([]);
     }
-    const ratio = art.scale / z;
     const list = [...groups.values()].filter((g) => g.table === 'main').sort((a, b) => a.z - b.z);
-    for (const g of list) {
-      const p = pose(g, frame);
-      const m = ROT[p.rot];
-      ctx.setTransform(z * m[0], z * m[1], z * m[2], z * m[3], z * p.x + ox, z * p.y + oy);
-      const levels = g.flipped && art.backLevels ? art.backLevels : art.levels;
-      const L = Math.max(0, Math.min(levels.length - 1, Math.floor(Math.log2(Math.max(1, ratio)))));
-      const atl = levels[L], ls = 1 / (1 << L);
-      for (const pid of g.pieces) {
-        const sp = art.sprites[pid];
-        ctx.drawImage(atl[sp.atlas], sp.sx * ls, sp.sy * ls, sp.sw * ls, sp.sh * ls, sp.ox, sp.oy, sp.w, sp.h);
+    if (game.gl && !game.gl.lost) {
+      const batch = [];
+      for (const g of list) {
+        const p = pose(g, frame);
+        const m = ROT[p.rot];
+        for (const pid of g.pieces) {
+          batch.push({ pid, x: p.x, y: p.y, c: m[0], s: m[1], lift: 1, cx: 0, cy: 0, flipS: 1, fcx: 0, alpha: 1, flipped: g.flipped });
+        }
+      }
+      const solvedSeamless = groups.size === 1 && S.hideCompletedSeams !== false;
+      const res = game.gl.renderBatch(batch, {
+        camX: cam.x, camY: cam.y, zoom: z, cssW: W, cssH: H, pw: W, ph: H,
+        settings: solvedSeamless ? { ...S, seamStyle: 'seamless' } : S,
+        fairLight: !!C.state.options.rotation && C.state.options.fairLight !== false, mode: 'full',
+      });
+      if (res) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.drawImage(res.canvas, 0, 0, res.w, res.h, 0, 0, W, H);
+      }
+    } else if (art?.levels && art?.sprites) {
+      const ratio = art.scale / z;
+      for (const g of list) {
+        const p = pose(g, frame);
+        const m = ROT[p.rot];
+        ctx.setTransform(z * m[0], z * m[1], z * m[2], z * m[3], z * p.x + ox, z * p.y + oy);
+        const levels = g.flipped && art.backLevels ? art.backLevels : art.levels;
+        const L = Math.max(0, Math.min(levels.length - 1, Math.floor(Math.log2(Math.max(1, ratio)))));
+        const atl = levels[L], ls = 1 / (1 << L);
+        for (const pid of g.pieces) {
+          const sp = art.sprites[pid];
+          ctx.drawImage(atl[sp.atlas], sp.sx * ls, sp.sy * ls, sp.sw * ls, sp.sh * ls, sp.ox, sp.oy, sp.w, sp.h);
+        }
       }
     }
     if (S.videoOverlay) {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       const u = H / 1080;
       const prog = total <= 1 ? 1 : (total - groups.size) / (total - 1);
-      const label = t(`${C.state.name}`), sub = holding && prog >= 0.999 ? t('Собрано!') : t(`${Math.floor(prog * 100)}%  ·  ${total} кусочков`);
+      const label = t(`${C.state.name}`), sub = holding && prog >= 0.999 ? t('Complete!') : t(`${Math.floor(prog * 100)}%  ·  ${total} pieces`);
       ctx.font = `700 ${Math.round(30 * u)}px system-ui, 'Segoe UI', sans-serif`;
       const tw1 = ctx.measureText(label).width;
       ctx.font = `500 ${Math.round(22 * u)}px system-ui, 'Segoe UI', sans-serif`;
@@ -271,13 +302,13 @@ export async function renderVideo(game, lines, S, onProgress, cancel) {
     frame.close();
     while (encoder.encodeQueueSize > 6) await new Promise((r) => setTimeout(r, 4));
     if (i % 5 === 0) {
-      onProgress(i / totalFrames, `Кадр ${i + 1} из ${totalFrames}`);
+      onProgress(i / totalFrames, `Frame ${i + 1} of ${totalFrames}`);
       await new Promise((r) => setTimeout(r, 0));
     }
   }
   await encoder.flush();
   encoder.close();
   muxer.finalize();
-  onProgress(1, 'Готово');
+  onProgress(1, 'Done');
   return { buffer: muxer.target.buffer, ext: enc.ext };
 }

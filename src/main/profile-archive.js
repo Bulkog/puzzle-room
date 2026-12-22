@@ -13,6 +13,7 @@ import crypto from 'node:crypto';
 import { createProfile, migrateProfile, levelFromXp } from '../shared/profile-logic.js';
 import { migrateState } from '../shared/room-logic.js';
 import { sanitizeFolders } from '../shared/library-logic.js';
+import { sanitizeGalleryPacks } from '../shared/gallery-logic.js';
 
 export const ARCHIVE_MAGIC = Buffer.from('PRPF', 'ascii');
 export const ARCHIVE_VERSION = 1;
@@ -49,8 +50,40 @@ function extToMime(ext) {
 
 function safeImageFile(name, fallback = 'image.jpg') {
   const base = path.basename(String(name || ''));
-  if (/^[a-z0-9_.-]+\.(jpg|jpeg|png|webp)$/i.test(base)) return base;
+  if (/^[a-z0-9_.-]+\.(jpg|jpeg|png|webp|gif|bmp|avif|mp4|m4v|webm|mov|ogv)$/i.test(base)) return base;
   return fallback;
+}
+
+function readProfileGallery(galleryDir) {
+  const out = { packs: [], items: [], totalBytes: 0 };
+  if (!galleryDir || !fs.existsSync(galleryDir)) return out;
+  const idxPath = path.join(galleryDir, 'index.json');
+  if (!fs.existsSync(idxPath)) return out;
+  try {
+    const raw = JSON.parse(fs.readFileSync(idxPath, 'utf8'));
+    out.packs = sanitizeGalleryPacks(raw.packs);
+    const filesDir = path.join(galleryDir, 'files');
+    const thumbsDir = path.join(galleryDir, 'thumbs');
+    for (const it of Array.isArray(raw.items) ? raw.items : []) {
+      if (!it?.id || !it.file) continue;
+      const safeFile = safeImageFile(it.file, '');
+      if (!safeFile) continue;
+      const filePath = path.join(filesDir, safeFile);
+      const fileBytes = fileSizeSafe(filePath);
+      if (!fileBytes) continue;
+      const safeThumb = it.thumb ? safeImageFile(it.thumb, '') : '';
+      const thumbPath = safeThumb ? path.join(thumbsDir, safeThumb) : null;
+      const thumbBytes = thumbPath ? fileSizeSafe(thumbPath) : 0;
+      out.items.push({
+        meta: { ...it, file: safeFile, thumb: thumbBytes ? safeThumb : null },
+        filePath,
+        thumbPath: thumbBytes ? thumbPath : null,
+        bytes: fileBytes + thumbBytes,
+      });
+      out.totalBytes += fileBytes + thumbBytes;
+    }
+  } catch {}
+  return out;
 }
 
 function fileSizeSafe(p) {
@@ -62,9 +95,14 @@ function fileSizeSafe(p) {
   }
 }
 
-function listProfileRooms(roomsDir) {
+function listProfileRooms(roomsDir, galleryDir = null) {
   const out = [];
   if (!fs.existsSync(roomsDir)) return out;
+  const galMap = new Map();
+  if (galleryDir) {
+    const gal = readProfileGallery(galleryDir);
+    for (const entry of gal.items) galMap.set(entry.meta.id, entry);
+  }
   for (const id of fs.readdirSync(roomsDir)) {
     if (!validRoomId(id)) continue;
     const dir = path.join(roomsDir, id);
@@ -72,9 +110,15 @@ function listProfileRooms(roomsDir) {
     if (!fs.existsSync(statePath)) continue;
     try {
       const state = migrateState(JSON.parse(fs.readFileSync(statePath, 'utf8')));
-      const imageFile = safeImageFile(state.image?.file, 'image.jpg');
-      const imagePath = path.join(dir, imageFile);
-      if (!fs.existsSync(imagePath)) continue;
+      let imageFile = safeImageFile(state.image?.file, 'image.jpg');
+      let imagePath = state.image?.file ? path.join(dir, imageFile) : '';
+      let galEntry = null;
+      if (!imagePath || !fs.existsSync(imagePath)) {
+        galEntry = state.image?.galleryId ? galMap.get(state.image.galleryId) : null;
+        if (!galEntry) continue;
+        imagePath = galEntry.filePath;
+        imageFile = 'image.' + (path.extname(galEntry.meta.file).replace(/^\./, '') || 'jpg');
+      }
 
       const backFile = state.image?.back ? safeImageFile(state.image.back, '') : null;
       const backPath = backFile ? path.join(dir, backFile) : null;
@@ -105,7 +149,7 @@ function listProfileRooms(roomsDir) {
         id,
         dir,
         state,
-        name: state.name || 'Пазл',
+        name: state.name || 'Puzzle',
         pieces,
         progress,
         lastPlayedAt: state.stats?.lastPlayedAt || state.createdAt || 0,
@@ -125,7 +169,7 @@ function listProfileRooms(roomsDir) {
         totalBytes: stateBytes + imageBytes + timelineBytes,
       });
     } catch {
-      // битая папка комнаты — пропускаем
+      // битая папка комнаты - пропускаем
     }
   }
   out.sort((a, b) => (b.lastPlayedAt || 0) - (a.lastPlayedAt || 0));
@@ -135,7 +179,7 @@ function listProfileRooms(roomsDir) {
 // Сводка профиля и его комнат для диалога экспорта
 export function getProfileExportInfo(profileStorage, profileId) {
   const p = profileStorage.data.profiles.find((x) => x.id === profileId);
-  if (!p) throw new Error('Профиль не найден');
+  if (!p) throw new Error('Profile not found');
 
   let avatarBytes = 0;
   let hasCustomAvatar = false;
@@ -145,7 +189,7 @@ export function getProfileExportInfo(profileStorage, profileId) {
     hasCustomAvatar = avatarBytes > 0;
   }
 
-  const rooms = listProfileRooms(profileStorage.roomsDir(profileId)).map((r) => ({
+  const rooms = listProfileRooms(profileStorage.roomsDir(profileId), profileStorage.galleryDir(profileId)).map((r) => ({
     id: r.id,
     name: r.name,
     pieces: r.pieces,
@@ -159,6 +203,7 @@ export function getProfileExportInfo(profileStorage, profileId) {
     totalBytes: r.totalBytes,
   }));
 
+  const gal = readProfileGallery(profileStorage.galleryDir(profileId));
   const friendsBytes = Buffer.byteLength(JSON.stringify(p.friends || []), 'utf8');
   const progressBytes = Buffer.byteLength(JSON.stringify({ xp: p.xp, achievements: p.achievements, stats: p.stats }), 'utf8');
   const appearanceBytes = avatarBytes + 1024;
@@ -174,7 +219,8 @@ export function getProfileExportInfo(profileStorage, profileId) {
       puzzlesCompleted: p.stats?.puzzlesCompleted || 0,
       snaps: p.stats?.snaps || 0,
     },
-    sizes: { appearanceBytes, progressBytes, friendsBytes },
+    sizes: { appearanceBytes, progressBytes, friendsBytes, galleryBytes: gal.totalBytes },
+    gallery: { count: gal.items.length, packsCount: gal.packs.length, totalBytes: gal.totalBytes },
     rooms,
   };
 }
@@ -182,13 +228,14 @@ export function getProfileExportInfo(profileStorage, profileId) {
 // Экспорт профиля в бинарный файл PRPF (.prprofile)
 export function exportProfileArchive(profileStorage, profileId, filePath, options = {}) {
   const p = profileStorage.data.profiles.find((x) => x.id === profileId);
-  if (!p) throw new Error('Профиль не найден');
+  if (!p) throw new Error('Profile not found');
 
   const incAppearance = options.appearance !== false;
   const incProgress = options.progress !== false;
   const incFriends = options.friends !== false;
   const incRooms = options.rooms !== false;
   const incTimelines = incRooms && options.timelines !== false;
+  const incGallery = options.gallery !== false;
   const wantedRoomIds = Array.isArray(options.roomIds) ? new Set(options.roomIds) : null;
 
   const blobEntries = []; // { key, encoding, size, buf? | filePath? }
@@ -256,7 +303,7 @@ export function exportProfileArchive(profileStorage, profileId, filePath, option
   // Комнаты и их картинки
   const exportedRooms = [];
   if (incRooms) {
-    const allRooms = listProfileRooms(profileStorage.roomsDir(profileId));
+    const allRooms = listProfileRooms(profileStorage.roomsDir(profileId), profileStorage.galleryDir(profileId));
     for (const r of allRooms) {
       if (wantedRoomIds && !wantedRoomIds.has(r.id)) continue;
 
@@ -305,6 +352,30 @@ export function exportProfileArchive(profileStorage, profileId, filePath, option
     }
   }
 
+  // Image gallery & packs
+  let exportedGallery = null;
+  if (incGallery) {
+    const gal = readProfileGallery(profileStorage.galleryDir(profileId));
+    if (gal.items.length || gal.packs.length) {
+      const gItems = [];
+      for (const entry of gal.items) {
+        const prefix = `gal:${entry.meta.id}:`;
+        addFileBlob(prefix + 'file', entry.filePath);
+        const blobs = { file: prefix + 'file' };
+        if (entry.thumbPath) {
+          addFileBlob(prefix + 'thumb', entry.thumbPath);
+          blobs.thumb = prefix + 'thumb';
+        }
+        gItems.push({ ...entry.meta, blobs });
+      }
+      exportedGallery = {
+        packs: gal.packs,
+        items: gItems,
+        totalBytes: gal.totalBytes,
+      };
+    }
+  }
+
   const manifest = {
     v: ARCHIVE_VERSION,
     exportedAt: Date.now(),
@@ -314,16 +385,18 @@ export function exportProfileArchive(profileStorage, profileId, filePath, option
       friends: incFriends,
       rooms: incRooms && exportedRooms.length > 0,
       timelines: incTimelines && exportedRooms.some((r) => r.hasTimeline),
+      gallery: !!exportedGallery,
     },
     profile: exportedProfile,
     avatar: avatarMeta,
     rooms: exportedRooms,
+    gallery: exportedGallery,
     blobs: blobsMeta,
   };
 
   const manifestBuf = Buffer.from(JSON.stringify(manifest), 'utf8');
   if (manifestBuf.length > MAX_MANIFEST_BYTES) {
-    throw new Error('Манифест профиля превышает допустимый размер');
+    throw new Error('Profile manifest exceeds the size limit');
   }
 
   const header = Buffer.alloc(HEADER_SIZE);
@@ -350,7 +423,7 @@ export function exportProfileArchive(profileStorage, profileId, filePath, option
           while (remaining > 0) {
             const toRead = Math.min(CHUNK_SIZE, remaining);
             const n = fs.readSync(inFd, chunk, 0, toRead, pos);
-            if (n <= 0) throw new Error('Неожиданный конец файла при экспорте');
+            if (n <= 0) throw new Error('Unexpected end of file while exporting');
             fs.writeSync(outFd, chunk, 0, n);
             pos += n;
             remaining -= n;
@@ -379,6 +452,7 @@ export function exportProfileArchive(profileStorage, profileId, filePath, option
     filePath,
     size: fileSizeSafe(filePath),
     roomsCount: exportedRooms.length,
+    galleryCount: exportedGallery?.items?.length || 0,
     includes: manifest.includes,
   };
 }
@@ -387,33 +461,33 @@ export function exportProfileArchive(profileStorage, profileId, filePath, option
 function openArchiveForRead(filePath) {
   const st = fs.statSync(filePath);
   if (!st.isFile() || st.size < HEADER_SIZE) {
-    throw new Error('Файл не является архивом профиля Puzzle Room');
+    throw new Error('File is not a Puzzle Room profile archive');
   }
   const fd = fs.openSync(filePath, 'r');
   try {
     const header = Buffer.alloc(HEADER_SIZE);
     const n = fs.readSync(fd, header, 0, HEADER_SIZE, 0);
     if (n < HEADER_SIZE || !header.subarray(0, 4).equals(ARCHIVE_MAGIC)) {
-      throw new Error('Файл не является архивом профиля Puzzle Room');
+      throw new Error('File is not a Puzzle Room profile archive');
     }
     const version = header.readUInt16BE(4);
     if (version !== ARCHIVE_VERSION) {
-      throw new Error(`Неподдерживаемая версия архива профиля: ${version}`);
+      throw new Error(`Unsupported profile archive version: ${version}`);
     }
     const manifestLen = header.readUInt32BE(6);
     if (manifestLen <= 0 || manifestLen > MAX_MANIFEST_BYTES || HEADER_SIZE + manifestLen > st.size) {
-      throw new Error('Архив профиля повреждён');
+      throw new Error('Profile archive is corrupted');
     }
 
     const manifestBuf = Buffer.alloc(manifestLen);
     const mn = fs.readSync(fd, manifestBuf, 0, manifestLen, HEADER_SIZE);
-    if (mn < manifestLen) throw new Error('Архив профиля повреждён');
+    if (mn < manifestLen) throw new Error('Profile archive is corrupted');
 
     let manifest;
     try {
       manifest = JSON.parse(manifestBuf.toString('utf8'));
     } catch {
-      throw new Error('Архив профиля повреждён');
+      throw new Error('Profile archive is corrupted');
     }
 
     const blobBase = HEADER_SIZE + manifestLen;
@@ -425,7 +499,7 @@ function openArchiveForRead(filePath) {
         !Number.isInteger(b.length) || b.length < 0 ||
         blobBase + b.offset + b.length > st.size
       ) {
-        throw new Error(`Архив профиля повреждён (${key})`);
+        throw new Error(`Profile archive is corrupted (${key})`);
       }
     }
 
@@ -439,11 +513,11 @@ function openArchiveForRead(filePath) {
 function readBlobBuffer(fd, blobBase, blobs, key, maxRawBytes = MAX_GZIP_OUT_BYTES) {
   const b = blobs?.[key];
   if (!b) return null;
-  if (b.length > maxRawBytes) throw new Error('Слишком большой блок данных в архиве');
+  if (b.length > maxRawBytes) throw new Error('Archive data block is too large');
   const buf = Buffer.alloc(b.length);
   if (b.length > 0) {
     const n = fs.readSync(fd, buf, 0, b.length, blobBase + b.offset);
-    if (n < b.length) throw new Error('Архив профиля повреждён');
+    if (n < b.length) throw new Error('Profile archive is corrupted');
   }
   if (b.encoding === 'gzip') {
     return zlib.gunzipSync(buf, { maxOutputLength: MAX_GZIP_OUT_BYTES });
@@ -467,7 +541,7 @@ function copyBlobToFile(fd, blobBase, blobs, key, destPath) {
     while (remaining > 0) {
       const toRead = Math.min(CHUNK_SIZE, remaining);
       const n = fs.readSync(fd, chunk, 0, toRead, pos);
-      if (n <= 0) throw new Error('Архив профиля повреждён');
+      if (n <= 0) throw new Error('Profile archive is corrupted');
       fs.writeSync(outFd, chunk, 0, n);
       pos += n;
       remaining -= n;
@@ -507,7 +581,7 @@ export function inspectProfileArchive(filePath) {
       }
       return {
         id: String(r.id || ''),
-        name: String(r.name || 'Пазл'),
+        name: String(r.name || 'Puzzle'),
         pieces: Number(r.pieces) || 0,
         progress: Number(r.progress) || 0,
         completedAt: r.completedAt || null,
@@ -519,6 +593,9 @@ export function inspectProfileArchive(filePath) {
     });
 
     const lv = levelFromXp(Number(p.xp) || 0);
+    const galMan = manifest.gallery && typeof manifest.gallery === 'object' ? manifest.gallery : null;
+    const galItemsCount = Array.isArray(galMan?.items) ? galMan.items.length : 0;
+    const galPacksCount = Array.isArray(galMan?.packs) ? galMan.packs.length : 0;
     return {
       version: manifest.v || ARCHIVE_VERSION,
       exportedAt: Number(manifest.exportedAt) || 0,
@@ -529,9 +606,15 @@ export function inspectProfileArchive(filePath) {
         friends: !!inc.friends,
         rooms: !!inc.rooms && rooms.length > 0,
         timelines: !!inc.timelines && rooms.some((r) => r.hasTimeline),
+        gallery: !!inc.gallery && (galItemsCount > 0 || galPacksCount > 0),
+      },
+      gallery: {
+        count: galItemsCount,
+        packsCount: galPacksCount,
+        totalBytes: Number(galMan?.totalBytes) || 0,
       },
       profile: {
-        name: String(p.name || 'Игрок').slice(0, 24),
+        name: String(p.name || 'Player').slice(0, 24),
         bio: String(p.bio || ''),
         color: p.color || '#e9a84c',
         frame: p.frame || 'none',
@@ -606,7 +689,7 @@ export function mergeProfileStats(cur, imp) {
   return out;
 }
 
-// Объединение списков друзей без дубликатов (ключ — uid)
+// Объединение списков друзей без дубликатов (ключ - uid)
 export function mergeFriends(curList, impList, selfUid = null) {
   const map = new Map();
   for (const f of Array.isArray(curList) ? curList : []) {
@@ -672,6 +755,7 @@ export function importProfileArchive(profileStorage, filePath, options = {}) {
     const doFriends = !!inc.friends && options.friends !== false;
     const doRooms = !!inc.rooms && options.rooms !== false;
     const doTimelines = doRooms && !!inc.timelines && options.timelines !== false;
+    const doGallery = !!inc.gallery && options.gallery !== false;
     const wantedRoomIds = Array.isArray(options.roomIds) ? new Set(options.roomIds) : null;
 
     let target;
@@ -680,13 +764,13 @@ export function importProfileArchive(profileStorage, filePath, options = {}) {
     if (mode === 'merge') {
       const targetId = options.targetProfileId || profileStorage.data.activeId;
       target = profileStorage.data.profiles.find((p) => p.id === targetId);
-      if (!target) throw new Error('Профиль не найден');
+      if (!target) throw new Error('Profile not found');
     } else {
       isNew = true;
       const newId = 'p_' + Date.now().toString(36) + '_' + crypto.randomBytes(3).toString('hex');
       const customName = typeof options.name === 'string' && options.name.trim()
         ? options.name.trim().slice(0, 24)
-        : String(imp.name || 'Игрок').slice(0, 24);
+        : String(imp.name || 'Player').slice(0, 24);
       target = createProfile({
         id: newId,
         name: customName,
@@ -820,6 +904,65 @@ export function importProfileArchive(profileStorage, filePath, options = {}) {
       throw e;
     }
 
+    // Image gallery & packs (merges cleanly with SHA-256 deduplication)
+    let importedGalleryCount = 0;
+    if (doGallery && manifest.gallery && typeof manifest.gallery === 'object') {
+      const galDir = profileStorage.galleryDir(clean.id);
+      const filesDir = path.join(galDir, 'files');
+      const thumbsDir = path.join(galDir, 'thumbs');
+      const idxPath = path.join(galDir, 'index.json');
+      fs.mkdirSync(filesDir, { recursive: true });
+      fs.mkdirSync(thumbsDir, { recursive: true });
+
+      let curGal = { v: 1, packs: [], items: [] };
+      if (!isNew && fs.existsSync(idxPath)) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(idxPath, 'utf8'));
+          curGal = {
+            v: 1,
+            packs: sanitizeGalleryPacks(parsed.packs),
+            items: Array.isArray(parsed.items) ? parsed.items : [],
+          };
+        } catch {}
+      }
+      const existingPackIds = new Set(curGal.packs.map((pk) => pk.id));
+      for (const pk of sanitizeGalleryPacks(manifest.gallery.packs)) {
+        if (!existingPackIds.has(pk.id)) {
+          curGal.packs.push(pk);
+          existingPackIds.add(pk.id);
+        }
+      }
+      curGal.packs = sanitizeGalleryPacks(curGal.packs);
+
+      const seenSha = new Set(curGal.items.map((x) => x.sha256).filter(Boolean));
+      const seenIds = new Set(curGal.items.map((x) => x.id));
+      for (const it of Array.isArray(manifest.gallery.items) ? manifest.gallery.items : []) {
+        if (!it?.blobs?.file || !manifest.blobs?.[it.blobs.file]) continue;
+        if (it.sha256 && seenSha.has(it.sha256)) continue;
+        let gid = validRoomId(it.id) && !seenIds.has(it.id) ? it.id : ('g_' + Date.now().toString(36) + '_' + crypto.randomBytes(3).toString('hex'));
+        seenIds.add(gid);
+        if (it.sha256) seenSha.add(it.sha256);
+        const origExt = path.extname(safeImageFile(it.file, 'img.jpg')) || '.jpg';
+        const destFile = gid + origExt;
+        copyBlobToFile(fd, blobBase, manifest.blobs, it.blobs.file, path.join(filesDir, destFile));
+        let destThumb = null;
+        if (it.blobs.thumb && manifest.blobs?.[it.blobs.thumb]) {
+          destThumb = gid + '.jpg';
+          copyBlobToFile(fd, blobBase, manifest.blobs, it.blobs.thumb, path.join(thumbsDir, destThumb));
+        }
+        const { blobs: _b, ...cleanItem } = it;
+        curGal.items.push({
+          ...cleanItem,
+          id: gid,
+          file: destFile,
+          thumb: destThumb,
+          packId: cleanItem.packId && existingPackIds.has(cleanItem.packId) ? cleanItem.packId : null,
+        });
+        importedGalleryCount++;
+      }
+      fs.writeFileSync(idxPath, JSON.stringify(curGal, null, 2));
+    }
+
     if (isNew) {
       profileStorage.data.profiles.push(clean);
       profileStorage.data.activeId = clean.id;
@@ -836,6 +979,7 @@ export function importProfileArchive(profileStorage, filePath, options = {}) {
         profileName: clean.name,
         mode,
         roomsCount: importedRoomsCount,
+        galleryCount: importedGalleryCount,
         friendsCount: importedFriendsCount,
         achievementsCount: doProgress ? Object.keys(imp.achievements || {}).length : 0,
       },

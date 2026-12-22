@@ -1,9 +1,10 @@
 // Вид на один стол: камера, отрисовка, попадание курсором
 
 import { ROT, invRotPoint, rectToWorld } from '../../shared/geometry.js';
-import { backgroundTile } from './backgrounds.js';
+import { backgroundTile, backgroundDetailTile } from './backgrounds.js';
 import { getSettings } from './settings.js';
 import { mix } from './theme.js';
+import { pointInPiece } from './curves.js';
 
 const sortedPiecesCache = new WeakMap();
 function sortedPieces(g) {
@@ -22,12 +23,17 @@ function hctx() {
 }
 
 function roundRect(ctx, x, y, w, h, r) {
+  const rad = Math.max(0, Math.min(r, w / 2, h / 2));
   ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
+  if (rad <= 0.01) {
+    ctx.rect(x, y, w, h);
+    return;
+  }
+  ctx.moveTo(x + rad, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rad);
+  ctx.arcTo(x + w, y + h, x, y + h, rad);
+  ctx.arcTo(x, y + h, x, y, rad);
+  ctx.arcTo(x, y, x + w, y, rad);
   ctx.closePath();
 }
 
@@ -114,7 +120,7 @@ export class View {
     if (!box) box = B;
     if (this.w <= 20 || this.h <= 20) { this.pendingFit = { box, margin }; return; }
     const bw = Math.max(50, box.x1 - box.x0), bh = Math.max(50, box.y1 - box.y0);
-    // на главном виде сверху и снизу плавающие панели — не прячем стол под ними
+    // на главном виде сверху и снизу плавающие панели - не прячем стол под ними
     const top = this.isMain ? 68 : 0, bottom = this.isMain ? 62 : 0;
     const aw = this.w * (1 - margin * 2), ah = Math.max(50, (this.h - top - bottom) * (1 - margin * 2));
     this.cam.zoom = Math.min(aw / bw, ah / bh);
@@ -127,7 +133,7 @@ export class View {
   fitAll() {
     const C = this.game.client;
     let b = C.tableBounds(this.table);
-    if (!b && this.table === 'main') { // стол пуст (всё в коробке) — показываем зону сборки с запасом
+    if (!b && this.table === 'main') { // стол пуст (всё в коробке) - показываем зону сборки с запасом
       const A = C.assembly, m = (A.x1 - A.x0) * 0.35;
       b = { x0: A.x0 - m, y0: A.y0 - m, x1: A.x1 + m, y1: A.y1 + m };
     }
@@ -142,23 +148,53 @@ export class View {
     this.fit({ x0: B.x0 + cx * w, y0: B.y0 + cy * h, x1: B.x0 + (cx + 1) * w, y1: B.y0 + (cy + 1) * h }, 0.02);
   }
 
-  // ---------- попадание ----------
+  // ---------- hit-testing (O(1) SpatialHashGrid + analytic Bezier ray-crossing) ----------
   hitTest(wx, wy) {
     const G = this.game, C = G.client;
-    const list = G.sortedGroups(this.table);
-    const ctx = hctx();
-    for (let i = list.length - 1; i >= 0; i--) {
-      const g = list[i];
-      if (G.isDraggingLocal(g.id)) continue;
-      const pose = G.poseOf(g);
-      if (pose.table !== this.table) continue;
-      const b = C.groupWorldBox(g, pose);
-      if (wx < b.x0 || wx > b.x1 || wy < b.y0 || wy > b.y1) continue;
-      const [qx, qy] = invRotPoint(pose.rot, wx - pose.x, wy - pose.y);
-      for (const pid of g.pieces) {
-        const pb = C.geo.pieces[pid].bbox;
-        if (qx < pb.x0 || qx > pb.x1 || qy < pb.y0 || qy > pb.y1) continue;
-        if (ctx.isPointInPath(G.art.paths[pid], qx, qy)) return { g, pid };
+    const grid = G.spatialGrid ? G.spatialGrid(this.table) : null;
+    const candidates = grid ? grid.queryPoint(wx, wy) : G.sortedGroups(this.table);
+    const curveData = G.curveData;
+    const ctx = curveData ? null : hctx();
+
+    // Pass 1: exact curve hit-test (topmost Z first)
+    if (candidates) {
+      for (let i = candidates.length - 1; i >= 0; i--) {
+        const g = candidates[i];
+        if (G.isDraggingLocal(g.id)) continue;
+        const pose = G.poseOf(g);
+        if (pose.table !== this.table) continue;
+        const b = C.groupWorldBox(g, pose);
+        if (wx < b.x0 || wx > b.x1 || wy < b.y0 || wy > b.y1) continue;
+        const [qx, qy] = invRotPoint(pose.rot, wx - pose.x, wy - pose.y);
+        for (const pid of g.pieces) {
+          const pb = C.geo.pieces[pid].bbox;
+          if (qx < pb.x0 || qx > pb.x1 || qy < pb.y0 || qy > pb.y1) continue;
+          if (curveData ? pointInPiece(curveData, pid, qx, qy) : ctx.isPointInPath(G.art.paths[pid], qx, qy)) {
+            return { g, pid };
+          }
+        }
+      }
+    }
+
+    // Pass 2: small screen-space forgiveness margin (~4.5px / zoom) for zoomed-out clicking
+    const margin = 4.5 / Math.max(this.cam.zoom, 1e-4);
+    const nearSet = grid ? grid.queryRect(wx - margin, wy - margin, wx + margin, wy + margin) : G.sortedGroups(this.table);
+    if (nearSet) {
+      const near = Array.isArray(nearSet) ? nearSet : [...nearSet].sort((a, b) => a.z - b.z);
+      for (let i = near.length - 1; i >= 0; i--) {
+        const g = near[i];
+        if (G.isDraggingLocal(g.id)) continue;
+        const pose = G.poseOf(g);
+        if (pose.table !== this.table) continue;
+        const b = C.groupWorldBox(g, pose);
+        if (wx < b.x0 - margin || wx > b.x1 + margin || wy < b.y0 - margin || wy > b.y1 + margin) continue;
+        const [qx, qy] = invRotPoint(pose.rot, wx - pose.x, wy - pose.y);
+        for (const pid of g.pieces) {
+          const pc = C.geo.pieces[pid].core;
+          if (qx >= pc.x0 - margin && qx <= pc.x1 + margin && qy >= pc.y0 - margin && qy <= pc.y1 + margin) {
+            return { g, pid };
+          }
+        }
       }
     }
     return null;
@@ -167,8 +203,10 @@ export class View {
   groupsInRect(r) {
     const G = this.game, C = G.client;
     const x0 = Math.min(r.x0, r.x1), x1 = Math.max(r.x0, r.x1), y0 = Math.min(r.y0, r.y1), y1 = Math.max(r.y0, r.y1);
+    const grid = G.spatialGrid ? G.spatialGrid(this.table) : null;
+    const candidates = grid ? grid.queryRect(x0, y0, x1, y1) : G.sortedGroups(this.table);
     const out = [];
-    for (const g of G.sortedGroups(this.table)) {
+    for (const g of candidates) {
       if (g.locked) continue;
       const pose = G.poseOf(g);
       for (const pid of g.pieces) {
@@ -207,7 +245,7 @@ export class View {
     for (const id of remotePose.keys()) live.add(id);
     const sig = live.size > 300 ? 'n' + live.size + ':' + now : [...live].join(',');
 
-    const key = `${this.cam.x}|${this.cam.y}|${z}|${this.canvas.width}|${this.canvas.height}|${this.table}|${G.sceneVersion}|${art.scale}|${sig}`;
+    const key = `${this.cam.x}|${this.cam.y}|${z}|${this.canvas.width}|${this.canvas.height}|${this.table}|${G.sceneVersion}|${art.scale}|${G.gl && !G.gl.lost ? 1 : 0}|${sig}`;
     if (key !== this.layerKey) {
       this.layerKey = key;
       this.renderLayer(live, now);
@@ -215,63 +253,171 @@ export class View {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(this.layer, 0, 0);
 
-    const setT = (pose) => {
-      const m = ROT[pose.rot];
-      ctx.setTransform(k * m[0], k * m[1], k * m[2], k * m[3], dpr * (z * pose.x + offx), dpr * (z * pose.y + offy));
-    };
-    const outline = (g, pose, color, width, alpha = 1) => {
-      setT(pose);
-      ctx.globalAlpha = alpha;
-      ctx.lineWidth = width / z;
-      ctx.strokeStyle = color;
-      for (const pid of g.pieces) ctx.stroke(art.paths[pid]);
-      ctx.globalAlpha = 1;
-    };
+    const useGL = !!(G.gl && !G.gl.lost);
+    const fairLight = !!C.state.options.rotation && C.state.options.fairLight !== false;
+    const isSolved = Object.keys(C.state.groups).length === 1;
+    const effS = (isSolved && S.hideCompletedSeams !== false) ? { ...S, seamStyle: 'seamless' } : S;
+    const hlStyle = S.highlightStyle || 'outer';
+    const dragHlStyle = S.dragHighlight || 'outer';
     const vis = this.visibleRect();
     const list = G.sortedGroups(this.table);
-
-    // движущиеся кусочки поверх кэша
-    for (const g of list) {
-      if (!live.has(g.id) || G.isDraggingLocal(g.id)) continue;
-      const pose = remotePose.get(g.id) || G.poseOf(g, now);
-      if (pose.table !== this.table) continue;
-      this.drawGroup(ctx, g, pose, vis, k, offx, offy);
-      const rp = remotePose.get(g.id);
-      if (rp) outline(g, pose, C.playerColor(rp.by), 3);
-    }
-
-    // выделение, подсветка, чужие захваты
     const sel = G.selection;
     const pulse = S.selectPulse ? 0.55 + 0.45 * Math.sin((now / 240) * (S.pulseSpeed || 1)) : 1;
     const hover = S.hoverHighlight && G.hover && G.hover.view === this ? G.hover.g : null;
-    for (const g of list) {
-      const isSel = sel.has(g.id), held = g.heldBy && g.heldBy !== C.you;
-      if (!isSel && !held && g !== hover) continue;
-      if (G.isDraggingLocal(g.id)) continue;
-      const pose = remotePose.get(g.id) || G.poseOf(g, now);
-      if (isSel) outline(g, pose, S.selectColor, S.selectWidth || 3, pulse);
-      else if (held && !remotePose.has(g.id)) outline(g, pose, C.playerColor(g.heldBy), 3);
-      else if (g === hover && !g.locked) outline(g, pose, 'rgba(255,255,255,0.55)', 2);
-    }
-
-    // моё перетаскивание — в том виде, над которым курсор
     const D = G.drag;
-    if (D && D.overView === this) {
-      for (const it of D.items) {
-        const g = C.group(it.gid);
-        if (!g) continue;
-        let pose = G.dragPose(it, this);
+
+    if (useGL) {
+      const blitGL = (batch, mode, settingsObj = effS) => {
+        if (!batch.length) return;
+        const res = G.gl.renderBatch(batch, {
+          camX: this.cam.x, camY: this.cam.y, zoom: z, cssW: this.w, cssH: this.h,
+          pw: this.canvas.width, ph: this.canvas.height, settings: settingsObj, fairLight, mode,
+        });
+        if (res) {
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.drawImage(res.canvas, 0, 0, res.w, res.h, 0, 0, this.canvas.width, this.canvas.height);
+        }
+      };
+
+      // 1) Highlights for resting (non-live) groups on top of cached layer
+      if (hlStyle !== 'none') {
+        const hlBatch = [];
+        for (const g of list) {
+          if (live.has(g.id) || G.isDraggingLocal(g.id)) continue;
+          const isSel = sel.has(g.id), held = g.heldBy && g.heldBy !== C.you;
+          if (!isSel && !held && g !== hover) continue;
+          const pose = G.poseOf(g, now);
+          let hlColor = null, hlWidth = 0, hlAlpha = 1;
+          if (isSel) { hlColor = S.selectColor; hlWidth = S.selectWidth || 3; hlAlpha = pulse; }
+          else if (held) { hlColor = C.playerColor(g.heldBy); hlWidth = 3; }
+          else if (g === hover && !g.locked) { hlColor = 'rgba(255,255,255,0.55)'; hlWidth = 2; }
+          if (hlColor) this._pushGroupGL(hlBatch, g, pose, vis, S, { hlColor, hlWidth, hlAlpha });
+        }
+        blitGL(hlBatch, hlStyle === 'outer' ? 'outer_highlight' : 'highlight', S);
+      }
+
+      // 2) Live moving / animating / remote-dragged / local-dragged pieces
+      const liveBatch = [];
+      const liveOuterHlBatch = [];
+      for (const g of list) {
+        if (!live.has(g.id) || G.isDraggingLocal(g.id)) continue;
+        const pose = remotePose.get(g.id) || G.poseOf(g, now);
+        if (pose.table !== this.table) continue;
+        const rp = remotePose.get(g.id);
+        const isSel = sel.has(g.id), held = g.heldBy && g.heldBy !== C.you;
+        let hlColor = null, hlWidth = 0, hlAlpha = 1;
+        if (rp) { hlColor = C.playerColor(rp.by); hlWidth = 3; }
+        else if (hlStyle !== 'none') {
+          if (isSel) { hlColor = S.selectColor; hlWidth = S.selectWidth || 3; hlAlpha = pulse; }
+          else if (held) { hlColor = C.playerColor(g.heldBy); hlWidth = 3; }
+          else if (g === hover && !g.locked) { hlColor = 'rgba(255,255,255,0.55)'; hlWidth = 2; }
+        }
+        const useOuter = hlColor && (rp ? hlStyle === 'outer' : hlStyle === 'outer');
+        this._pushGroupGL(liveBatch, g, pose, vis, S, {
+          hlColor: useOuter ? null : hlColor,
+          hlWidth: useOuter ? 0 : hlWidth,
+          hlAlpha: useOuter ? 0 : hlAlpha,
+          forceCluster: isSolved && S.hideCompletedSeams !== false,
+        });
+        if (useOuter) this._pushGroupGL(liveOuterHlBatch, g, pose, vis, S, { hlColor, hlWidth, hlAlpha });
+      }
+      const dragSrc = D && D.overView && D.overView.table === this.table ? D.overView : null;
+      const dragBatch = [];
+      if (dragSrc) {
         const lift = S.dragLift || 1;
-        if (lift !== 1) {
-          // кусочек в руке чуть крупнее — будто приподнят над столом
-          const pw = this.toWorld(D.cx, D.cy);
-          pose = { ...pose, x: pw.x + (pose.x - pw.x) * lift, y: pw.y + (pose.y - pw.y) * lift };
-          const kk = k * lift;
-          const m = ROT[pose.rot];
-          const ox = offx, oy = offy;
-          this.drawGroup(ctx, g, pose, vis, kk, ox, oy, lift);
-        } else this.drawGroup(ctx, g, pose, vis, k, offx, offy);
-        if (lift === 1) outline(g, pose, D.items.length > 1 || sel.has(g.id) ? S.selectColor : 'rgba(255,255,255,0.75)', 2.5);
+        const pw = lift !== 1 ? dragSrc.toWorld(D.cx, D.cy) : null;
+        for (const it of D.items) {
+          const g = C.group(it.gid);
+          if (!g) continue;
+          const pose = G.dragPose(it, dragSrc);
+          const wantColorHl = dragHlStyle === 'outer' || dragHlStyle === 'all';
+          const hlColor = wantColorHl ? (D.items.length > 1 || sel.has(g.id) ? S.selectColor : 'rgba(255,255,255,0.75)') : null;
+          const hlWidth = wantColorHl ? (S.selectWidth || 2.5) : 0;
+          const useOuter = dragHlStyle === 'outer';
+          const commonExtra = {
+            liftOverride: lift,
+            liftCenter: pw,
+            shadowLift: dragHlStyle === 'none' ? 1 : (lift !== 1 ? 1.55 : 1.25),
+            skipCull: lift !== 1,
+            forceCluster: isSolved && S.hideCompletedSeams !== false,
+          };
+          this._pushGroupGL(dragBatch, g, pose, vis, S, {
+            ...commonExtra,
+            hlColor: useOuter ? null : hlColor,
+            hlWidth: useOuter ? 0 : hlWidth,
+            hlAlpha: useOuter ? 0 : 1,
+          });
+          if (useOuter) this._pushGroupGL(liveOuterHlBatch, g, pose, vis, S, { ...commonExtra, hlColor, hlWidth, hlAlpha: 1 });
+        }
+      }
+      blitGL(liveBatch, 'full', effS);
+      if (dragBatch.length) {
+        const dragEffS = dragHlStyle === 'none'
+          ? { ...effS, pieceShadow: 0, hqShadows: false }
+          : dragHlStyle === 'shadow'
+            ? { ...effS, pieceShadow: Math.max(effS.pieceShadow ?? 0.55, 0.78), hqShadows: false }
+            : effS;
+        blitGL(dragBatch, 'full', dragEffS);
+      }
+      blitGL(liveOuterHlBatch, 'outer_highlight', S);
+    } else {
+      const setT = (pose) => {
+        let m = ROT[pose.rot];
+        if (pose.ang !== undefined) { const c = Math.cos(pose.ang), s = Math.sin(pose.ang); m = [c, s, -s, c]; }
+        ctx.setTransform(k * m[0], k * m[1], k * m[2], k * m[3], dpr * (z * pose.x + offx), dpr * (z * pose.y + offy));
+      };
+      const outline = (g, pose, color, width, alpha = 1) => {
+        setT(pose);
+        ctx.globalAlpha = alpha;
+        ctx.lineWidth = width / z;
+        ctx.strokeStyle = color;
+        for (const pid of g.pieces) ctx.stroke(art.paths[pid]);
+        ctx.globalAlpha = 1;
+      };
+
+      // moving pieces above cache
+      for (const g of list) {
+        if (!live.has(g.id) || G.isDraggingLocal(g.id)) continue;
+        const pose = remotePose.get(g.id) || G.poseOf(g, now);
+        if (pose.table !== this.table) continue;
+        this.drawGroup(ctx, g, pose, vis, k, offx, offy);
+        const rp = remotePose.get(g.id);
+        if (rp && hlStyle !== 'none') outline(g, pose, C.playerColor(rp.by), 3);
+      }
+
+      // selection, hover, remote holds
+      if (hlStyle !== 'none') {
+        for (const g of list) {
+          const isSel = sel.has(g.id), held = g.heldBy && g.heldBy !== C.you;
+          if (!isSel && !held && g !== hover) continue;
+          if (G.isDraggingLocal(g.id)) continue;
+          const pose = remotePose.get(g.id) || G.poseOf(g, now);
+          if (isSel) outline(g, pose, S.selectColor, S.selectWidth || 3, pulse);
+          else if (held && !remotePose.has(g.id)) outline(g, pose, C.playerColor(g.heldBy), 3);
+          else if (g === hover && !g.locked) outline(g, pose, 'rgba(255,255,255,0.55)', 2);
+        }
+      }
+
+      // local drag
+      const dragSrc2d = D && D.overView && D.overView.table === this.table ? D.overView : null;
+      if (dragSrc2d) {
+        for (const it of D.items) {
+          const g = C.group(it.gid);
+          if (!g) continue;
+          let pose = G.dragPose(it, dragSrc2d);
+          const lift = S.dragLift || 1;
+          if (lift !== 1) {
+            const pw = dragSrc2d.toWorld(D.cx, D.cy);
+            pose = { ...pose, x: pw.x + (pose.x - pw.x) * lift, y: pw.y + (pose.y - pw.y) * lift };
+            const kk = k * lift;
+            this.drawGroup(ctx, g, pose, vis, kk, offx, offy, lift);
+          } else this.drawGroup(ctx, g, pose, vis, k, offx, offy);
+          if (dragHlStyle === 'outer' || dragHlStyle === 'all') {
+            outline(g, pose, D.items.length > 1 || sel.has(g.id) ? S.selectColor : 'rgba(255,255,255,0.75)', S.selectWidth || 2.5);
+          } else if (dragHlStyle === 'shadow') {
+            outline(g, pose, 'rgba(0,0,0,0.55)', (S.selectWidth || 2.5) + 1.5);
+          }
+        }
       }
     }
 
@@ -313,18 +459,107 @@ export class View {
     }
     if (G.celebrate && this.isMain) this.drawCelebrate(ctx, now, k, offx, offy);
 
-    // рамка выделения
+    // Selection box (multiple visual styles; clamped corner radius prevents inversion when tiny)
     if (this.rect) {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       const a = this.toScreen(this.rect.x0, this.rect.y0), b = this.toScreen(this.rect.x1, this.rect.y1);
       const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y), w = Math.abs(b.x - a.x), h = Math.abs(b.y - a.y);
-      ctx.fillStyle = S.selectColor + '1f';
-      ctx.strokeStyle = S.selectColor;
-      ctx.lineWidth = 1.5;
-      ctx.setLineDash([6, 4]);
-      roundRect(ctx, x, y, w, h, 6);
-      ctx.fill(); ctx.stroke();
-      ctx.setLineDash([]);
+      if (w >= 1 || h >= 1) {
+        const col = S.selectColor || '#ffd27a';
+        const rs = S.rectStyle || 'classic';
+        ctx.save();
+        if (rs === 'marching') {
+          roundRect(ctx, x, y, w, h, 4);
+          ctx.fillStyle = col + '18';
+          ctx.fill();
+          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = 'rgba(0,0,0,0.65)';
+          ctx.stroke();
+          ctx.strokeStyle = col;
+          ctx.setLineDash([6, 6]);
+          ctx.lineDashOffset = -(now / 35) % 12;
+          ctx.stroke();
+          ctx.setLineDash([]);
+        } else if (rs === 'neon') {
+          roundRect(ctx, x, y, w, h, 7);
+          ctx.fillStyle = col + '1c';
+          ctx.fill();
+          ctx.shadowColor = col;
+          ctx.shadowBlur = 12;
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = col;
+          ctx.stroke();
+          ctx.shadowBlur = 0;
+          ctx.lineWidth = 0.8;
+          ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+          ctx.stroke();
+        } else if (rs === 'corners') {
+          roundRect(ctx, x, y, w, h, 2);
+          ctx.fillStyle = col + '14';
+          ctx.fill();
+          ctx.lineWidth = 0.8;
+          ctx.strokeStyle = col + '44';
+          ctx.stroke();
+          const L = Math.max(4, Math.min(18, w * 0.28, h * 0.28));
+          ctx.lineWidth = 2.4;
+          ctx.strokeStyle = col;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          for (const [cx, cy, sx, sy] of [[x, y, 1, 1], [x + w, y, -1, 1], [x, y + h, 1, -1], [x + w, y + h, -1, -1]]) {
+            ctx.moveTo(cx + sx * L, cy); ctx.lineTo(cx, cy); ctx.lineTo(cx, cy + sy * L);
+          }
+          ctx.stroke();
+        } else if (rs === 'glass') {
+          roundRect(ctx, x, y, w, h, 8);
+          const gr = ctx.createLinearGradient(x, y, x, y + Math.max(1, h));
+          gr.addColorStop(0, 'rgba(255,255,255,0.18)');
+          gr.addColorStop(1, col + '22');
+          ctx.fillStyle = gr;
+          ctx.fill();
+          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+          ctx.stroke();
+          if (w > 6 && h > 6) {
+            roundRect(ctx, x + 2, y + 2, w - 4, h - 4, 6);
+            ctx.lineWidth = 1;
+            ctx.strokeStyle = col + 'cc';
+            ctx.stroke();
+          }
+        } else if (rs === 'blueprint') {
+          ctx.fillStyle = col + '16';
+          ctx.fillRect(x, y, w, h);
+          if (w > 18 && h > 18) {
+            ctx.save();
+            ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip();
+            ctx.strokeStyle = col + '26';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            for (let gx = x + 16; gx < x + w; gx += 16) { ctx.moveTo(gx, y); ctx.lineTo(gx, y + h); }
+            for (let gy = y + 16; gy < y + h; gy += 16) { ctx.moveTo(x, gy); ctx.lineTo(x + w, gy); }
+            ctx.stroke();
+            ctx.restore();
+          }
+          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = col;
+          ctx.strokeRect(x, y, w, h);
+          ctx.fillStyle = col;
+          for (const [cx, cy] of [[x, y], [x + w, y], [x, y + h], [x + w, y + h]]) {
+            ctx.fillRect(cx - 2.5, cy - 2.5, 5, 5);
+          }
+        } else if (rs === 'reaggie') {
+          ctx.fillStyle = 'rgba(255,255,255,0.2)';
+          ctx.fillRect(x, y, w, h);
+        } else {
+          ctx.fillStyle = col + '1f';
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([6, 4]);
+          roundRect(ctx, x, y, w, h, 6);
+          ctx.fill(); ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        ctx.restore();
+      }
     }
 
     // курсоры других игроков
@@ -387,11 +622,54 @@ export class View {
     return Math.max(0, Math.min(levels.length - 1, Math.floor(Math.log2(Math.max(1, ratio)))));
   }
 
+  _pushGroupGL(batch, g, pose, vis, S, extra = null) {
+    const G = this.game, C = G.client;
+    if (!extra?.skipCull && pose.ang === undefined) {
+      const b = C.groupWorldBox(g, pose);
+      const pad = Math.max(C.geo.pw, C.geo.ph) * 0.25;
+      if (b.x1 + pad < vis.x0 || b.x0 - pad > vis.x1 || b.y1 + pad < vis.y0 || b.y0 - pad > vis.y1) return false;
+    }
+    let c, s;
+    if (pose.ang !== undefined) {
+      c = Math.cos(pose.ang);
+      s = Math.sin(pose.ang);
+    } else {
+      const m = ROT[pose.rot];
+      c = m[0]; s = m[1];
+    }
+    const lift = extra?.liftOverride ?? (pose.lift || 1);
+    let cx = 0, cy = 0;
+    if (lift !== 1) {
+      const cc = extra?.liftCenter || C.groupCenter(g, pose);
+      cx = cc.x; cy = cc.y;
+    }
+    const flipS = pose.flipS !== undefined ? pose.flipS : 1;
+    const fcx = pose.fcx !== undefined ? pose.fcx : 0;
+    const flipped = pose.face !== undefined ? pose.face : g.flipped;
+    const dim = G.edgesOnly && g.pieces.length === 1 && !flipped;
+    const lockA = g.locked && S.lockedDim > 0 ? 1 - S.lockedDim : 1;
+    const pcs = sortedPieces(g);
+    const hlColor = extra?.hlColor || null;
+    const hlAlpha = extra?.hlAlpha ?? 1;
+    const hlWidth = extra?.hlWidth ?? 0;
+    const shadowLift = extra?.shadowLift ?? (lift > 1 ? 1.3 : 1);
+
+    const single = !extra?.forceCluster && g.pieces.length === 1;
+    for (let i = 0; i < pcs.length; i++) {
+      const pid = pcs[i];
+      const alpha = dim && !C.geo.pieces[pid].border ? (S.edgeDim ?? 0.16) : lockA;
+      batch.push({ pid, x: pose.x, y: pose.y, c, s, lift, cx, cy, flipS, fcx, alpha, flipped, single, hlColor, hlAlpha, hlWidth, shadowLift });
+    }
+    return true;
+  }
+
   drawGroup(ctx, g, pose, vis, k, offx, offy, lift = 1) {
     const G = this.game, C = G.client, art = G.art;
     const S = getSettings();
-    const b = C.groupWorldBox(g, pose);
-    if (lift === 1 && (b.x1 < vis.x0 || b.x0 > vis.x1 || b.y1 < vis.y0 || b.y0 > vis.y1)) return false;
+    if (lift === 1 && pose.ang === undefined) {
+      const b = C.groupWorldBox(g, pose);
+      if (b.x1 < vis.x0 || b.x0 > vis.x1 || b.y1 < vis.y0 || b.y0 > vis.y1) return false;
+    }
     let m = ROT[pose.rot];
     const dpr = this.dpr, z = this.cam.zoom;
     if (pose.ang !== undefined) { const c = Math.cos(pose.ang), s = Math.sin(pose.ang); m = [c, s, -s, c]; } // плавный поворот
@@ -399,7 +677,7 @@ export class View {
     let a = kk * m[0], b2 = kk * m[1], c2 = kk * m[2], d = kk * m[3];
     let e = dpr * (z * pose.x + offx), f = dpr * (z * pose.y + offy);
     if (pose.lift && pose.lift !== 1) {
-      // приподнять при перевороте — масштаб вокруг центра группы
+      // приподнять при перевороте - масштаб вокруг центра группы
       const cc = C.groupCenter(g, pose), cx = dpr * (z * cc.x + offx), cy = dpr * (z * cc.y + offy);
       e = cx + (e - cx) * pose.lift; f = cy + (f - cy) * pose.lift;
     }
@@ -410,6 +688,13 @@ export class View {
     }
     ctx.setTransform(a, b2, c2, d, e, f);
     const flipped = pose.face !== undefined ? pose.face : g.flipped;
+    if (!flipped && S.hideCompletedSeams !== false && Object.keys(C.state.groups).length === 1) {
+      const lockA = g.locked && S.lockedDim > 0 ? 1 - S.lockedDim : 1;
+      ctx.globalAlpha = lockA;
+      ctx.drawImage(C.image, 0, 0, C.geo.width, C.geo.height);
+      ctx.globalAlpha = 1;
+      return true;
+    }
     const useBack = flipped && art.backLevels;
     const levels = useBack ? art.backLevels : art.levels;
     const L = this.mipLevel(levels);
@@ -453,7 +738,7 @@ export class View {
     ctx.fillStyle = S.outsideColor;
     ctx.fillRect(0, 0, this.layer.width, this.layer.height);
 
-    // стол и мягкая тень (без shadowBlur — он очень медленный)
+    // стол и мягкая тень (без shadowBlur - он очень медленный)
     ctx.setTransform(k, 0, 0, k, offx * dpr, offy * dpr);
     const br = size * (S.boardRadius ?? 0.6);
     if (S.boardShadow) {
@@ -465,15 +750,55 @@ export class View {
       }
     }
     const tableColor = tbl && this.table !== 'main' ? mix(S.tableColor, tbl.color, 0.22) : S.tableColor;
-    if (this.patKey !== tableColor + S.tableTexture + S.textureStrength) {
-      this.patKey = tableColor + S.tableTexture + S.textureStrength;
-      this.pat = ctx.createPattern(backgroundTile(S.tableTexture, tableColor, S.textureStrength), 'repeat');
+    const texResMode = S.tableTexRes || 'auto';
+    const tileRes = texResMode === 'auto' ? 1024 : Math.max(256, Math.min(2048, +texResMode || 512));
+    const patKey = `${tableColor}|${S.tableTexture}|${S.textureStrength}|${tileRes}|${texResMode}`;
+    if (this.patKey !== patKey) {
+      this.patKey = patKey;
+      const tile = backgroundTile(S.tableTexture, tableColor, S.textureStrength, tileRes);
+      this.patTileW = tile.width;
+      this.pat = ctx.createPattern(tile, 'repeat');
+      this.detailPat = (texResMode === 'auto' && S.tableTexture !== 'none' && S.textureStrength > 0)
+        ? ctx.createPattern(backgroundDetailTile(S.tableTexture, S.textureStrength), 'repeat')
+        : null;
     }
-    const tw = (size * 2.6 * S.textureScale) / 256;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    const worldTileSize = size * 2.6 * S.textureScale;
+    const tw = worldTileSize / (this.patTileW || 512);
     this.pat.setTransform(new DOMMatrix([tw, 0, 0, tw, 0, 0]));
     roundRect(ctx, B.x0, B.y0, B.x1 - B.x0, B.y1 - B.y0, br);
     ctx.fillStyle = this.pat;
     ctx.fill();
+
+    // Zoom-adaptive fine micro-grain octave: keeps table surface sharp at arbitrary zoom
+    if (this.detailPat) {
+      const screenTilePx = worldTileSize * z * dpr;
+      const ratio = screenTilePx / (this.patTileW || 512);
+      if (ratio > 1.05) {
+        const log2R = Math.log2(ratio);
+        const oct = Math.floor(log2R);
+        const frac = log2R - oct;
+        ctx.save();
+        ctx.clip();
+        ctx.globalCompositeOperation = 'overlay';
+        const scaleA = tw / Math.pow(2, oct + 1);
+        ctx.globalAlpha = Math.min(0.45, (oct === 0 ? frac : 1) * 0.42);
+        this.detailPat.setTransform(new DOMMatrix([scaleA, 0, 0, scaleA, 0, 0]));
+        ctx.fillStyle = this.detailPat;
+        ctx.fillRect(B.x0, B.y0, B.x1 - B.x0, B.y1 - B.y0);
+        if (frac > 0.05) {
+          const scaleB = scaleA * 0.5;
+          ctx.globalAlpha = Math.min(0.4, frac * 0.38);
+          this.detailPat.setTransform(new DOMMatrix([scaleB, 0, 0, scaleB, 0, 0]));
+          ctx.fillStyle = this.detailPat;
+          ctx.fillRect(B.x0, B.y0, B.x1 - B.x0, B.y1 - B.y0);
+        }
+        ctx.restore();
+      }
+    }
+
+    roundRect(ctx, B.x0, B.y0, B.x1 - B.x0, B.y1 - B.y0, br);
     ctx.lineWidth = Math.max(1 / z, size * 0.04);
     ctx.strokeStyle = 'rgba(0,0,0,0.22)';
     ctx.stroke();
@@ -497,10 +822,15 @@ export class View {
       ctx.fillStyle = vg; ctx.fill();
     }
     if (this.table === 'main' && S.showAssembly && S.assemblyStyle !== 'none' && C.assembly) {
-      const A = C.assembly, pad = size * 0.15;
+      const A = C.assembly;
+      const exactFit = (S.assemblyFit || 'exact') === 'exact';
+      const pad = exactFit ? 0 : size * 0.15;
+      const rad = exactFit ? 0 : size * 0.3;
       const x0 = A.x0 - pad, y0 = A.y0 - pad, w = A.x1 - A.x0 + pad * 2, h = A.y1 - A.y0 + pad * 2;
-      ctx.lineWidth = Math.max(1.2 / z, size * 0.03);
-      ctx.strokeStyle = `rgba(255,255,255,${0.3 * S.assemblyOpacity})`;
+      const op = S.assemblyOpacity ?? 1;
+      ctx.save();
+      ctx.lineWidth = Math.max(1.2 / z, size * 0.028);
+      ctx.strokeStyle = `rgba(255,255,255,${0.32 * op})`;
       if (S.assemblyStyle === 'corners') {
         const L = Math.min(w, h) * 0.08;
         ctx.beginPath();
@@ -508,14 +838,33 @@ export class View {
           ctx.moveTo(cx + sx * L, cy); ctx.lineTo(cx, cy); ctx.lineTo(cx, cy + sy * L);
         }
         ctx.lineWidth *= 2; ctx.stroke();
+      } else if (S.assemblyStyle === 'double') {
+        roundRect(ctx, x0, y0, w, h, rad);
+        ctx.fillStyle = `rgba(255,255,255,${0.035 * op})`;
+        ctx.fill();
+        ctx.stroke();
+        const g2 = Math.max(3 / z, size * 0.09);
+        roundRect(ctx, x0 - g2, y0 - g2, w + g2 * 2, h + g2 * 2, rad ? rad + g2 : 0);
+        ctx.strokeStyle = `rgba(255,255,255,${0.18 * op})`;
+        ctx.lineWidth *= 0.8;
+        ctx.stroke();
+      } else if (S.assemblyStyle === 'glow') {
+        roundRect(ctx, x0, y0, w, h, rad);
+        ctx.fillStyle = `rgba(255,255,255,${0.045 * op})`;
+        ctx.fill();
+        ctx.shadowColor = S.selectColor || '#ffd27a';
+        ctx.shadowBlur = Math.max(8, 14 * dpr);
+        ctx.strokeStyle = `rgba(255,255,255,${0.48 * op})`;
+        ctx.stroke();
       } else {
-        roundRect(ctx, x0, y0, w, h, size * 0.3);
-        ctx.fillStyle = `rgba(255,255,255,${0.04 * S.assemblyOpacity})`;
+        roundRect(ctx, x0, y0, w, h, rad);
+        ctx.fillStyle = `rgba(255,255,255,${0.04 * op})`;
         ctx.fill();
         if (S.assemblyStyle === 'dashed') ctx.setLineDash([size * 0.25, size * 0.18]);
         ctx.stroke();
         ctx.setLineDash([]);
       }
+      ctx.restore();
     }
 
     if (G.ghost) {
@@ -531,22 +880,49 @@ export class View {
 
     const vis = this.visibleRect();
     const list = G.sortedGroups(this.table);
-    for (const g of list) {
-      if (live.has(g.id)) continue;
-      this.drawGroup(ctx, g, g, vis, k, offx, offy);
+    const isSolved = Object.keys(C.state.groups).length === 1;
+    const effS = (isSolved && S.hideCompletedSeams !== false) ? { ...S, seamStyle: 'seamless' } : S;
+    if (G.gl && !G.gl.lost) {
+      const batch = [];
+      for (const g of list) {
+        if (live.has(g.id)) continue;
+        this._pushGroupGL(batch, g, g, vis, S, { forceCluster: isSolved && S.hideCompletedSeams !== false });
+      }
+      if (batch.length) {
+        const fairLight = !!C.state.options.rotation && C.state.options.fairLight !== false;
+        const res = G.gl.renderBatch(batch, {
+          camX: this.cam.x, camY: this.cam.y, zoom: z, cssW: this.w, cssH: this.h,
+          pw: this.layer.width, ph: this.layer.height, settings: effS, fairLight, mode: 'full',
+        });
+        if (res) {
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.drawImage(res.canvas, 0, 0, res.w, res.h, 0, 0, this.layer.width, this.layer.height);
+        }
+      }
+    } else {
+      for (const g of list) {
+        if (live.has(g.id)) continue;
+        this.drawGroup(ctx, g, g, vis, k, offx, offy);
+      }
     }
 
     if (S.showLockBadges) {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.font = '11px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       for (const g of list) {
         if (!g.locked || live.has(g.id)) continue;
         const c = C.groupCenter(g);
         const s = this.toScreen(c.x, c.y);
         if (s.x < -20 || s.y < -20 || s.x > this.w + 20 || s.y > this.h + 20) continue;
-        ctx.fillStyle = 'rgba(0,0,0,0.45)';
+        ctx.fillStyle = 'rgba(0,0,0,0.52)';
         ctx.beginPath(); ctx.arc(s.x, s.y, 10, 0, Math.PI * 2); ctx.fill();
-        ctx.fillText('🔒', s.x, s.y + 1);
+        ctx.strokeStyle = 'rgba(255,255,255,0.92)';
+        ctx.fillStyle = 'rgba(255,255,255,0.92)';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y - 2, 3, Math.PI, 0);
+        ctx.stroke();
+        roundRect(ctx, s.x - 4.5, s.y - 1.5, 9, 7, 1.5);
+        ctx.fill();
       }
     }
   }

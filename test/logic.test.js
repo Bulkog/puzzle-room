@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createRoomState, Room, parseJoinUrl } from '../src/shared/room-logic.js';
+import { createRoomState, Room, parseJoinUrl, migrateState } from '../src/shared/room-logic.js';
 const OLD_CUT_SUM = 124300.56177488825; // контрольная сумма нарезки версии 0.8 (хаос 4)
 import { generatePuzzle, rotPoint, rotateGroupAround, chooseGrid } from '../src/shared/geometry.js';
 import { tunnelAsset, extractTunnelUrl } from '../src/main/tunnel.js';
@@ -27,9 +27,23 @@ import {
   sanitizeTag, sanitizeTags, sanitizeRoomMeta, sanitizeFolders,
   effectiveRoomStatus, contentVisibility, parseSearchQuery,
   filterAndSortRooms, groupRooms, collectLibraryCounts, collectTagCounts,
-  countActiveFilters,
+  countActiveFilters, folderSubtreeIds, folderDisplayPath, reorderTreeNode, moveTreeNodeStep,
 } from '../src/shared/library-logic.js';
 import { DICT } from '../src/renderer/js/i18n-dict.js';
+import { buildCurveData, pointInPiece } from '../src/renderer/js/curves.js';
+import { SpatialHashGrid } from '../src/renderer/js/spatial-grid.js';
+import { potpack, munkres, planSpread, planPack, planRepel } from '../src/renderer/js/sorting.js';
+import { computeFaceTransform } from '../src/renderer/js/webgl.js';
+import { CHEATS, RULE_PRESETS, matchRulePreset } from '../src/renderer/js/rules.js';
+import { analyzeImageData, rollSmartPuzzle } from '../src/shared/image-analysis.js';
+import { activeHoliday, gregorianEaster, HOLIDAYS } from '../src/shared/holidays.js';
+import {
+  parseImageMeta, parseSidecarText, parseBooruResponse, parseBooruPosts, parseBooruUrl, parseBooruHtml,
+  filterAndSortGallery, collectGalleryCounts, detectMime, isVideoMime, isItemUntagged,
+  sanitizeGalleryPacks, packSubtreeIds, packDisplayPath, cleanBooruPackLabel, INBOX_PACK_ID,
+} from '../src/shared/gallery-logic.js';
+import { GalleryStorage } from '../src/main/gallery-storage.js';
+import { RoomHost, BACKPRESSURE_THRESHOLD } from '../src/main/host.js';
 
 let passed = 0;
 function test(name, fn) {
@@ -865,11 +879,11 @@ test('Storage: метаданные, batchUpdateMeta, clearFolder и сохра�
   }
 });
 
-test('словарь i18n: все записи [ru, en, uk], все ачивки, косметика и библиотека переведены', () => {
+test('i18n dictionary: all entries [en, uk, ru], all achievements, cosmetics, and library labels translated', () => {
   const seen = new Set();
   for (const row of DICT) {
-    assert.equal(row.length, 3, `некорректная запись словаря: ${JSON.stringify(row)}`);
-    assert.ok(row.every((s) => typeof s === 'string' && s.length > 0), `пустой перевод: ${JSON.stringify(row)}`);
+    assert.equal(row.length, 3, `invalid dictionary row: ${JSON.stringify(row)}`);
+    assert.ok(row.every((s) => typeof s === 'string' && s.length > 0), `empty translation: ${JSON.stringify(row)}`);
     seen.add(row[0]);
   }
   const mustHave = [
@@ -881,13 +895,13 @@ test('словарь i18n: все записи [ru, en, uk], все ачивки
     ...BANNERS.map((x) => x.name),
     ...TITLES.map((x) => x.name),
     ...ROOM_STATUSES.flatMap((x) => [x.name, x.short]),
-    ...CONTENT_RATINGS.flatMap((x) => [x.name, x.desc]).filter((s) => /[А-Яа-яЁё]/.test(s)),
+    ...CONTENT_RATINGS.flatMap((x) => [x.name, x.desc]),
     ...SORT_FIELDS.map((x) => x.name),
     ...GROUP_MODES.map((x) => x.name),
     ...SIZE_BUCKETS.map((x) => x.name),
   ];
   for (const s of mustHave) {
-    assert.ok(seen.has(s), `нет перевода в DICT: "${s}"`);
+    assert.ok(seen.has(s), `missing translation in DICT: "${s}"`);
   }
 });
 
@@ -921,6 +935,697 @@ test('нарезка: старые комнаты (без cutV) режутся �
   const g = generatePuzzle({ cols: 4, rows: 3, width: 400, height: 300, seed: 'old', chaos: 4 });
   const sum = g.pieces.reduce((a, p) => a + p.outline.reduce((x, v) => x + v, 0), 0);
   assert.ok(Math.abs(sum - OLD_CUT_SUM) < 1e-6, 'нарезка старой комнаты изменилась: ' + sum);
+});
+
+console.log('Curves, SpatialHashGrid, Sorting, FaceTransform & Host Networking');
+
+test('curves: buildCurveData + pointInPiece matches polygon interior across chaos levels 0..6', () => {
+  for (const chaos of [0, 2, 4, 6]) {
+    const geo = generatePuzzle({ cols: 5, rows: 4, width: 500, height: 400, seed: 'curve-' + chaos, chaos, cutV: 2 });
+    const cd = buildCurveData(geo);
+    assert.equal(cd.pieceCount, 20);
+    assert.ok(cd.curveCount > 20 * 4 && cd.curveCount <= 20 * 24);
+    for (const p of geo.pieces) {
+      // Piece core center must be inside
+      assert.equal(pointInPiece(cd, p.id, p.center.x, p.center.y), true, `center outside for chaos=${chaos} pid=${p.id}`);
+      // Far outside point must be false
+      assert.equal(pointInPiece(cd, p.id, p.bbox.x0 - 10, p.bbox.y0 - 10), false);
+    }
+    // Every interior image pixel (away from border seams) must hit exactly 1 piece
+    let exactHits = 0, totalSamples = 0;
+    for (let y = 17; y < 390; y += 23) {
+      for (let x = 19; x < 490; x += 29) {
+        let hits = 0;
+        for (let pid = 0; pid < geo.pieces.length; pid++) {
+          if (pointInPiece(cd, pid, x, y)) hits++;
+        }
+        totalSamples++;
+        if (hits === 1) exactHits++;
+      }
+    }
+    assert.ok(exactHits / totalSamples > 0.98, `chaos=${chaos}: ${exactHits}/${totalSamples} exact single-piece hits`);
+  }
+});
+
+test('SpatialHashGrid: O(1) point and rect queries with negative coordinates and Z ordering', () => {
+  const grid = new SpatialHashGrid(100);
+  const groups = [
+    { id: 'g1', z: 1, box: { x0: -250, y0: -180, x1: -120, y1: -80 } },
+    { id: 'g2', z: 2, box: { x0: -160, y0: -130, x1: -40, y1: -30 } },
+    { id: 'g3', z: 3, box: { x0: 400, y0: 400, x1: 520, y1: 520 } },
+  ];
+  grid.rebuild(groups, (g) => g.box, 1);
+  const pt = grid.queryPoint(-150, -100);
+  assert.ok(pt && pt.length === 2);
+  assert.equal(pt[0].id, 'g1');
+  assert.equal(pt[1].id, 'g2');
+  assert.equal(grid.queryPoint(200, 200), null);
+  const rect = grid.queryRect(-300, -200, 0, 0);
+  assert.equal(rect.size, 2);
+  assert.ok(rect.has(groups[0]) && rect.has(groups[1]) && !rect.has(groups[2]));
+});
+
+test('sorting: potpack packs mixed rectangles without overlap', () => {
+  const boxes = [
+    { w: 3, h: 2 }, { w: 2, h: 3 }, { w: 2, h: 2 },
+    { w: 1, h: 1 }, { w: 1, h: 1 }, { w: 1, h: 1 }, { w: 1, h: 1 },
+  ];
+  const res = potpack(boxes, 5);
+  assert.ok(res.w >= 3 && res.h >= 3 && res.fill > 0.5);
+  for (let i = 0; i < boxes.length; i++) {
+    for (let j = i + 1; j < boxes.length; j++) {
+      const a = boxes[i], b = boxes[j];
+      const ovX = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+      const ovY = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+      assert.ok(ovX <= 0 || ovY <= 0, `potpack overlap between ${i} and ${j}`);
+    }
+  }
+});
+
+test('sorting: munkres solves exact minimum-weight assignment', () => {
+  const cost = [
+    [10, 2, 8, 9],
+    [3, 9, 7, 1],
+    [4, 8, 1, 6],
+  ];
+  const assign = munkres(cost);
+  assert.deepEqual([...assign], [1, 3, 2]); // total cost = 2 + 1 + 1 = 4 (global optimum)
+});
+
+test('sorting: planSpread, planPack, and planRepel produce valid non-overlapping board positions', () => {
+  const R = mkRoom({ cols: 6, rows: 5 });
+  R.pour(30, 'main', 0, 0);
+  const C = {
+    geo: R.geo,
+    board: R.s.board,
+    state: R.s,
+    groupWorldBox: (g) => {
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (const pid of g.pieces) {
+        const b = R.geo.pieces[pid].bbox;
+        if (b.x0 < x0) x0 = b.x0; if (b.y0 < y0) y0 = b.y0;
+        if (b.x1 > x1) x1 = b.x1; if (b.y1 > y1) y1 = b.y1;
+      }
+      return { x0: g.x + x0, y0: g.y + y0, x1: g.x + x1, y1: g.y + y1 };
+    },
+    groupCenter: (g) => R.groupCenterWorld(g),
+  };
+  const gs = Object.values(R.s.groups).slice(0, 12);
+  const spread = planSpread(C, gs);
+  assert.equal(spread.length, 12);
+  assert.ok(spread.every((it) => Number.isFinite(it.x) && Number.isFinite(it.y)));
+  const packed = planPack(C, gs);
+  assert.equal(packed.length, 12);
+  const repelled = planRepel(C, gs, 'test-repel');
+  assert.equal(repelled.length, 12);
+});
+
+test('webgl: computeFaceTransform handles mirror, fit modes, and 90-deg rotations', () => {
+  const def = computeFaceTransform(1000, 800, 1000, 800, { fit: 'stretch', rot: 0, mirror: true });
+  assert.equal(def.pad, 0);
+  // (0, 0) -> (1, 0) when mirrored
+  const [a, b, c, d, e, f] = def.xf;
+  assert.ok(Math.abs(a * 0 + b * 0 + c - 1) < 1e-6);
+  assert.ok(Math.abs(d * 0 + e * 0 + f - 0) < 1e-6);
+  const padXf = computeFaceTransform(1000, 500, 500, 500, { fit: 'pad', rot: 1, mirror: true });
+  assert.equal(padXf.pad, 1);
+  // Center (0.5, 0.5) always maps to (0.5, 0.5)
+  const cx = padXf.xf[0] * 0.5 + padXf.xf[1] * 0.5 + padXf.xf[2];
+  const cy = padXf.xf[3] * 0.5 + padXf.xf[4] * 0.5 + padXf.xf[5];
+  assert.ok(Math.abs(cx - 0.5) < 1e-6 && Math.abs(cy - 0.5) < 1e-6);
+});
+
+test('room-logic: vertical-axis mirror flip swaps 90/270 deg rotations and preserves 0/180', () => {
+  const R = mkRoom({ rotation: true, options: { flip: true } });
+  R.pour(4, 'main', 0, 0);
+  const gs = Object.values(R.s.groups).filter((g) => g.table === 'main');
+  gs[0].rot = 0; gs[0].flipped = false;
+  gs[1].rot = 1; gs[1].flipped = false;
+  gs[2].rot = 2; gs[2].flipped = false;
+  gs[3].rot = 3; gs[3].flipped = false;
+  R.flip('c1', gs.map((g) => g.id), { mirror: true });
+  assert.equal(gs[0].rot, 0);
+  assert.equal(gs[1].rot, 3);
+  assert.equal(gs[2].rot, 2);
+  assert.equal(gs[3].rot, 1);
+  assert.ok(gs.every((g) => g.flipped));
+});
+
+test('room-logic: migrateState normalizes legacy Russian default table names to English', () => {
+  const s = createRoomState({
+    id: 'mig', name: 'M', image: { file: 'x.jpg', width: 400, height: 300, mime: 'image/jpeg' },
+    cols: 2, rows: 2, chaos: 0, style: 'classic', seed: 'm',
+  });
+  s.tables[0].name = 'Главный стол';
+  s.tables.push(
+    { id: 't1', parent: 'main', name: 'Мини-стол 1', color: '#4a7bd0', marker: 'none' },
+    { id: 't2', parent: 'main', name: 'Мини стол 2', color: '#4a7bd0', marker: 'none' },
+    { id: 't3', parent: 'main', name: 'Края и углы', color: '#e0a030', marker: 'edge' },
+    { id: 't4', parent: 'main', name: 'Карман · Alice', color: '#a68836', marker: 'none', pocket: 'Alice' },
+  );
+  migrateState(s);
+  assert.equal(s.tables[0].name, 'Main table');
+  assert.equal(s.tables[1].name, 'Mini-table 1');
+  assert.equal(s.tables[2].name, 'Mini-table 2');
+  assert.equal(s.tables[3].name, 'Edges and corners');
+  assert.equal(s.tables[4].name, 'Pocket · Alice');
+});
+
+test('RoomHost: 50Hz coalescing, backpressure queueing, targeted position_correction, and revertClient', () => {
+  const state = createRoomState({
+    id: 'net-test', name: 'Net', image: { file: 'x.jpg', width: 600, height: 400, mime: 'image/jpeg' },
+    cols: 3, rows: 2, chaos: 1, style: 'classic', seed: 'net', options: { order: 1 },
+  });
+  const host = new RoomHost({ state, image: { mime: 'image/jpeg', data: Buffer.from([1, 2, 3]) } });
+  try {
+    const mkClient = (id, local, bufferedAmount = 0) => {
+      const sent = [];
+      const ws = { readyState: 1, bufferedAmount, send: (s) => sent.push(JSON.parse(s)), close: () => {}, ping: () => {}, terminate: () => {} };
+      const c = { id, ws, local, name: id, color: '#ffffff', alive: true, ready: true, pendingDrags: new Map(), pendingCursors: new Map() };
+      host.clients.set(id, c);
+      return { c, sent };
+    };
+    const a = mkClient('c1', true, 0);
+    const b = mkClient('c2', false, 0);
+    const slow = mkClient('c3', false, BACKPRESSURE_THRESHOLD + 1024);
+
+    const g0 = Object.values(host.room.s.groups)[0];
+    const origX = g0.x;
+
+    // Coalescing: 5 drags overwrite to latest single broadcast on flush
+    for (let i = 1; i <= 5; i++) {
+      host.handle(a.c, { t: 'drag', table: 'main', poses: [[g0.id, i * 10, 20, 0]] });
+    }
+    assert.equal(b.sent.length, 0);
+    host.flushCoalesced();
+    assert.equal(b.sent.length, 1);
+    assert.equal(b.sent[0].t, 'drag');
+    assert.equal(b.sent[0].poses[0][1], 50);
+    // Slow client queued instead of pushing to congested socket
+    assert.equal(slow.sent.length, 0);
+    assert.equal(slow.c.pendingDrags.size, 1);
+    // Once buffer drains, drainBackpressure delivers latest pose
+    slow.c.ws.bufferedAmount = 0;
+    host.drainBackpressure();
+    assert.equal(slow.sent.length, 1);
+    assert.equal(slow.sent[0].poses[0][1], 50);
+
+    // Targeted position_correction when client tries to move a group held by another player
+    host.room.grab('c1', [g0.id]);
+    b.sent.length = 0;
+    host.handle(b.c, { t: 'place', items: [{ gid: g0.id, x: origX + 999, y: g0.y }] });
+    const corr = b.sent.find((m) => m.t === 'position_correction');
+    assert.ok(corr && corr.groups.length === 1 && corr.groups[0].id === g0.id);
+    host.room.release('c1');
+
+    // Guest moves piece, then host reverts recent guest moves
+    host.handle(b.c, { t: 'place', items: [{ gid: g0.id, x: origX + 123, y: g0.y }] });
+    assert.ok(Math.abs(host.room.s.groups[g0.id].x - (origX + 123)) < 1);
+    const reverted = host.revertClient('c2');
+    assert.equal(reverted.length, 1);
+    assert.ok(Math.abs(host.room.s.groups[g0.id].x - origX) < 1);
+  } finally {
+    host.close();
+  }
+});
+
+test('Rule presets cover all cheats and round-trip via matchRulePreset', () => {
+  assert.equal(RULE_PRESETS.length, 4);
+  for (const p of RULE_PRESETS) {
+    assert.equal(Object.keys(p.patch).length, CHEATS.length);
+    assert.equal(matchRulePreset(p.patch), p.id);
+  }
+  const fair = RULE_PRESETS.find((p) => p.id === 'fair');
+  assert.ok(CHEATS.every(([k]) => fair.patch[k] === true));
+  const all = RULE_PRESETS.find((p) => p.id === 'all');
+  assert.ok(CHEATS.every(([k]) => all.patch[k] === false));
+  const normal = RULE_PRESETS.find((p) => p.id === 'normal');
+  assert.equal(normal.patch.noPreview, false);
+  assert.equal(normal.patch.noGhost, true);
+  assert.equal(normal.patch.noEdgeHighlight, true);
+  assert.equal(normal.patch.noAutoEdges, true);
+  assert.equal(matchRulePreset({ ...normal.patch, noGhost: false }), null);
+});
+
+test('Image complexity analysis detects solid/white backgrounds and caps random rolls smartly', () => {
+  const W = 120, H = 120;
+  // 1. Rich colourful noisy texture everywhere
+  const rich = new Uint8ClampedArray(W * H * 4);
+  let seed = 1337;
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 0x100000000; };
+  for (let i = 0; i < W * H; i++) {
+    rich[i * 4] = Math.floor(rnd() * 256);
+    rich[i * 4 + 1] = Math.floor(rnd() * 256);
+    rich[i * 4 + 2] = Math.floor(rnd() * 256);
+    rich[i * 4 + 3] = 255;
+  }
+  const aRich = analyzeImageData(rich, W, H);
+  assert.ok(aRich.flatPct < 10, `expected low flatPct for rich texture, got ${aRich.flatPct}`);
+  assert.ok(aRich.recommendedMax >= 1500, `expected high recommendedMax for rich image, got ${aRich.recommendedMax}`);
+
+  // 2. Half pure white + half colourful subject
+  const halfWhite = new Uint8ClampedArray(rich);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W / 2; x++) {
+      const idx = (y * W + x) * 4;
+      halfWhite[idx] = 255; halfWhite[idx + 1] = 255; halfWhite[idx + 2] = 255;
+    }
+  }
+  const aHalf = analyzeImageData(halfWhite, W, H);
+  assert.ok(aHalf.flatPct >= 45, `expected >=45% flat on half-white image, got ${aHalf.flatPct}`);
+  assert.equal(aHalf.rating, 'warn');
+  assert.ok(aHalf.recommendedMax <= 450, `expected capped recommendedMax on half-white image, got ${aHalf.recommendedMax}`);
+
+  // 3. Smart randomizer respects cap and avoids square no-tabs on flat images
+  for (let i = 0; i < 40; i++) {
+    const r = rollSmartPuzzle({
+      intensity: 'spicy', min: 150, max: 1200, smartBalance: true,
+      rollCount: true, rollCut: true, rollRotation: true, rollFlip: true, rollLayout: true, rollRules: true,
+    }, aHalf, rnd);
+    assert.ok(r.target >= 150 && r.target <= aHalf.recommendedMax, `expected smart-capped target <= ${aHalf.recommendedMax}, got ${r.target}`);
+    assert.equal(r.square, false, 'should never roll square no-tabs on high-flatness image');
+    assert.ok(r.chaos >= 0.5 && r.chaos <= 2.25);
+    assert.ok(typeof r.rotation === 'boolean' && typeof r.flip === 'boolean' && typeof r.box === 'boolean');
+    assert.ok(['fair', 'normal', 'assisted', 'all'].includes(r.rulePreset));
+  }
+});
+
+test('Seasonal holiday calendar, Easter math, XP boost, and new achievements', () => {
+  assert.equal(HOLIDAYS.length, 8);
+  assert.deepEqual(gregorianEaster(2026), { month: 4, day: 5 });
+  assert.deepEqual(gregorianEaster(2027), { month: 3, day: 28 });
+
+  assert.equal(activeHoliday(new Date(2026, 11, 22).getTime())?.id, 'winter');
+  assert.equal(activeHoliday(new Date(2026, 0, 29).getTime())?.id, 'puzzle_day');
+  assert.equal(activeHoliday(new Date(2026, 1, 14).getTime())?.id, 'valentine');
+  assert.equal(activeHoliday(new Date(2026, 3, 1).getTime())?.id, 'fools');
+  assert.equal(activeHoliday(new Date(2026, 3, 5).getTime())?.id, 'spring');
+  assert.equal(activeHoliday(new Date(2026, 9, 31).getTime())?.id, 'halloween');
+  assert.equal(activeHoliday(new Date(2026, 1, 13).getTime())?.id, 'valentine'); // Feb 13 2026 is Fri 13 + Valentine
+  assert.equal(activeHoliday(new Date(2026, 10, 13).getTime())?.id, 'friday13'); // Nov 13 2026 is Friday the 13th
+  assert.equal(activeHoliday(new Date(2026, 7, 10).getTime()), null);
+
+  // Holiday snap grants XP boost + unlocks winter achievement + Frost Crystal frame
+  const p = createProfile({ name: 'Tester' });
+  const winterTs = new Date(2026, 11, 22, 15, 0).getTime();
+  const r1 = applyProfileEvent(p, { type: 'snap', n: 10, burst: 35, hour: 15, ts: winterTs });
+  assert.ok(p.achievements.holiday_winter, 'winter holiday achievement unlocked');
+  assert.ok(p.achievements.snap_burst_35, '35 snap burst achievement unlocked');
+  assert.equal(r1.holiday?.id, 'winter');
+  assert.ok(isUnlocked(FRAME_MAP.frost, p), 'Frost Crystal frame unlocked by holiday_winter');
+
+  // Complete a 500pc Fair Play + Mystery + Double-sided + Rot + Flip puzzle on Halloween (Saturday Oct 31 2026)
+  const halloweenTs = new Date(2026, 9, 31, 20, 0).getTime();
+  applyProfileEvent(p, {
+    type: 'complete', roomId: 'r1', pieces: 500, fairPlay: true, lockRules: true, boxMode: true, zen: true,
+    mystery: true, doubleSided: true, rotation: true, flip: true, chaos: 3.5, activeMs: 600000, ts: halloweenTs,
+  });
+  assert.ok(p.achievements.fair_play_500, '500pc Fair play unlocked');
+  assert.ok(p.achievements.fair_play_locked, 'Iron will unlocked');
+  assert.ok(p.achievements.fair_play_rot, 'True purist unlocked');
+  assert.ok(p.achievements.box_complete, 'Fresh out of the box unlocked');
+  assert.ok(p.achievements.zen_complete, 'Pure zen unlocked');
+  assert.ok(p.achievements.chaos_wild_rot, 'Whirlwind unlocked');
+  assert.ok(p.achievements.mystery_1, 'Mystery Randomizer unlocked');
+  assert.ok(p.achievements.double_sided, 'Double-sided unlocked');
+  assert.ok(p.achievements.rot_flip_combo, 'Full chaos rot+flip unlocked');
+  assert.ok(p.achievements.weekend_warrior, 'Cozy weekend unlocked');
+  assert.ok(p.achievements.holiday_halloween, 'Halloween unlocked');
+  assert.ok(isUnlocked(FRAME_MAP.pumpkin_flame, p), 'Jack-o-Lantern frame unlocked');
+
+  // Room.setOptions enforces lockRules strictly (cannot re-enable cheats or weaken challenge rules)
+  const fairPatch = RULE_PRESETS.find((x) => x.id === 'fair').patch;
+  const lockedState = createRoomState({
+    id: 'lock-test', name: 'Locked', image: { file: 'x.jpg', width: 400, height: 300, mime: 'image/jpeg' },
+    cols: 3, rows: 2, chaos: 1, style: 'classic', seed: 'lk',
+    options: { ...fairPatch, lockRules: true, rotation: true, flip: true, noStacking: true, fairLight: true, snap: 0.2 },
+  });
+  const lockedRoom = new Room(lockedState);
+  lockedRoom.setOptions({ lockRules: false, noPreview: false, noGhost: false, rotation: false, flip: false, noStacking: false, fairLight: false, snap: 0.4, flipAllUp: true, musicPrice: 120 });
+  assert.equal(lockedRoom.s.options.lockRules, true, 'lockRules cannot be unlocked');
+  assert.equal(lockedRoom.s.options.noPreview, true, 'disabled cheat cannot be re-enabled');
+  assert.equal(lockedRoom.s.options.noGhost, true, 'disabled ghost cannot be re-enabled');
+  assert.equal(lockedRoom.s.options.rotation, true, 'rotation cannot be turned off when locked');
+  assert.equal(lockedRoom.s.options.flip, true, 'flip cannot be turned off when locked');
+  assert.equal(lockedRoom.s.options.noStacking, true, 'noStacking cannot be turned off when locked');
+  assert.equal(lockedRoom.s.options.fairLight, true, 'fairLight cannot be turned off when locked');
+  assert.equal(lockedRoom.s.options.snap, 0.2, 'snap cannot be loosened when locked');
+  assert.equal(lockedRoom.s.options.musicPrice, 120, 'harmless options can still be updated');
+  lockedRoom.setOptions({ snap: 0.14 });
+  assert.equal(lockedRoom.s.options.snap, 0.14, 'stricter snap is still allowed');
+
+  // 3rd holiday unlocks holiday_collector
+  applyProfileEvent(p, { type: 'snap', n: 1, hour: 12, ts: new Date(2026, 0, 29, 12, 0).getTime() });
+  assert.ok(p.achievements.holiday_puzzle_day);
+  assert.ok(p.achievements.holiday_collector, 'Festival spirit unlocked after 3 holidays');
+});
+
+test('Gallery logic & storage: SHA-256 dedup, meta:animated, Booru/sidecar tags, packs, and hideCompleted', () => {
+  // 1. Minimal animated WebP (RIFF + WEBP + VP8X with anim bit + 2400x1200 dims)
+  const webp = Buffer.alloc(30);
+  webp.write('RIFF', 0); webp.writeUInt32LE(22, 4); webp.write('WEBP', 8);
+  webp.write('VP8X', 12); webp.writeUInt32LE(10, 16);
+  webp[20] = 0x02; // animation flag
+  const wMinus1 = 2399, hMinus1 = 1199;
+  webp[24] = wMinus1 & 0xff; webp[25] = (wMinus1 >> 8) & 0xff; webp[26] = (wMinus1 >> 16) & 0xff;
+  webp[27] = hMinus1 & 0xff; webp[28] = (hMinus1 >> 8) & 0xff; webp[29] = (hMinus1 >> 16) & 0xff;
+  const meta = parseImageMeta(webp, 'Konachan.com - 12345 blue_sky clouds.webp');
+  assert.equal(meta.width, 2400);
+  assert.equal(meta.height, 1200);
+  assert.equal(meta.animated, true);
+  assert.ok(meta.tags.includes('meta:animated'));
+  assert.ok(meta.tags.includes('meta:highres'));
+  assert.ok(meta.tags.includes('meta:wide'));
+  assert.ok(meta.tags.includes('blue_sky'));
+
+  // 2. Booru response & sidecar parsing
+  const booru = parseBooruResponse('danbooru', [{
+    tag_string_general: 'blue_hair star_sky',
+    tag_string_meta: 'highres animated',
+    rating: 'q',
+    source: 'https://example.com/art',
+  }]);
+  assert.equal(booru.rating, 'nsfw');
+  assert.ok(booru.tags.includes('meta:animated'));
+  assert.ok(booru.tags.includes('blue_hair'));
+  const sidecar = parseSidecarText('forest, sunset, cabin', 'txt');
+  assert.deepEqual(sidecar.tags.map((s) => s.trim()), ['forest', 'sunset', 'cabin']);
+
+  // 3. Disk GalleryStorage: folder -> pack, sidecar tags, SHA-256 dedup, hide-used filter
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-gal-'));
+  const srcPack = path.join(tmp, 'FriendPack');
+  const galDir = path.join(tmp, 'gallery');
+  fs.mkdirSync(srcPack, { recursive: true });
+  try {
+    fs.writeFileSync(path.join(srcPack, 'a.webp'), webp);
+    fs.writeFileSync(path.join(srcPack, 'a.txt'), 'night_sky, neon_lights');
+    fs.writeFileSync(path.join(srcPack, 'a_dup.webp'), webp); // exact duplicate bytes!
+
+    const gs = new GalleryStorage(galDir);
+    const imp1 = gs.importPaths([srcPack]);
+    assert.equal(imp1.added, 1, 'should import 1 unique image');
+    assert.equal(imp1.duplicates, 1, 'should skip exact SHA-256 duplicate');
+    const listed = gs.list();
+    assert.equal(listed.packs.length, 1);
+    assert.equal(listed.packs[0].name, 'FriendPack');
+    assert.equal(listed.items.length, 1);
+    assert.ok(listed.items[0].tags.includes('meta:animated'));
+    assert.ok(listed.items[0].tags.includes('night_sky'));
+
+    // Search by meta:animated works
+    const foundAnim = filterAndSortGallery(listed.items, { search: 'meta:animated' }, listed.packs);
+    assert.equal(foundAnim.length, 1);
+    const exclAnim = filterAndSortGallery(listed.items, { search: '-meta:animated' }, listed.packs);
+    assert.equal(exclAnim.length, 0);
+
+    // Marking item used hides it by default (showUsed: false) and shows when showUsed: true
+    gs.markUsed(listed.items[0].id, 'room_1');
+    const afterUsed = gs.list([{ id: 'room_1', progress: 0.2, completedAt: null, meta: {} }]);
+    assert.equal(afterUsed.items[0].usageState, 'in_progress');
+    assert.equal(filterAndSortGallery(afterUsed.items, { showUsed: false }, afterUsed.packs).length, 0);
+    assert.equal(filterAndSortGallery(afterUsed.items, { showUsed: true }, afterUsed.packs).length, 1);
+    assert.equal(collectGalleryCounts(afterUsed.items, { showUsed: false }, afterUsed.packs).usedCount, 1);
+
+    // Completed room sets usageState = 'completed'
+    const afterDone = gs.list([{ id: 'room_1', progress: 1, completedAt: 5000, meta: {} }]);
+    assert.equal(afterDone.items[0].usageState, 'completed');
+
+    // Deleting / unlinking room clears usedRoomIds and restores item to unused
+    gs.unlinkRoom('room_1');
+    const afterUnlink = gs.list([]);
+    assert.equal(afterUnlink.items[0].usageState, 'unused');
+    assert.equal(afterUnlink.items[0].usedRoomIds.length, 0);
+    assert.equal(filterAndSortGallery(afterUnlink.items, { showUsed: false }, afterUnlink.packs).length, 1);
+
+    // importBuffers returns itemIds even for duplicate images
+    const dupImp = gs.importBuffers([{ name: 'dup.webp', data: webp }]);
+    assert.equal(dupImp.duplicates, 1);
+    assert.deepEqual(dupImp.itemIds, [listed.items[0].id]);
+
+    // parseBooruUrl & parseBooruHtml for Gelbooru / Danbooru / direct MD5 URLs
+    const gPost = parseBooruUrl('https://gelbooru.com/index.php?page=post&s=view&id=9876543');
+    assert.equal(gPost.site, 'gelbooru');
+    assert.equal(gPost.postId, '9876543');
+    const gImg = parseBooruUrl('https://img3.gelbooru.com/images/aa/bb/0123456789abcdef0123456789abcdef.jpg');
+    assert.equal(gImg.md5, '0123456789abcdef0123456789abcdef');
+    assert.equal(gImg.isDirectImage, true);
+    const dPost = parseBooruUrl('https://danbooru.donmai.us/posts/123456');
+    assert.equal(dPost.site, 'danbooru');
+    assert.equal(dPost.postId, '123456');
+    const ePost = parseBooruUrl('https://e621.net/posts/4567890');
+    assert.equal(ePost.site, 'e621');
+    assert.equal(ePost.postId, '4567890');
+    const eParsed = parseBooruPosts('e621', {
+      posts: [{
+        id: 4567890,
+        rating: 's',
+        file: { url: 'https://static1.e621.net/data/aa/bb/0123456789abcdef0123456789abcdef.webm', md5: '0123456789abcdef0123456789abcdef', ext: 'webm' },
+        tags: { general: ['forest', 'night'], species: ['wolf'], artist: ['cool_artist'], meta: ['animated', 'highres'] },
+        sources: ['https://example.com/src'],
+      }],
+    });
+    assert.equal(eParsed.length, 1);
+    assert.equal(eParsed[0].isVideo, true);
+    assert.equal(eParsed[0].rating, 'sfw');
+    assert.ok(eParsed[0].tags.includes('wolf') && eParsed[0].tags.includes('cool_artist') && eParsed[0].tags.includes('meta:animated'));
+    // New e621 v2 schema: top-level array, files: { original, meta }, array tags
+    const eV2 = parseBooruPosts('e621', [{
+      id: 6943347,
+      rating: 'e',
+      files: {
+        meta: { md5: 'ee5a88fed98e38e29f96a276bd1d84d9', ext: 'jpg' },
+        original: { width: 1500, height: 2100, url: 'https://static1.e621.net/data/ee/5a/ee5a88fed98e38e29f96a276bd1d84d9.jpg' },
+      },
+      tags: ['anthro', 'antlers', 'seraziel'],
+      sources: ['https://x.com/Seraziel/status/1'],
+    }]);
+    assert.equal(eV2.length, 1);
+    assert.equal(eV2[0].imageUrl, 'https://static1.e621.net/data/ee/5a/ee5a88fed98e38e29f96a276bd1d84d9.jpg');
+    assert.equal(eV2[0].md5, 'ee5a88fed98e38e29f96a276bd1d84d9');
+    assert.equal(eV2[0].rating, 'nsfw');
+    assert.ok(eV2[0].tags.includes('seraziel'));
+    const eSearchUrl = parseBooruUrl('https://e621.net/posts?tags=seraziel+-male');
+    assert.equal(eSearchUrl.site, 'e621');
+    assert.equal(eSearchUrl.searchTags, 'seraziel -male');
+    assert.equal(isItemUntagged({ tags: ['meta:mp4', 'meta:video'] }), true);
+    assert.equal(isItemUntagged({ tags: ['meta:mp4', 'wolf'] }), false);
+    const htmlParsed = parseBooruHtml('gelbooru', `
+      <li class="tag-type-general"><a href="index.php?page=post&amp;s=list&amp;tags=starry_sky">starry sky</a></li>
+      <li class="tag-type-meta"><a href="index.php?page=post&amp;s=list&amp;tags=animated">animated</a></li>
+      <li>Rating: Safe</li>
+      <a href="https://img3.gelbooru.com/images/aa/bb/test.png">Original image</a>
+    `);
+    assert.ok(htmlParsed.tags.includes('starry_sky'));
+    assert.ok(htmlParsed.tags.includes('meta:animated'));
+    assert.equal(htmlParsed.rating, 'sfw');
+    assert.equal(htmlParsed.imageUrl, 'https://img3.gelbooru.com/images/aa/bb/test.png');
+
+    // Room.tickActive advances activeMs smoothly when active
+    const R = mkRoom({ cols: 2, rows: 2 });
+    R.pour(4, 'main', 0, 0);
+    const g0 = Object.values(R.s.groups)[0];
+    R.grab('c1', [g0.id]);
+    const t0 = R.lastTick;
+    R.tickActive(t0 + 2500);
+    assert.equal(R.s.stats.activeMs, 2500);
+
+    // Video MIME sniffing + meta:video & meta:animated auto-tags
+    const mp4Buf = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x02, 0x00]);
+    const webmBuf = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01, 0x42, 0xf7, 0x81]);
+    assert.equal(detectMime(mp4Buf, 'clip.mp4'), 'video/mp4');
+    assert.equal(detectMime(webmBuf, 'loop.webm'), 'video/webm');
+    assert.equal(isVideoMime('video/mp4'), true);
+    const vidMeta = parseImageMeta(mp4Buf, 'clip.mp4');
+    assert.equal(vidMeta.isVideo, true);
+    assert.equal(vidMeta.animated, true);
+    assert.ok(vidMeta.tags.includes('meta:video'));
+    assert.ok(vidMeta.tags.includes('meta:animated'));
+    assert.ok(vidMeta.tags.includes('meta:mp4'));
+
+    // Gallery as single source of truth: room references galleryId with ZERO duplicate image file on disk,
+    // and deleting from gallery materializes the file into the room so it never breaks!
+    const roomsDir = path.join(tmp, 'ref-rooms');
+    const roomStore = new Storage(roomsDir, { direct: true, gallery: gs });
+    const gItemId = listed.items[0].id;
+    const refRoomId = roomStore.create({
+      name: 'RefRoom', galleryId: gItemId, image: null, mime: 'image/webp',
+      width: 400, height: 200, cols: 2, rows: 2, chaos: 0, style: 'classic',
+    });
+    const refState = roomStore.loadState(refRoomId);
+    assert.equal(refState.image.galleryId, gItemId);
+    assert.equal(refState.image.file, null, 'no duplicate image file written in room folder');
+    const loadedRef = roomStore.loadImage(refState);
+    assert.ok(loadedRef.data.equals(webp), 'loads image bytes directly from gallery');
+    // Materialize before gallery deletion -> room keeps working independently
+    assert.equal(roomStore.materializeGalleryItems([gItemId], gs), 1);
+    gs.remove([gItemId]);
+    const afterMatState = roomStore.loadState(refRoomId);
+    assert.equal(afterMatState.image.galleryId, undefined);
+    assert.ok(afterMatState.image.file && fs.existsSync(path.join(roomStore.roomDir(refRoomId), afterMatState.image.file)));
+    assert.ok(roomStore.loadImage(afterMatState).data.equals(webp));
+
+    // hideCompleted in library-logic filters completed rooms out of 'all'
+    const rooms = [
+      { id: 'r1', name: 'Open', pieces: 100, progress: 0.3, meta: {} },
+      { id: 'r2', name: 'Done', pieces: 100, progress: 1, completedAt: 1000, meta: {} },
+    ];
+    assert.equal(filterAndSortRooms(rooms, { status: 'all', hideCompleted: true }).length, 1);
+    assert.equal(filterAndSortRooms(rooms, { status: 'completed', hideCompleted: true }).length, 1);
+
+    // 4. Profile archive (.prprofile) exports and imports Gallery & Packs with SHA-256 dedup on merge
+    const ud = path.join(tmp, 'userdata');
+    const ps = new ProfileStorage(ud);
+    const activeId = ps.data.activeId;
+    const profGal = new GalleryStorage(ps.galleryDir(activeId));
+    profGal.importPaths([srcPack]);
+    const expInfo = getProfileExportInfo(ps, activeId);
+    assert.equal(expInfo.gallery.count, 1);
+    assert.equal(expInfo.gallery.packsCount, 1);
+
+    const archFile = path.join(tmp, 'backup.prprofile');
+    const expRes = exportProfileArchive(ps, activeId, archFile, { gallery: true });
+    assert.equal(expRes.galleryCount, 1);
+    assert.equal(expRes.includes.gallery, true);
+
+    const insp = inspectProfileArchive(archFile);
+    assert.equal(insp.includes.gallery, true);
+    assert.equal(insp.gallery.count, 1);
+
+    // Import as new profile -> gallery transferred completely
+    const impNew = importProfileArchive(ps, archFile, { mode: 'new', name: 'Clone', gallery: true });
+    assert.equal(impNew.imported.galleryCount, 1);
+    const cloneGal = new GalleryStorage(ps.galleryDir(impNew.imported.profileId)).list();
+    assert.equal(cloneGal.items.length, 1);
+    assert.equal(cloneGal.packs.length, 1);
+    assert.equal(cloneGal.packs[0].name, 'FriendPack');
+
+    // Merge same archive into clone -> SHA-256 skips duplicate gallery item
+    const impMerge = importProfileArchive(ps, archFile, { mode: 'merge', targetProfileId: impNew.imported.profileId, gallery: true });
+    assert.equal(impMerge.imported.galleryCount, 0);
+    assert.equal(new GalleryStorage(ps.galleryDir(impNew.imported.profileId)).list().items.length, 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Gallery Inbox nested packs, rollup counts, clean labels & skip already-tagged in bulk auto-tag', () => {
+  // 1. Hierarchical pack sanitization + cycle protection
+  const packs = sanitizeGalleryPacks([
+    { id: INBOX_PACK_ID, name: 'Inbox', color: '#4da6ff', icon: 'download', parentId: null, system: true },
+    { id: 'pk_a1', name: 'seraziel', color: '#52c480', icon: 'folder', parentId: INBOX_PACK_ID },
+    { id: 'pk_a2', name: 'artist_two', color: '#e9a84c', icon: 'folder', parentId: INBOX_PACK_ID },
+    { id: 'pk_cyc1', name: 'Cyc1', parentId: 'pk_cyc2' },
+    { id: 'pk_cyc2', name: 'Cyc2', parentId: 'pk_cyc1' },
+  ]);
+  assert.equal(packs.find((p) => p.id === 'pk_a1').parentId, INBOX_PACK_ID);
+  assert.equal(packs.find((p) => p.id === 'pk_cyc1').parentId, null, 'cycle broken');
+  assert.equal(packDisplayPath(packs, 'pk_a1'), 'Inbox / seraziel');
+  assert.equal(packSubtreeIds(packs, INBOX_PACK_ID).size, 3);
+
+  // Clean author/query pack label strips excludes & rating qualifiers
+  assert.equal(cleanBooruPackLabel('https://e621.net/posts?tags=seraziel+-male+rating:e', 'e621'), 'seraziel');
+  assert.equal(cleanBooruPackLabel('wolf forest -monochrome', 'danbooru'), 'wolf forest');
+
+  // Filtering by Inbox includes items from all child author packs, and counts roll up into Inbox
+  const items = [
+    { id: 'g1', name: 'a', packId: 'pk_a1', rating: 'sfw', tags: ['wolf'], addedAt: 1 },
+    { id: 'g2', name: 'b', packId: 'pk_a2', rating: 'sfw', tags: ['fox'], addedAt: 2 },
+    { id: 'g3', name: 'c', packId: null, rating: 'sfw', tags: ['meta:png'], addedAt: 3 },
+  ];
+  assert.equal(filterAndSortGallery(items, { packId: INBOX_PACK_ID }, packs).length, 2);
+  assert.equal(filterAndSortGallery(items, { packId: 'pk_a1' }, packs).length, 1);
+  const cnts = collectGalleryCounts(items, {}, packs);
+  assert.equal(cnts.pack[INBOX_PACK_ID], 2);
+  assert.equal(cnts.pack.pk_a1, 1);
+  assert.equal(cnts.pack.pk_a2, 1);
+  assert.equal(cnts.pack.none, 1);
+
+  // 2. GalleryStorage Inbox creation + bulk auto-tag skipping already-tagged items + queue pause/resume/persistence
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'puzzle-room-inbox-'));
+  try {
+    const gs = new GalleryStorage(tmp);
+    const authorPack = gs._ensurePackByName('seraziel', { parentId: INBOX_PACK_ID });
+    assert.ok(gs.data.packs.some((p) => p.id === INBOX_PACK_ID && p.system));
+    assert.equal(gs.data.packs.find((p) => p.id === authorPack).parentId, INBOX_PACK_ID);
+
+    const buf1 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x11]);
+    const buf2 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x22]);
+    const imp = gs.importBuffers([
+      { name: 'tagged.png', data: buf1, tags: ['seraziel', 'wolf'], packId: authorPack },
+      { name: 'untagged.png', data: buf2, tags: [], packId: authorPack },
+    ]);
+    assert.equal(imp.added, 2);
+    const [idTagged, idUntagged] = imp.addedIds;
+
+    // Selecting ONLY already-tagged items -> 0 queued, skippedAlreadyTagged = 1
+    const allTaggedCheck = gs.enqueueBooruTag([idTagged], { skipTagged: true });
+    assert.equal(allTaggedCheck.toScan, 0);
+    assert.equal(allTaggedCheck.skippedAlreadyTagged, 1);
+    assert.equal(allTaggedCheck.job, null);
+
+    // Selecting ALL items (1 tagged + 1 untagged) -> skips tagged item automatically
+    gs._queueRunning = true; // hold runner to inspect queued job synchronously
+    const bulkRes = gs.enqueueBooruTag([idTagged, idUntagged]);
+    assert.equal(bulkRes.toScan, 1);
+    assert.equal(bulkRes.skippedAlreadyTagged, 1);
+    assert.equal(bulkRes.job.status, 'queued');
+
+    // Pause, resume, persist & reload (queued/running jobs load as paused)
+    assert.equal(gs.pauseBooruJob(bulkRes.job.id), true);
+    assert.equal(gs.getBooruQueueState().jobs[0].status, 'paused');
+    assert.equal(gs.resumeBooruJob(bulkRes.job.id), true);
+    assert.equal(gs.getBooruQueueState().jobs[0].status, 'queued');
+
+    const gs2 = new GalleryStorage(tmp);
+    assert.equal(gs2.getBooruQueueState().jobs.length, 1);
+    assert.equal(gs2.getBooruQueueState().jobs[0].status, 'paused');
+    assert.equal(gs2.removeBooruJob(bulkRes.job.id), true);
+    assert.equal(gs2.getBooruQueueState().jobs.length, 0);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Nested Puzzles folders, rollup counts, tree drag-reorder & step move', () => {
+  const rawFolders = [
+    { id: 'f_root', name: 'Art', color: '#4da6ff', icon: 'folder', parentId: null },
+    { id: 'f_sub1', name: 'Landscapes', color: '#52c480', icon: 'folder', parentId: 'f_root' },
+    { id: 'f_sub2', name: 'Portraits', color: '#e9a84c', icon: 'folder', parentId: 'f_root' },
+    { id: 'f_other', name: 'Animals', color: '#b47cff', icon: 'star', parentId: null },
+    { id: 'f_cyc', name: 'Cyc', color: '#e9a84c', icon: 'folder', parentId: 'f_cyc' },
+  ];
+  const folders = sanitizeFolders(rawFolders);
+  assert.equal(folders.find((f) => f.id === 'f_sub1').parentId, 'f_root');
+  assert.equal(folders.find((f) => f.id === 'f_cyc').parentId, null, 'self-parent cleared');
+  assert.equal(folderDisplayPath(folders, 'f_sub1'), 'Art / Landscapes');
+  assert.equal(folderSubtreeIds(folders, 'f_root').size, 3);
+
+  const rooms = [
+    { id: 'r1', name: 'Mountain', pieces: 200, meta: { folderId: 'f_sub1', rating: 'sfw', tags: [] } },
+    { id: 'r2', name: 'Face', pieces: 200, meta: { folderId: 'f_sub2', rating: 'sfw', tags: [] } },
+    { id: 'r3', name: 'Cat', pieces: 200, meta: { folderId: 'f_other', rating: 'sfw', tags: [] } },
+  ];
+  assert.equal(filterAndSortRooms(rooms, { folderId: 'f_root' }, folders).length, 2);
+  assert.equal(filterAndSortRooms(rooms, { folderId: 'f_sub1' }, folders).length, 1);
+  const counts = collectLibraryCounts(rooms, {}, folders);
+  assert.equal(counts.folder.f_root, 2);
+  assert.equal(counts.folder.f_sub1, 1);
+  assert.equal(counts.folder.f_other, 1);
+
+  // Move sibling up / down
+  const movedUp = moveTreeNodeStep(folders, 'f_sub2', -1);
+  const subOrder = movedUp.filter((f) => f.parentId === 'f_root').map((f) => f.id);
+  assert.deepEqual(subOrder, ['f_sub2', 'f_sub1']);
+
+  // Drag reorder: nest f_other inside f_root, then promote back to root
+  const nested = reorderTreeNode(folders, 'f_other', 'f_root', 'inside');
+  assert.equal(nested.find((f) => f.id === 'f_other').parentId, 'f_root');
+  // Prevent cycle: dragging f_root inside its own child f_sub1 is a no-op
+  assert.equal(reorderTreeNode(nested, 'f_root', 'f_sub1', 'inside'), nested);
+  // Promote f_sub1 to top level before f_root
+  const promoted = reorderTreeNode(folders, 'f_sub1', 'f_root', 'before');
+  assert.equal(promoted.find((f) => f.id === 'f_sub1').parentId, null);
+  assert.equal(promoted[0].id, 'f_sub1');
 });
 
 console.log(`\nВсе тесты пройдены: ${passed}`);

@@ -4,6 +4,9 @@ import { rotPoint } from '../../shared/geometry.js';
 import { MAIN_TABLE } from './client.js';
 import { View } from './view.js';
 import { buildSprites } from './sprites.js';
+import { buildCurveData } from './curves.js';
+import { WebGLPuzzleRenderer } from './webgl.js';
+import { SpatialHashGrid } from './spatial-grid.js';
 import { el, toast, contextMenu, closeMenu, fmtTime, promptBox, confirmBox } from './ui.js';
 import { getSettings, setSettings, roomLocal, onSettings, SPRITE_KEYS } from './settings.js';
 import { sfx } from './sound.js';
@@ -13,7 +16,7 @@ import { planSort, planSpread, planGrid } from './sorting.js';
 import { BoxOverlay } from './box.js';
 import { iconSvg } from './icons.js';
 import { Hud } from './hud.js';
-import { actionFor } from './keys.js';
+import { actionFor, bindingsOf, tableActionFor, zoneIndexFor } from './keys.js';
 import { openVideo } from './video.js';
 import { Jukebox } from './jukebox.js';
 import { Pocket, Minimap, Magnifier } from './extras.js';
@@ -22,10 +25,10 @@ import { t } from './i18n.js';
 import { ACH_MAP } from '../../shared/profile-logic.js';
 import { recordEvent, syncCoopPlayers, addOrUpdateFriend, enqueueToast } from './profile.js';
 import { renderAvatar, openPlayerCardModal, showFriendRequestDialog, openProfileModal } from './profile-ui.js';
+import { platform } from './platform.js';
 
 const DRAG_SEND_MS = 45;
 const CURSOR_SEND_MS = 60;
-const SECTION_KEYS = ['KeyQ', 'KeyW', 'KeyE', 'KeyA', 'KeyS', 'KeyD', 'KeyZ', 'KeyX', 'KeyC'];
 
 export class Game {
   constructor(client, { onExit, joinAddress = '' }) {
@@ -34,11 +37,24 @@ export class Game {
     this.joinAddress = joinAddress;
     this.snapTimes = [];
     this.lastTrackedMs = client.state.stats?.activeMs || 0;
+    this.localClockMs = client.state.stats?.activeMs || 0;
+    this.localClockAt = performance.now();
+    this.lastActivityAt = 0;
+    this.heldKeys = new Set();
+    this.keyGrabCode = null;
+    this.keyLmbCode = null;
+    this.keyRmbCode = null;
+    this.lastPanStepAt = 0;
+    this.touch = null;
+    this.touchSelectMode = false;
+    this._touchLongTimer = null;
+    this.mobFabOpen = false;
     this.coopSessionSeen = new Set();
     this.hadBoxPieces = client.boxCount() > 0;
     this.selection = new Set();
     this.hover = null;
     this.drag = null;
+    this.zen = false;
     this.pan = null;
     this.flipAnims = new Map();
     this.rectView = null;
@@ -49,6 +65,9 @@ export class Game {
     this.windows = new Map();
     this.cams = new Map();
     this.sortedCache = new Map();
+    this.spatialGrids = new Map();
+    this.curveData = null;
+    this.gl = null;
     this.undoStack = [];
     this.flashes = [];
     this.floats = []; // всплывающие «+10» за соединения
@@ -67,10 +86,11 @@ export class Game {
   async start(root) {
     this.root = root;
     root.innerHTML = '';
-    const loading = el('div', { class: 'loading' }, el('div', { class: 'loading-title' }, 'Нарезаю кусочки…'), el('div', { class: 'bar' }, el('div', { class: 'bar-fill' })));
+    const loading = el('div', { class: 'loading' }, el('div', { class: 'loading-title' }, 'Cutting pieces…'), el('div', { class: 'bar' }, el('div', { class: 'bar-fill' })));
     root.append(loading);
     { const o = this.client.state.options; this.lightKey = [o.flip, o.rotation, o.fairLight].join(); }
-    this.art = await this.makeSprites((p) => { loading.querySelector('.bar-fill').style.width = Math.round(p * 100) + '%'; });
+    this.curveData = buildCurveData(this.client.geo);
+    await this.initRenderer((p) => { loading.querySelector('.bar-fill').style.width = Math.round(p * 100) + '%'; });
     loading.remove();
     this.buildDom();
     this.bindClient();
@@ -78,7 +98,7 @@ export class Game {
     this.restoreLayout();
     this.loop = this.loop.bind(this);
     this.raf = requestAnimationFrame(this.loop);
-    this.timer = setInterval(() => this.updateTopbar(), 1000);
+    this.timer = setInterval(() => this.updateClock(), 500);
     this.unsub.push(onSettings((S, patch) => this.onSettingsChanged(patch)));
     this.updateBox();
     this.updateTopbar();
@@ -89,11 +109,46 @@ export class Game {
     }
   }
 
+  async initRenderer(onProgress) {
+    const S = getSettings();
+    const C = this.client;
+    if (this.gl) { this.gl.dispose(); this.gl = null; }
+    if (S.renderer !== 'canvas2d') {
+      try {
+        this.gl = new WebGLPuzzleRenderer({
+          geo: C.geo,
+          curveData: this.curveData,
+          image: C.image,
+          backImage: C.backImage || null,
+          backTransform: C.state.image?.backTransform || null,
+          onContextLost: () => this._fallbackToCanvas2D(),
+        });
+        const size = Math.min(C.geo.pw, C.geo.ph);
+        this.art = { webgl: true, scale: 1, lw: Math.max(0.8, size * 0.014) };
+        onProgress?.(1);
+        return;
+      } catch (e) {
+        console.warn('WebGL2 unavailable, falling back to Canvas 2D:', e);
+        this.gl = null;
+      }
+    }
+    this.art = await this.makeSprites(onProgress);
+  }
+
+  async _fallbackToCanvas2D() {
+    if (this.art && !this.art.webgl) return;
+    try {
+      this.art = await this.makeSprites();
+      this.sceneChanged();
+    } catch (e) { console.error(e); }
+  }
+
   makeSprites(onProgress) {
     const S = getSettings();
     const C = this.client;
     const backs = !!C.state.options.flip || Object.values(C.state.groups).some((g) => g.flipped);
     return buildSprites(C.geo, C.image, {
+      seamStyle: S.seamStyle || 'classic',
       pieceShadow: S.pieceShadow, pieceBevel: S.pieceBevel, lightAngle: S.lightAngle, outline: S.outline, quality: S.quality, mipmaps: S.mipmaps,
       backs, backColor: S.backColor, backPattern: S.backPattern,
       fairLight: !!C.state.options.rotation && C.state.options.fairLight !== false,
@@ -101,18 +156,52 @@ export class Game {
     }, onProgress);
   }
 
+  spatialGrid(table) {
+    const C = this.client;
+    let grid = this.spatialGrids.get(table);
+    if (!grid) {
+      const cellSize = Math.max(64, Math.ceil(Math.max(C.geo.pw, C.geo.ph) * 2));
+      grid = new SpatialHashGrid(cellSize);
+      this.spatialGrids.set(table, grid);
+    }
+    const ver = this.sceneVersion || 0;
+    if (grid.version !== ver) {
+      grid.rebuild(this.sortedGroups(table), (g) => C.groupWorldBox(g, this.poseOf(g)), ver);
+    }
+    return grid;
+  }
+
   onSettingsChanged(patch) {
     this.sceneChanged();
-    if (Object.keys(patch).some((k) => SPRITE_KEYS.includes(k))) {
+    if ('renderer' in patch) {
       clearTimeout(this.spriteTimer);
-      this.spriteTimer = setTimeout(async () => {
-        const v = ++this.spriteVersion;
-        const art = await this.makeSprites();
-        if (v === this.spriteVersion) { this.art = art; this.box?.redrawBag(); this.sceneChanged(); }
-      }, 450);
+      const v = ++this.spriteVersion;
+      this.initRenderer().then(() => {
+        if (v === this.spriteVersion) { this.box?.redrawBag(); this.sceneChanged(); }
+      });
+    } else if (Object.keys(patch).some((k) => SPRITE_KEYS.includes(k))) {
+      if (this.gl && !this.gl.lost) {
+        this.box?.redrawBag();
+        this.sceneChanged();
+      } else {
+        clearTimeout(this.spriteTimer);
+        this.spriteTimer = setTimeout(async () => {
+          const v = ++this.spriteVersion;
+          const art = await this.makeSprites();
+          if (v === this.spriteVersion) { this.art = art; this.box?.redrawBag(); this.sceneChanged(); }
+        }, 450);
+      }
     }
+    if ('smallOnTop' in patch) this.groupsChanged();
     if ('renderScale' in patch) for (const v of this.views) v.resize();
-    if ('hudPos' in patch || 'hudSize' in patch || 'showZoomPill' in patch) { this.zoomPill && (this.zoomPill.style.display = getSettings().showZoomPill ? '' : 'none'); this.hud?.layout(); }
+    if ('hudPos' in patch || 'hudSize' in patch || 'showZoomPill' in patch || 'showLeftPill' in patch || 'showRightPill' in patch || 'showPuzzleNames' in patch) {
+      const S = getSettings();
+      if (this.leftPill) this.leftPill.style.display = S.showLeftPill !== false ? '' : 'none';
+      if (this.rightPill) this.rightPill.style.display = S.showRightPill !== false ? '' : 'none';
+      if (this.zoomPill) this.zoomPill.style.display = S.showZoomPill ? '' : 'none';
+      if (this.roomNameEl) this.roomNameEl.style.display = S.showPuzzleNames ? '' : 'none';
+      this.hud?.scheduleLayout();
+    }
     if ('showUserList' in patch || 'showChat' in patch) this.updatePlayers();
     if ('showTimer' in patch || 'showProgress' in patch) this.updateTopbar();
   }
@@ -120,6 +209,8 @@ export class Game {
   destroy() {
     cancelAnimationFrame(this.raf);
     clearInterval(this.timer);
+    clearTimeout(this.spriteTimer);
+    this._clearTouchLong();
     this.saveLayout();
     for (const u of this.unsub) u();
     window.removeEventListener('keydown', this.onKeyDown, true);
@@ -128,6 +219,7 @@ export class Game {
     window.removeEventListener('mousedown', this.onChordDown, true);
     window.removeEventListener('mouseup', this.onChordUp, true);
     for (const v of this.views) v.destroy();
+    if (this.gl) { this.gl.dispose(); this.gl = null; }
     this.hud?.destroy();
     this.minimap?.destroy();
     this.magnifier?.destroy();
@@ -166,52 +258,64 @@ export class Game {
     const b = (ic, tip, onclick, cls = '') => el('button', { class: 'hud-btn ' + cls, 'data-tip': tip, onclick, html: iconSvg(ic, 19) });
     this.crumbs = el('div', { class: 'crumbs' });
     this.progressEl = el('div', { class: 'hud-progress' });
-    this.timeEl = el('div', { class: 'hud-time' });
+    this.timeValEl = el('span', {}, fmtTime(C.state.stats.activeMs || 0));
+    this.timeEl = el('div', { class: 'hud-time' }, el('span', { class: 'hud-time-ico', html: iconSvg('clock', 15) }), this.timeValEl);
     this.playersEl = el('div', { class: 'hud-players' });
-    this.btnEdges = b('edges', 'Только края (B)', () => this.toggleEdges());
-    this.btnGhost = b('ghost', 'Подложка под собранной частью (O)', () => this.toggleGhost());
-    this.btnPreview = b('image', 'Картинка-образец (R)', () => this.togglePreview());
-    this.btnPanel = b('menu', 'Столы (Tab)', () => this.panel.toggle());
+    this.btnEdges = b('edges', 'Edges only (B)', () => this.toggleEdges());
+    this.btnGhost = b('ghost', 'Ghost image under assembled part (O)', () => this.toggleGhost());
+    this.btnPreview = b('image', 'Reference picture (R)', () => this.togglePreview());
+    this.btnPanel = b('menu', 'Tables (Tab)', () => this.panel.toggle());
 
     this.hud = new Hud(this.topbar);
-    this.hud.add('left', el('div', { class: 'hud-pill hud-left' },
+    this.roomNameEl = el('div', { class: 'tb-room-name', 'data-notr': '', 'data-tip': 'Rename', onclick: () => this.renameRoom() }, C.state.name);
+    this.leftPill = this.hud.add('left', el('div', { class: 'hud-pill hud-left' },
       this.btnPanel,
       el('div', { class: 'hud-room' },
-        el('div', { class: 'tb-room-name', 'data-tip': 'Переименовать', onclick: () => this.renameRoom() }, C.state.name),
+        this.roomNameEl,
         this.crumbs)));
-    this.hud.add('center', el('div', { class: 'hud-pill hud-center' }, this.progressEl, this.timeEl));
-    this.btnLayout = b('layout', 'Раскладка и сортировка', (e) => this.sortMenu(e.currentTarget));
-    this.btnVideo = b('film', 'Видео сборки', () => openVideo(this));
-    this.btnMusic = b('music', 'Проигрыватель комнаты — музыка за очки', () => this.jukebox.toggle());
-    this.hud.add('right', el('div', { class: 'hud-pill hud-right' },
+    this.centerPill = this.hud.add('center', el('div', { class: 'hud-pill hud-center' }, this.progressEl, this.timeEl));
+    this.btnLayout = b('layout', 'Layout and sorting', (e) => this.sortMenu(e.currentTarget));
+    this.btnMinimap = b('map', 'Mini-map (M)', () => this.minimap.toggle());
+    this.btnVideo = C.video ? b('pause', 'Pause / play video', () => this.toggleVideoPlay()) : null;
+    this.btnMore = b('more', 'More', (e) => this.moreMenu(e.currentTarget));
+    this.rightPill = this.hud.add('right', el('div', { class: 'hud-pill hud-right' },
+      this.btnVideo,
       this.btnPreview, this.btnEdges, this.btnGhost, this.btnLayout,
-      b('pocket', 'Карман (K)', () => this.pocket.toggle()),
-      b('map', 'Мини-карта (M)', () => this.minimap.toggle()),
+      b('pocket', 'Pocket (K)', () => this.pocket.toggle()),
+      this.btnMinimap,
       el('span', { class: 'hud-sep' }),
       this.playersEl,
-      b('wifi', C.isHost ? 'Пригласить друга и права игроков' : 'Сеть', () => openInvite(this)),
-      b('chart', 'Статистика', () => openStats(this)),
-      b('user', 'Профиль', () => openProfileModal({ game: this })),
-      this.btnVideo,
-      this.btnMusic,
-      b('palette', 'Внешний вид и настройки', () => openSettings(this)),
-      b('sliders', 'Правила комнаты — читы и ограничения для всех игроков', () => this.openRules()),
-      b('help', 'Управление (F1)', () => openHelp()),
+      b('wifi', C.isHost ? 'Invite a friend and player rights' : 'Network', () => openInvite(this)),
+      b('chart', 'Stats', () => openStats(this)),
+      b('sliders', 'Room rules - cheats and limits for all players', () => this.openRules()),
+      b('palette', 'Look and settings', () => openSettings(this)),
+      this.btnMore,
       el('span', { class: 'hud-sep' }),
-      b('expand', 'Полный экран (F11)', () => window.api.toggleFullscreen()),
-      b('exit', 'Выйти в список комнат', () => this.exit(), 'exit')));
+      b('exit', 'Exit to the room list', () => this.exit(), 'exit')));
+    const S0 = getSettings();
+    if (S0.showLeftPill === false) this.leftPill.style.display = 'none';
+    if (S0.showRightPill === false) this.rightPill.style.display = 'none';
+    if (!S0.showPuzzleNames && this.roomNameEl) this.roomNameEl.style.display = 'none';
+    this.zenExitBtn = el('button', {
+      type: 'button',
+      class: 'zen-exit hidden',
+      'data-tip': 'Exit Zen mode (F2)',
+      onclick: () => this.toggleZen(false),
+      html: iconSvg('eye', 15) + '<span>Zen · F2</span>',
+    });
+    this.workspace.append(this.zenExitBtn);
 
     // зум
-    this.zoomEl = el('span', { class: 'zoom-val', 'data-tip': 'Весь стол (Home)', onclick: () => this.mainView.fitBoard() }, '100%');
+    this.zoomEl = el('span', { class: 'zoom-val', 'data-tip': 'Whole table (Home)', onclick: () => this.mainView.fitBoard() }, '100%');
     const zb = (ic, tip, fn) => el('button', { class: 'hud-btn small', 'data-tip': tip, onclick: fn, html: iconSvg(ic, 17) });
     this.zoomPill = this.hud.add('zoom', el('div', { class: 'hud-pill hud-zoom' },
-      zb('minus', 'Отдалить (−)', () => this.zoomBy(0.8)),
+      zb('minus', 'Zoom out (−)', () => this.zoomBy(0.8)),
       this.zoomEl,
-      zb('plus', 'Приблизить (+)', () => this.zoomBy(1.25)),
+      zb('plus', 'Zoom in (+)', () => this.zoomBy(1.25)),
       el('span', { class: 'hud-sep' }),
-      zb('home', 'Весь стол (Home)', () => this.mainView.fitBoard()),
-      zb('focus', 'Все кусочки (End)', () => this.mainView.fitAll()),
-      zb('undo', 'Отменить (Ctrl+Z)', () => this.undo())));
+      zb('home', 'Whole table (Home)', () => this.mainView.fitBoard()),
+      zb('focus', 'All pieces (End)', () => this.mainView.fitAll()),
+      zb('undo', 'Undo (Ctrl+Z)', () => this.undo())));
     this.zoomPill.style.display = getSettings().showZoomPill ? '' : 'none';
     this.minimap = new Minimap(this);
     this.hud.add('minimap', this.minimap.root);
@@ -224,6 +328,7 @@ export class Game {
     this.updateCrumbs();
     this.updatePlayers();
     this.btnEdges.classList.toggle('on', this.edgesOnly);
+    this.buildMobileFab();
   }
 
   zoomBy(f) {
@@ -249,7 +354,14 @@ export class Game {
     if (o.noEdgeHighlight && this.edgesOnly) { this.edgesOnly = false; this.btnEdges.classList.remove('on'); }
     this.btnGhost.style.display = o.noGhost ? 'none' : '';
     if (o.noGhost && this.ghost) { this.ghost = false; this.btnGhost.classList.remove('on'); }
+    if (this.btnLayout) {
+      const allSortOff = !!(o.noSpreadAll && o.noAlign && o.noAutoEdges && o.noAutoColor && o.noAutoShape);
+      this.btnLayout.style.display = allSortOff ? 'none' : '';
+    }
+    if (this.btnMinimap) this.btnMinimap.style.display = o.noMinimap ? 'none' : '';
+    if (o.noMagnifier && this.magnifier?.on) this.magnifier.hide();
     this.minimap?.applyRules();
+    this._updateMobileFab?.();
     this.hud?.layout();
     this.sceneChanged();
   }
@@ -299,7 +411,7 @@ export class Game {
         this.drag.items = this.drag.items.filter((it) => !m.denied.includes(it.gid));
         this.drag.ids = new Set(this.drag.items.map((i) => i.gid));
         if (!this.drag.items.length) this.endDrag(false);
-        toast('Этот кусочек сейчас держит другой игрок', 'warn', 1800);
+        toast('Another player is holding this piece', 'warn', 1800);
         this.sceneChanged();
       }
     });
@@ -343,7 +455,7 @@ export class Game {
       if (key !== this.lightKey) {
         const first = this.lightKey === undefined;
         this.lightKey = key;
-        if (!first) { this.art = await this.makeSprites(); this.sceneChanged(); }
+        if (!first && !(this.gl && !this.gl.lost)) { this.art = await this.makeSprites(); this.sceneChanged(); }
       }
     });
     on('players', () => {
@@ -354,8 +466,13 @@ export class Game {
       }
     });
     on('stats', () => {
-      this.updateTopbar();
       const cur = C.state.stats?.activeMs || 0;
+      const drift = cur - this.localClockMs;
+      if (C.state.stats?.completedAt || Math.abs(drift) > 2500 || drift > 1500) {
+        this.localClockMs = cur;
+      }
+      this.localClockAt = performance.now();
+      this.updateTopbar();
       const delta = cur - this.lastTrackedMs;
       if (delta >= 5000 && delta <= 120000) {
         this.lastTrackedMs = cur;
@@ -368,6 +485,7 @@ export class Game {
     });
     on('roomName', () => { this.topbar.querySelector('.tb-room-name').textContent = C.state.name; });
     on('complete', () => {
+      this.localClockMs = C.state.stats?.activeMs || this.localClockMs;
       this.updateTopbar();
       const opts = C.state.options || {};
       const fairPlay = CHEATS.every(([k]) => !!opts[k]);
@@ -378,6 +496,11 @@ export class Game {
         pieces: C.geo.count,
         rotation: !!opts.rotation,
         flip: !!opts.flip,
+        doubleSided: !!C.backImage,
+        mystery: !!opts.mystery,
+        lockRules: !!opts.lockRules,
+        boxMode: !!opts.boxMode,
+        zen: !!this.zen,
         style: C.state.puzzle?.style || 'classic',
         chaos: C.state.puzzle?.chaos ?? 0,
         fairPlay,
@@ -407,14 +530,14 @@ export class Game {
     on('friendRes', async (m) => {
       if (m.accept) {
         if (m.card) await addOrUpdateFriend(m.card, { address: m.address || this.joinAddress || '' });
-        toast(`${m.name} принял запрос в друзья!`, 'info', 3500);
+        toast(`${m.name} accepted your friend request!`, 'info', 3500);
       } else {
-        toast(`${m.name} отклонил запрос в друзья`, 'info', 3000);
+        toast(`${m.name} declined your friend request`, 'info', 3000);
       }
     });
-    on('kicked', (m) => { toast(m.reason || 'Комната закрыта', 'warn', 5000); this.exit(true); });
-    on('close', () => { toast('Соединение с комнатой потеряно', 'error', 5000); this.exit(true); });
-    on('error', (m) => toast(m.text || 'Ошибка', 'error'));
+    on('kicked', (m) => { toast(m.reason || 'The room is closed', 'warn', 5000); this.exit(true); });
+    on('close', () => { toast('Lost connection to the room', 'error', 5000); this.exit(true); });
+    on('error', (m) => toast(m.text || 'Error', 'error'));
     on('denied', (m) => { toast(m.text, 'warn', 2200); if (this.drag) this.endDrag(false); });
   }
 
@@ -427,7 +550,18 @@ export class Game {
   sortedGroups(table) {
     let c = this.sortedCache.get(table);
     if (!c) {
-      c = Object.values(this.client.state.groups).filter((g) => g.table === table).sort((a, b) => a.z - b.z);
+      const smallOnTop = getSettings().smallOnTop !== false;
+      c = Object.values(this.client.state.groups)
+        .filter((g) => g.table === table)
+        .sort((a, b) => {
+          if (smallOnTop) {
+            const ld = (b.locked ? 1 : 0) - (a.locked ? 1 : 0);
+            if (ld) return ld;
+            const sd = b.pieces.length - a.pieces.length;
+            if (sd) return sd;
+          }
+          return a.z - b.z;
+        });
       this.sortedCache.set(table, c);
     }
     return c;
@@ -440,24 +574,68 @@ export class Game {
   }
 
   // ======================= цикл отрисовки =======================
-  // dirty — перерисовать только верхний слой (курсор, выделение, перенос)
-  // sceneChanged — изменилось само расположение кусочков, нужно перерисовать и нижний слой
+  // dirty - перерисовать только верхний слой (курсор, выделение, перенос)
+  // sceneChanged - изменилось само расположение кусочков, нужно перерисовать и нижний слой
   dirty() { this.isDirty = true; }
   sceneChanged() { this.sceneVersion = (this.sceneVersion || 0) + 1; this.isDirty = true; }
 
+  toggleVideoPlay() {
+    const v = this.client.video;
+    if (!v) return;
+    if (v.paused) {
+      v.play().catch(() => {});
+      if (this.btnVideo) this.btnVideo.innerHTML = iconSvg('pause', 19);
+    } else {
+      v.pause();
+      if (this.btnVideo) this.btnVideo.innerHTML = iconSvg('play', 19);
+    }
+  }
+
   loop(now) {
     this.raf = requestAnimationFrame(this.loop);
+    // Estimate native display refresh period so 60 FPS cap never drops frames on 60Hz jitter
+    if (this._prevRaf) {
+      const rawDt = now - this._prevRaf;
+      if (rawDt > 2 && rawDt < 40) {
+        this._vsyncMs = this._vsyncMs ? (this._vsyncMs * 0.9 + rawDt * 0.1) : rawDt;
+      }
+    }
+    this._prevRaf = now;
+
     const S = getSettings();
-    if (S.fpsCap > 0 && now - (this.lastFrame || 0) < 1000 / S.fpsCap - 1) return;
-    this.lastFrame = now;
+    if (S.fpsCap > 0) {
+      const interval = 1000 / S.fpsCap;
+      const vsync = this._vsyncMs || 16.67;
+      // Only throttle when the display is genuinely faster than the chosen cap
+      if (interval > vsync * 1.12) {
+        const tol = Math.min(4, vsync * 0.45);
+        if (this.lastFrame && now - this.lastFrame < interval - tol) return;
+      }
+    }
+
+    let videoTicked = false;
+    if (this.client.video && !this.client.video.paused && this.gl && !this.gl.lost) {
+      if (now - (this.lastVideoFrame || 0) >= 33) {
+        if (this.client.updateVideoFrame()) {
+          this.gl.updateImageTexture(this.client.image);
+          this.lastVideoFrame = now;
+          this.sceneVersion = (this.sceneVersion || 0) + 1;
+          videoTicked = true;
+        }
+      }
+    }
+    const panning = this.stepKeyPan(now);
     const spreading = this.spreadStep(now);
     const heldAnim = this.stepHeldLayout(now);
     for (const [id, f] of this.flipAnims) if (now - f.t0 > f.dur) { this.flipAnims.delete(id); this.sceneChanged(); }
-    const animating = spreading || heldAnim || this.flipAnims.size > 0 || this.floats.length > 0 || this.anims.size > 0 || this.client.remoteDrags.size > 0 || (S.selectPulse && this.selection.size > 0) || this.flashes.length > 0 || !!this.celebrate;
+    const animating = videoTicked || panning || spreading || heldAnim || this.flipAnims.size > 0 || this.floats.length > 0 || this.anims.size > 0 || this.client.remoteDrags.size > 0 || (S.selectPulse && this.selection.size > 0) || (S.rectStyle === 'marching' && !!this.rectView) || this.flashes.length > 0 || !!this.celebrate;
     if (!this.isDirty && !animating) return;
+    // Update lastFrame ONLY when we actually rendered a frame (never throttle after idle ticks!)
+    this.lastFrame = now;
     this.isDirty = false;
     for (const [gid, a] of this.anims) if (now > a.t0 + a.dur) { this.anims.delete(gid); this.sceneVersion++; }
     for (const v of this.views) v.render(now);
+    if (this.magnifier?.on) this.magnifier.place();
     this.minimap?.tick(now);
     this.box?.tick();
     this.updateZoomLabel();
@@ -540,13 +718,17 @@ export class Game {
     return null;
   }
 
-  // ======================= мышь =======================
+  // ======================= мышь и тач =======================
   attachInput(v) {
     const c = v.canvas;
     c.addEventListener('pointerdown', (e) => this.onDown(v, e));
     c.addEventListener('pointermove', (e) => this.onHoverMove(v, e));
     c.addEventListener('pointerleave', () => { if (this.hover?.view === v) { this.hover = null; this.dirty(); } });
     c.addEventListener('wheel', (e) => this.onWheel(v, e), { passive: false });
+    c.addEventListener('touchstart', (e) => this.onTouchStart(v, e), { passive: false });
+    c.addEventListener('touchmove', (e) => this.onTouchMove(v, e), { passive: false });
+    c.addEventListener('touchend', (e) => this.onTouchEnd(v, e), { passive: false });
+    c.addEventListener('touchcancel', (e) => this.onTouchEnd(v, e, true), { passive: false });
     c.addEventListener('contextmenu', (e) => e.preventDefault());
     c.addEventListener('auxclick', (e) => e.preventDefault());
     if (!this.onWinMove) {
@@ -561,7 +743,434 @@ export class Game {
     }
   }
 
+  _clearTouchLong() {
+    if (this._touchLongTimer) {
+      clearTimeout(this._touchLongTimer);
+      this._touchLongTimer = null;
+    }
+  }
+
+  _findTouch(touchList, id) {
+    for (let i = 0; i < touchList.length; i++) {
+      if (touchList[i].identifier === id) return touchList[i];
+    }
+    return null;
+  }
+
+  _startPinch(v, t1, t2) {
+    this._clearTouchLong();
+    v.updateBounds();
+    const mx = (t1.clientX + t2.clientX) / 2;
+    const my = (t1.clientY + t2.clientY) / 2;
+    const dist = Math.max(12, Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY));
+    const w = v.toWorld(mx, my);
+    this.touch = {
+      view: v,
+      mode: 'pinch',
+      id1: t1.identifier,
+      id2: t2.identifier,
+      dist0: dist,
+      zoom0: v.cam.zoom,
+      wx: w.x,
+      wy: w.y,
+    };
+  }
+
+  onTouchStart(v, e) {
+    e.preventDefault();
+    closeMenu();
+    if (this.mobFabOpen) this._setMobFabOpen(false);
+    v.updateBounds();
+    this.activeView = v;
+    const C = this.client;
+    const touches = e.touches;
+
+    // 2nd finger while dragging a piece -> simultaneous pan while carrying the piece
+    if (this.touch?.mode === 'drag' && this.drag && touches.length >= 2) {
+      this._clearTouchLong();
+      const t2 = [...touches].find((x) => x.identifier !== this.touch.id1);
+      if (t2) {
+        this.touch.mode = 'drag_pan';
+        this.touch.id2 = t2.identifier;
+        this.touch.panSx = t2.clientX;
+        this.touch.panSy = t2.clientY;
+        this.touch.panCam = { ...v.cam };
+      }
+      return;
+    }
+
+    // 2 fingers on empty space / panning -> smooth pinch-zoom + 2-finger pan
+    if (touches.length >= 2) {
+      if (this.rectView) { this.rectView.rect = null; this.rectView = null; this.dirty(); }
+      if (this.drag) this.finishDrag(this.drag);
+      this._startPinch(v, touches[0], touches[1]);
+      return;
+    }
+
+    if (touches.length !== 1) return;
+    const t0 = touches[0];
+    this.lastPointer = { x: t0.clientX, y: t0.clientY };
+    const w = v.toWorld(t0.clientX, t0.clientY);
+
+    // Box-select toggle mode from Mobile FAB
+    const rectAllowed = !this.opt.noRectSelect && !this.opt.noMultiSelect;
+    if (this.touchSelectMode && rectAllowed) {
+      this.selection.clear();
+      v.rect = { x0: w.x, y0: w.y, x1: w.x, y1: w.y };
+      this.rectView = v;
+      this.touch = { view: v, mode: 'rect', id1: t0.identifier, sx: t0.clientX, sy: t0.clientY };
+      this.dirty();
+      return;
+    }
+
+    const hit = v.hitTest(w.x, w.y);
+    if (hit && !hit.g.locked) {
+      const g = hit.g;
+      const inSel = this.selection.has(g.id);
+      const group = inSel ? [...this.selection].filter((id) => C.group(id)?.table === v.table) : [g.id];
+      if (!inSel && this.selection.size) this.selection.clear();
+      this.startDrag(v, { clientX: t0.clientX, clientY: t0.clientY }, group, w, g);
+      if (this.drag) {
+        const sx = t0.clientX, sy = t0.clientY;
+        this.touch = {
+          view: v, mode: 'drag', id1: t0.identifier,
+          sx, sy, t0: performance.now(), longOpened: false,
+        };
+        this._clearTouchLong();
+        this._touchLongTimer = setTimeout(() => {
+          if (!this.touch || this.touch.mode !== 'drag' || this.drag?.moved) return;
+          this.touch.longOpened = true;
+          const gid = g.id;
+          this.endDrag(true);
+          this.selection.clear();
+          if (C.group(gid)) this.selection.add(gid);
+          this.dirty();
+          this.openContextMenu(v, { clientX: sx, clientY: sy }, { forSelection: true });
+        }, 480);
+        return;
+      }
+    }
+
+    // Empty board or locked piece -> 1-finger pan + long-press context menu
+    if (!hit && this.selection.size) { this.selection.clear(); this.dirty(); }
+    const sx = t0.clientX, sy = t0.clientY;
+    this.touch = {
+      view: v, mode: 'pan', id1: t0.identifier,
+      sx, sy, cam: { ...v.cam }, moved: false, t0: performance.now(), longOpened: false,
+    };
+    this._clearTouchLong();
+    this._touchLongTimer = setTimeout(() => {
+      if (!this.touch || this.touch.mode !== 'pan' || this.touch.moved) return;
+      this.touch.longOpened = true;
+      this.openContextMenu(v, { clientX: sx, clientY: sy });
+    }, 520);
+  }
+
+  onTouchMove(v, e) {
+    e.preventDefault();
+    const T = this.touch;
+    if (!T) return;
+    const touches = e.touches;
+
+    if (T.mode === 'pinch') {
+      const t1 = this._findTouch(touches, T.id1);
+      const t2 = this._findTouch(touches, T.id2);
+      if (!t1 || !t2) return;
+      const mx = (t1.clientX + t2.clientX) / 2;
+      const my = (t1.clientY + t2.clientY) / 2;
+      const dist = Math.max(12, Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY));
+      const lim = v.zoomLimits();
+      const newZoom = Math.max(lim.min, Math.min(lim.max, T.zoom0 * (dist / T.dist0)));
+      v.cam.zoom = newZoom;
+      v.cam.x = T.wx - (mx - v.bounds.left - v.w / 2) / newZoom;
+      v.cam.y = T.wy - (my - v.bounds.top - v.h / 2) / newZoom;
+      v.clampCam();
+      this.dirty();
+      return;
+    }
+
+    if (T.mode === 'rect' && this.rectView) {
+      const t1 = this._findTouch(touches, T.id1);
+      if (!t1) return;
+      const w = v.toWorld(t1.clientX, t1.clientY);
+      this.rectView.rect.x1 = w.x;
+      this.rectView.rect.y1 = w.y;
+      this.dirty();
+      return;
+    }
+
+    if (T.mode === 'drag_pan' && this.drag) {
+      const t1 = this._findTouch(touches, T.id1);
+      const t2 = this._findTouch(touches, T.id2);
+      if (t2) {
+        const dx = t2.clientX - T.panSx, dy = t2.clientY - T.panSy;
+        v.cam.x = T.panCam.x - dx / v.cam.zoom;
+        v.cam.y = T.panCam.y - dy / v.cam.zoom;
+        v.clampCam();
+        this.drag.moved = true;
+      }
+      if (t1) {
+        this.drag.cx = t1.clientX;
+        this.drag.cy = t1.clientY;
+        this.drag.overView = v;
+        this.lastPointer = { x: t1.clientX, y: t1.clientY };
+      }
+      this.dirty();
+      this.sendDrag();
+      return;
+    }
+
+    if (T.mode === 'drag' && this.drag) {
+      const t1 = this._findTouch(touches, T.id1);
+      if (!t1) return;
+      const dist = Math.hypot(t1.clientX - T.sx, t1.clientY - T.sy);
+      if (dist > Math.max(9, getSettings().dragThreshold || 4)) {
+        this._clearTouchLong();
+        this.drag.moved = true;
+      }
+      this.drag.cx = t1.clientX;
+      this.drag.cy = t1.clientY;
+      this.lastPointer = { x: t1.clientX, y: t1.clientY };
+      for (const vw of this.views) vw.updateBounds();
+      const over = this.viewAt(t1.clientX, t1.clientY) || v;
+      this.drag.overView = over;
+      this.drag.overPanel = over ? null : this.panel.tableAt(t1.clientX, t1.clientY);
+      this.panel.highlightDrop(this.drag.overPanel);
+      this.dirty();
+      this.sendDrag();
+      return;
+    }
+
+    if (T.mode === 'pan') {
+      const t1 = this._findTouch(touches, T.id1);
+      if (!t1) return;
+      const dx = t1.clientX - T.sx, dy = t1.clientY - T.sy;
+      if (!T.moved && Math.hypot(dx, dy) > 7) {
+        T.moved = true;
+        this._clearTouchLong();
+      }
+      if (T.moved) {
+        v.cam.x = T.cam.x - dx / v.cam.zoom;
+        v.cam.y = T.cam.y - dy / v.cam.zoom;
+        v.clampCam();
+        this.dirty();
+      }
+    }
+  }
+
+  onTouchEnd(v, e, canceled = false) {
+    e.preventDefault();
+    const T = this.touch;
+    if (!T) return;
+    const touches = e.touches;
+
+    if (T.mode === 'pinch') {
+      if (!canceled && touches.length === 1) {
+        // Transition smoothly to 1-finger pan with zero camera jump
+        const rem = touches[0];
+        this.touch = {
+          view: v, mode: 'pan', id1: rem.identifier,
+          sx: rem.clientX, sy: rem.clientY, cam: { ...v.cam }, moved: true, t0: 0, longOpened: false,
+        };
+      } else if (touches.length === 0) {
+        this.touch = null;
+      }
+      return;
+    }
+
+    if (T.mode === 'drag_pan') {
+      const t1 = this._findTouch(touches, T.id1);
+      const t2 = this._findTouch(touches, T.id2);
+      if (!t2 && t1) {
+        // 2nd finger lifted: keep carrying the piece with 1st finger
+        T.mode = 'drag';
+        delete T.id2;
+        return;
+      }
+      if (!t1) {
+        if (this.drag) this.finishDrag(this.drag);
+        if (!canceled && t2) {
+          this.touch = {
+            view: v, mode: 'pan', id1: t2.identifier,
+            sx: t2.clientX, sy: t2.clientY, cam: { ...v.cam }, moved: true, t0: 0, longOpened: false,
+          };
+        } else {
+          this.touch = null;
+        }
+        return;
+      }
+      return;
+    }
+
+    if (T.mode === 'rect') {
+      if (this.rectView) {
+        const rv = this.rectView;
+        for (const g of rv.groupsInRect(rv.rect)) this.selection.add(g.id);
+        rv.rect = null;
+        this.rectView = null;
+        this.touchSelectMode = false;
+        this._updateMobileFab?.();
+        this.dirty();
+      }
+      if (touches.length === 0) this.touch = null;
+      return;
+    }
+
+    if (T.mode === 'drag') {
+      if (this._findTouch(touches, T.id1)) return;
+      this._clearTouchLong();
+      const D = this.drag;
+      const longOpened = T.longOpened;
+      const dt = performance.now() - T.t0;
+      this.touch = null;
+      if (longOpened || !D) return;
+      if (canceled) { this.endDrag(true); return; }
+      if (!D.moved && dt < 340) {
+        const g = D.pressed && this.client.group(D.pressed.id);
+        if (g && g.flipped && g.pieces.length === 1) {
+          this.endDrag(true);
+          this.flip([g.id]);
+          return;
+        }
+        const ids = D.items.map((it) => it.gid);
+        this.endDrag(true);
+        if (this.opt.rotation && getSettings().clickRotate !== false) {
+          this.rotate(ids, 1);
+        } else {
+          this.selection.clear();
+          for (const id of ids) if (this.client.group(id)) this.selection.add(id);
+          this.dirty();
+        }
+        return;
+      }
+      this.finishDrag(D);
+      return;
+    }
+
+    if (T.mode === 'pan') {
+      if (this._findTouch(touches, T.id1)) return;
+      this._clearTouchLong();
+      this.touch = null;
+    }
+  }
+
+  buildMobileFab() {
+    const isTouchEnv = platform.caps.mobile || window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth <= 820;
+    this.mobFabWrap = el('div', { class: 'mob-fab-wrap' + (isTouchEnv ? '' : ' desktop-hide') });
+    this.mobFabMenu = el('div', { class: 'mob-fab-menu hidden' });
+    this.mobFabBtn = el('button', {
+      type: 'button',
+      class: 'mob-fab-btn',
+      'data-tip': 'Quick actions',
+      html: iconSvg('sparkle', 22),
+    });
+
+    // Make FAB draggable freely across the whole screen (safe-area aware)
+    let dragSt = null;
+    this.mobFabBtn.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      const br = this.mobFabBtn.getBoundingClientRect();
+      dragSt = {
+        id: e.pointerId,
+        sx: e.clientX, sy: e.clientY,
+        rx: window.innerWidth - br.right,
+        by: window.innerHeight - br.bottom,
+        moved: false,
+      };
+      try { this.mobFabBtn.setPointerCapture(e.pointerId); } catch {}
+    });
+    this.mobFabBtn.addEventListener('pointermove', (e) => {
+      if (!dragSt || e.pointerId !== dragSt.id) return;
+      const dx = e.clientX - dragSt.sx, dy = e.clientY - dragSt.sy;
+      if (!dragSt.moved && Math.hypot(dx, dy) > 8) dragSt.moved = true;
+      if (!dragSt.moved) return;
+      const cs = getComputedStyle(document.documentElement);
+      const sTop = parseFloat(cs.getPropertyValue('--safe-top')) || 0;
+      const sBot = parseFloat(cs.getPropertyValue('--safe-bottom')) || 0;
+      const nr = Math.max(10, Math.min(window.innerWidth - 62, dragSt.rx - dx));
+      const nb = Math.max(12 + sBot, Math.min(window.innerHeight - 64 - sTop, dragSt.by - dy));
+      this.mobFabWrap.style.right = Math.round(nr) + 'px';
+      this.mobFabWrap.style.bottom = Math.round(nb) + 'px';
+      this._orientMobFabMenu();
+    });
+    const endFabDrag = (e) => {
+      if (!dragSt || e.pointerId !== dragSt.id) return;
+      const wasMoved = dragSt.moved;
+      dragSt = null;
+      if (!wasMoved) this._setMobFabOpen(!this.mobFabOpen);
+    };
+    this.mobFabBtn.addEventListener('pointerup', endFabDrag);
+    this.mobFabBtn.addEventListener('pointercancel', endFabDrag);
+
+    this.mobFabWrap.append(this.mobFabMenu, this.mobFabBtn);
+    this.workspace.append(this.mobFabWrap);
+    this._updateMobileFab();
+  }
+
+  _orientMobFabMenu() {
+    if (!this.mobFabWrap || !this.mobFabBtn) return;
+    const br = this.mobFabBtn.getBoundingClientRect();
+    const onLeft = br.left + br.width / 2 < window.innerWidth / 2;
+    const onTop = br.top + br.height / 2 < window.innerHeight * 0.48;
+    this.mobFabWrap.classList.toggle('on-left', onLeft);
+    this.mobFabWrap.classList.toggle('on-top', onTop);
+  }
+
+  _setMobFabOpen(open) {
+    this.mobFabOpen = !!open;
+    if (!this.mobFabMenu || !this.mobFabBtn) return;
+    this.mobFabMenu.classList.toggle('hidden', !this.mobFabOpen);
+    this.mobFabBtn.classList.toggle('on', this.mobFabOpen);
+    if (this.mobFabOpen) {
+      this._orientMobFabMenu();
+      this._updateMobileFab();
+    }
+  }
+
+  _updateMobileFab() {
+    if (!this.mobFabMenu) return;
+    const o = this.opt;
+    const targetIds = () => {
+      if (this.selection.size) return [...this.selection];
+      if (this.hover?.g) return [this.hover.g.id];
+      return [];
+    };
+    const item = (ic, label, fn, { active = false, show = true } = {}) => {
+      if (!show) return null;
+      return el('button', {
+        type: 'button',
+        class: 'mob-fab-item' + (active ? ' on' : ''),
+        onclick: (e) => { e.stopPropagation(); fn(); this._updateMobileFab(); },
+      }, el('span', { class: 'mob-fab-ico', html: iconSvg(ic, 18) }), el('span', {}, label));
+    };
+
+    const rectAllowed = !o.noRectSelect && !o.noMultiSelect;
+    const nodes = [
+      item('rotccw', 'Rotate L', () => { const ids = targetIds(); if (ids.length) this.rotate(ids, -1); else toast('Tap a piece first', 'info', 1600); }, { show: !!o.rotation }),
+      item('rotcw', 'Rotate R', () => { const ids = targetIds(); if (ids.length) this.rotate(ids, 1); else toast('Tap a piece first', 'info', 1600); }, { show: !!o.rotation }),
+      item('flip', 'Flip', () => { const ids = targetIds(); if (ids.length) this.flip(ids); else toast('Tap a piece first', 'info', 1600); }, { show: !!o.flip }),
+      item('lock', 'Lock', () => { const ids = targetIds(); if (ids.length) this.toggleLock(ids); else toast('Tap a piece first', 'info', 1600); }),
+      item('select', 'Box select', () => {
+        this.touchSelectMode = !this.touchSelectMode;
+        this._setMobFabOpen(false);
+        if (this.touchSelectMode) toast('Drag on board to select pieces', 'info', 2000);
+      }, { active: this.touchSelectMode, show: rectAllowed }),
+      item('undo', 'Undo', () => this.undo()),
+      item('edges', 'Edges', () => this.toggleEdges(), { active: this.edgesOnly, show: !o.noEdgeHighlight }),
+      item('image', 'Reference', () => { this.togglePreview(); this._setMobFabOpen(false); }, { active: !!this.preview?.isOpen(), show: !o.noPreview }),
+      item('ghost', 'Ghost', () => this.toggleGhost(), { active: this.ghost, show: !o.noGhost }),
+      item('pocket', 'Pocket', () => { this.pocket.toggle(); this._setMobFabOpen(false); }),
+      item('map', 'Mini-map', () => { this.minimap.toggle(); this._setMobFabOpen(false); }, { show: !o.noMinimap }),
+      item('focus', 'Fit all', () => { this.mainView.fitAll(); this._setMobFabOpen(false); }),
+      item('eye', 'Zen mode', () => { this.toggleZen(); this._setMobFabOpen(false); }, { active: this.zenMode }),
+    ].filter(Boolean);
+
+    this.mobFabMenu.replaceChildren(...nodes);
+    this.mobFabBtn?.classList.toggle('select-active', this.touchSelectMode);
+  }
+
   onHoverMove(v, e) {
+    if (e.pointerType === 'touch') return;
     this.activeView = v;
     this.lastPointer = { x: e.clientX, y: e.clientY };
     if (this.magnifier?.on) this.magnifier.place();
@@ -584,6 +1193,7 @@ export class Game {
   }
 
   onDown(v, e) {
+    if (e.pointerType === 'touch') return;
     closeMenu();
     v.updateBounds();
     v.canvas.focus({ preventScroll: true });
@@ -593,10 +1203,10 @@ export class Game {
     const S = getSettings();
     const C = this.client;
 
-    // кусочек в руке + ПКМ (или колёсико): тянешь — стол едет под кусочком, просто клик ПКМ — поворот
+    // кусочек в руке + ПКМ (или колёсико): тянешь - стол едет под кусочком, просто клик ПКМ - поворот
     if (this.drag && (e.button === 2 || e.button === 1)) { this.chordDown(e); return; }
     if (this.drag && this.drag.clickMode && e.button === 0) {
-      // режим «клик — взять, клик — положить»: этот клик кладёт
+      // режим «клик - взять, клик - положить»: этот клик кладёт
       this.drag.overView = this.viewAt(e.clientX, e.clientY) || v;
       this.finishDrag(this.drag);
       return;
@@ -638,8 +1248,8 @@ export class Game {
     }
   }
 
-  // Кусочки в руке: Пробел — плавно расползаются в ровную сетку вокруг курсора,
-  // Shift+Пробел — плавно съёживаются обратно, как были.
+  // Кусочки в руке: Пробел - плавно расползаются в ровную сетку вокруг курсора,
+  // Shift+Пробел - плавно съёживаются обратно, как были.
   heldLayout(mode) {
     const D = this.drag, C = this.client;
     if (!D || D.items.length < 2) return;
@@ -720,7 +1330,7 @@ export class Game {
     r.view.canvas.style.cursor = 'grabbing';
     if (r.moved) { D.cx = e.clientX; D.cy = e.clientY; this.dirty(); return; }
     if (r.button !== 2) return;
-    // клик ПКМ, пока держишь кусочки, — кладём их на место и показываем меню для них
+    // клик ПКМ, пока держишь кусочки, - кладём их на место и показываем меню для них
     const ids = D.items.map((it) => it.gid);
     D.overView = this.viewAt(e.clientX, e.clientY) || D.overView;
     this.finishDrag(D);
@@ -745,6 +1355,7 @@ export class Game {
       items.push({ gid: id, offX: g.x - w.x, offY: g.y - w.y, rot: g.rot, before: { gid: id, table: g.table, x: g.x, y: g.y, rot: g.rot, n: g.pieces.length } });
     }
     if (!items.length) return;
+    this.markLocalActivity();
     this.drag = {
       sourceView: v, items, ids: new Set(items.map((i) => i.gid)),
       cx: e.clientX, cy: e.clientY, sx: e.clientX, sy: e.clientY,
@@ -757,6 +1368,7 @@ export class Game {
   }
 
   onMove(e) {
+    if (e.pointerType === 'touch') return;
     this.lastPointer = { x: e.clientX, y: e.clientY };
     if (this.magnifier?.on) requestAnimationFrame(() => this.magnifier.place());
     if (this.pan) {
@@ -818,6 +1430,7 @@ export class Game {
   }
 
   onUp(e) {
+    if (e.pointerType === 'touch') return;
     const S = getSettings();
     if (this.pan) {
       const p = this.pan;
@@ -844,22 +1457,22 @@ export class Game {
     if (!D || D.clickMode || e.button !== 0) return;
     if (!D.moved) {
       const g = D.pressed && this.client.group(D.pressed.id);
-      // клик по кусочку рубашкой вверх — перевернуть
+      // клик по кусочку рубашкой вверх - перевернуть
       if (g && g.flipped && g.pieces.length === 1) {
         this.endDrag(true);
         this.flip([g.id]);
         return;
       }
-      if (S.pickMode === 'click') {
+      if (S.pickMode === 'click' && !D.fromKeyHold) {
         D.clickMode = true;
-        this.showHint('Кусочек в руке: клик — положить, ← → — повернуть, ПКМ — меню, Esc — вернуть на место');
+        this.showHint('Piece in hand: click - drop, ← → - rotate, RMB - menu, Esc - put back');
         return;
       }
       const rotated = D.items.some((it) => this.client.group(it.gid)?.rot !== it.rot);
       if (rotated) { this.finishDrag(D); return; }
       const ids = D.items.map((it) => it.gid);
       this.endDrag(true);
-      // клик ЛКМ по кусочку — поворот влево (ПКМ — вправо)
+      // клик ЛКМ по кусочку - поворот влево (ПКМ - вправо)
       if (this.opt.rotation && S.clickRotate !== false) this.rotate(ids, -1);
       return;
     }
@@ -869,6 +1482,7 @@ export class Game {
   finishDrag(D) {
     const C = this.client;
     this.drag = null;
+    this.keyGrabCode = null;
     this.hideHint();
     this.panel.highlightDrop(null);
     D.sourceView.canvas.style.cursor = 'grab';
@@ -893,6 +1507,7 @@ export class Game {
 
   commitDrag(D, view) {
     const C = this.client;
+    this.markLocalActivity();
     { const w = view.toWorld(D.cx, D.cy); this.lastSnapPoint = { x: w.x, y: w.y, table: view.table }; }
     const items = D.items.map((it) => {
       const p = this.dragPose(it, view, D);
@@ -1005,7 +1620,7 @@ export class Game {
   }
 
   rotate(ids, dir) {
-    if (!this.opt.rotation) { toast('Поворот выключен в правилах комнаты', 'info', 1500); return; }
+    if (!this.opt.rotation) { toast('Rotation is off in the room rules', 'info', 1500); return; }
     if (this.drag) { this.rotateDrag(dir); return; }
     const C = this.client;
     const items = [];
@@ -1022,34 +1637,61 @@ export class Game {
     if (items.length) sfx.rotate();
   }
 
-  flip(ids) {
+  flip(ids, pivot = null) {
     const C = this.client;
     const singles = ids.filter((id) => {
       const g = C.group(id);
       return g && g.pieces.length === 1 && !g.locked && (g.flipped || this.opt.flip);
     });
     if (!singles.length) {
-      if (ids.length && !this.opt.flip) toast('Переворот выключен в правилах комнаты', 'info', 1500);
+      if (ids.length && !this.opt.flip) toast('Flipping is off in the room rules', 'info', 1500);
       return;
     }
     for (const id of singles) { const g = C.group(id); this.startFlipAnim(id, g.flipped); g.flipped = !g.flipped; }
     this.pushUndo({ kind: 'flip', gids: singles });
-    C.send({ t: 'flip', gids: singles });
+    C.send({ t: 'flip', gids: singles, mirror: false, pivot });
     sfx.flip();
     this.sceneChanged();
   }
 
   toggleLock(ids) {
     const C = this.client;
-    if (this.opt.noLock) { toast('Закрепление запрещено правилами комнаты', 'info', 1500); return; }
+    if (this.opt.noLock) { toast('Locking is forbidden by the room rules', 'info', 1500); return; }
     ids = ids.filter((id) => C.group(id));
     if (!ids.length) return;
     const lock = !ids.every((id) => C.group(id)?.locked);
+    let snappedCenter = false;
+    if (lock && getSettings().lockCenterSnap) {
+      const W = C.geo.width, H = C.geo.height;
+      const thresh = Math.max(W, H) * 0.25;
+      const moves = [];
+      for (const id of ids) {
+        const g = C.group(id);
+        if (!g || g.locked || g.table !== 'main' || g.pieces.length < 2) continue;
+        const [rx, ry] = rotPoint(g.rot, W / 2, H / 2);
+        const tx = -rx, ty = -ry;
+        const dist = Math.hypot(g.x - tx, g.y - ty);
+        if (dist > 0.5 && dist <= thresh) {
+          moves.push({ gid: g.id, x: tx, y: ty });
+        }
+      }
+      if (moves.length) {
+        this.applyPlace(moves, { snap: false, animate: { dur: 220, stagger: 0 } });
+        snappedCenter = true;
+      }
+    }
     this.pushUndo({ kind: 'lock', gids: ids, locked: !lock });
     C.send({ t: 'lock', gids: ids, locked: lock });
     if (lock) for (const id of ids) this.selection.delete(id);
     sfx.rotate();
-    toast(lock ? '🔒 Закреплено' : '🔓 Откреплено', 'info', 1000);
+    toast(lock ? (snappedCenter ? '🔒 Centered & locked' : '🔒 Locked') : '🔓 Unlocked', 'info', 1200);
+  }
+
+  toggleZen(force) {
+    this.zen = typeof force === 'boolean' ? force : !this.zen;
+    this.workspace?.classList.toggle('zen-mode', this.zen);
+    this.zenExitBtn?.classList.toggle('hidden', !this.zen);
+    toast(this.zen ? 'Zen mode (F2 to exit)' : 'Interface restored', 'info', 1500);
   }
 
   pushUndo(entry) {
@@ -1078,14 +1720,14 @@ export class Game {
         C.send({ t: 'lock', gids, locked: u.locked });
       }
       sfx.rotate();
-      toast('↶ Отменено', 'info', 900);
+      toast('↶ Undone', 'info', 900);
       this.dirty();
       return;
     }
-    toast('Нечего отменять', 'info', 900);
+    toast('Nothing to undo', 'info', 900);
   }
 
-  // Ctrl+колесо — плавно раздвинуть/сдвинуть выделенные; Shift+колесо — кучка медленно расползается.
+  // Ctrl+колесо - плавно раздвинуть/сдвинуть выделенные; Shift+колесо - кучка медленно расползается.
   // Колесо только подкидывает «энергию», а кусочки расползаются сами, плавно, кадр за кадром.
   spreadBy(ids, f) { this.spreadKick(ids, 'scale', f > 1 ? 1 : -1); }
   spreadRelax(ids, f) { this.spreadKick(ids, 'relax', f > 1 ? 1 : -1); }
@@ -1128,7 +1770,7 @@ export class Game {
     // общее движение: от центра (раздвинуть) или к центру (собрать)
     const k = (S.mode === 'scale' ? 0.018 : 0.006) * e * S.dir;
     for (const a of it) { a.x += (a.x - cx) * k + a.vx * 0.05 * e; a.y += (a.y - cy) * k + a.vy * 0.05 * e; }
-    // мягкое расталкивание соседей, через сетку — быстро даже для сотен кусочков
+    // мягкое расталкивание соседей, через сетку - быстро даже для сотен кусочков
     if (S.mode === 'relax') {
       const cell = S.size * 1.3, grid = new Map();
       for (let i = 0; i < n; i++) {
@@ -1216,12 +1858,12 @@ export class Game {
   }
 
   cheat(key, what) {
-    if (this.opt[key]) { toast(`${what} выключено правилами комнаты`, 'info', 1600); return true; }
+    if (this.opt[key]) { toast(`${what} is disabled by room rules`, 'info', 1600); return true; }
     return false;
   }
 
   spread(ids, view = this.activeView || this.mainView) {
-    if (this.cheat('noAlign', 'Ровная раскладка выделенных')) return;
+    if (this.cheat('noAlign', 'Neat layout of the selection')) return;
     const C = this.client;
     const gs = ids.map((id) => C.group(id)).filter((g) => g && !g.locked && g.table === view.table);
     if (!gs.length) return;
@@ -1238,10 +1880,10 @@ export class Game {
   }
 
   spreadAllLoose(view = this.activeView || this.mainView) {
-    if (this.cheat('noSpreadAll', 'Авто-раскладка всех кусочков')) return;
+    if (this.cheat('noSpreadAll', 'Auto layout of all pieces')) return;
     const C = this.client;
     const singles = this.sortedGroups(view.table).filter((g) => g.pieces.length === 1 && !g.locked && !(g.heldBy && g.heldBy !== C.you));
-    if (!singles.length) { toast('На этом столе нет отдельных кусочков', 'info'); return; }
+    if (!singles.length) { toast('There are no loose pieces on this table', 'info'); return; }
     this.applyPlace(planGrid(C, singles, view.table), { animate: { stagger: 1600 } });
     sfx.pour(Math.min(40, singles.length));
   }
@@ -1287,14 +1929,14 @@ export class Game {
     for (const id of ids) this.selection.delete(id);
     this.applyPlace(items);
     if (dragItems) C.send({ t: 'release', gids: ids });
-    toast(`Перенесено на «${C.table(tableId).name}»: ${gs.reduce((a, g) => a + g.pieces.length, 0)} шт.`, 'info', 1500);
+    toast(`Moved to "${C.table(tableId).name}": ${gs.reduce((a, g) => a + g.pieces.length, 0)} pcs`, 'info', 1500);
   }
 
   async newTableFromSelection(parent = null) {
     const C = this.client;
     const ids = this.targets();
     const base = parent || (this.activeView || this.mainView).table;
-    const res = await openTableEditor(this, { name: 'Мини-стол ' + C.state.tables.length, parent: base, color: '#4a7bd0', marker: 'none' }, true);
+    const res = await openTableEditor(this, { name: 'Mini-table ' + C.state.tables.length, parent: base, color: '#4a7bd0', marker: 'none' }, true);
     if (!res) return;
     const r = await C.request({ t: 'tableCreate', table: res }, 'tableCreated');
     if (!r?.id) return;
@@ -1306,25 +1948,25 @@ export class Game {
   pour(count) {
     const C = this.client;
     const v = this.mainView;
-    if (!C.boxCount()) { toast('Коробка пуста', 'info'); return; }
+    if (!C.boxCount()) { toast('The box is empty', 'info'); return; }
     C.send({ t: 'pour', count, table: v.table, x: v.cam.x, y: v.cam.y });
   }
 
   async autoSort(mode, param) {
-    if (this.cheat({ edges: 'noAutoEdges', color: 'noAutoColor', shape: 'noAutoShape' }[mode], 'Эта авто-сортировка')) return;
-    if (!this.client.can('tables')) { toast('Хозяин запретил создавать мини-столы', 'warn'); return; }
+    if (this.cheat({ edges: 'noAutoEdges', color: 'noAutoColor', shape: 'noAutoShape' }[mode], 'This auto-sort')) return;
+    if (!this.client.can('tables')) { toast('The host doesn\'t allow creating mini-tables', 'warn'); return; }
     const C = this.client;
     const v = this.activeView || this.mainView;
     const plan = await planSort(C, this, v.table, mode, param);
     if (!plan) return;
-    if (plan.skipped) toast(`Перевёрнутые рубашкой вверх (${plan.skipped}) не сортировались — переверни их`, 'warn', 4000);
-    if (!plan.items.length) { toast('Нечего сортировать: нужны отдельные кусочки лицом вверх', 'info'); return; }
+    if (plan.skipped) toast(`Face-down pieces (${plan.skipped}) were skipped - flip them face-up`, 'warn', 4000);
+    if (!plan.items.length) { toast('Nothing to sort: you need loose face-up pieces', 'info'); return; }
     this.selection.clear();
     const r = await C.request({ t: 'batch', tables: plan.tables, items: plan.items }, 'batchDone');
     if (plan.tables.length) recordEvent({ type: 'tableCreate', n: plan.tables.length }, { client: C });
     sfx.pour(40);
     const nTables = plan.tables.length + new Set(plan.reused).size;
-    toast(plan.tables.length ? `Разложено по ${nTables} мини-столам` : `Добавлено на уже созданные столы: ${plan.items.length} шт.`, 'info');
+    toast(plan.tables.length ? `Sorted into ${nTables} mini-tables` : `Added to existing tables: ${plan.items.length} pcs`, 'info');
     this.panel.open(true);
     if (r?.map) {
       const ids = [...plan.tables.map((t) => r.map[t.tmp]), ...new Set(plan.reused)].filter(Boolean).slice(0, 6);
@@ -1337,20 +1979,43 @@ export class Game {
     contextMenu(r.left, r.bottom + 4, this.sortItems());
   }
 
+  moreMenu(anchor) {
+    const r = anchor.getBoundingClientRect();
+    contextMenu(r.right, r.bottom + 6, [
+      { icon: 'eyeOff', label: this.zen ? 'Exit Zen mode' : 'Zen mode (hide UI)', key: 'F2', action: () => this.toggleZen() },
+      '-',
+      { icon: 'music', label: 'Room player', action: () => this.jukebox.toggle() },
+      { icon: 'film', label: 'Assembly video', action: () => openVideo(this) },
+      { icon: 'user', label: 'Profile', action: () => openProfileModal({ game: this }) },
+      '-',
+      { icon: 'help', label: 'Controls', key: 'F1', action: () => openHelp() },
+      { icon: 'expand', label: 'Full screen', key: 'F11', action: () => platform.toggleFullscreen() },
+    ]);
+  }
+
   sortItems() {
     const t = this.targets();
-    return [
-      this.opt.noSpreadAll ? null : { icon: 'grid', label: 'Разложить ровно все отдельные кусочки', action: () => this.spreadAllLoose() },
-      this.opt.noAlign ? null : { icon: 'layout', label: 'Разложить выделенные ровно (плавно)', key: 'Пробел', action: () => this.spread(t), disabled: !t.length },
-      { icon: 'spread', label: 'Раскидать выделенные (хаотично)', key: 'Alt+Пробел', action: () => this.spreadApart(t), disabled: t.length < 2 },
-      { icon: 'gather', label: 'Собрать выделенные в кучку', key: 'Shift+Пробел', action: () => this.gather(t), disabled: !t.length },
+    const raw = [
+      this.opt.noSpreadAll ? null : { icon: 'grid', label: 'Lay out all loose pieces neatly', action: () => this.spreadAllLoose() },
+      this.opt.noAlign ? null : { icon: 'layout', label: 'Lay out the selection neatly (smoothly)', key: 'Space', action: () => this.spread(t), disabled: !t.length },
+      { icon: 'spread', label: 'Scatter the selection (chaotic)', key: 'Alt+Space', action: () => this.spreadApart(t), disabled: t.length < 2 },
+      { icon: 'gather', label: 'Gather the selection into a pile', key: 'Shift+Space', action: () => this.gather(t), disabled: !t.length },
       '-',
-      this.opt.noAutoEdges ? null : { icon: 'frame', label: 'Авто: края и середина', action: () => this.autoSort('edges') },
-      this.opt.noAutoColor ? null : { icon: 'color', label: 'Авто: по цвету', sub: [3, 4, 5, 6, 8].map((k) => ({ label: `${k} групп`, action: () => this.autoSort('color', k) })) },
-      this.opt.noAutoShape ? null : { icon: 'shape', label: 'Авто: по форме (кол-во ушек)', action: () => this.autoSort('shape') },
+      this.opt.noAutoEdges ? null : { icon: 'frame', label: 'Auto: edges and middle', action: () => this.autoSort('edges') },
+      this.opt.noAutoColor ? null : { icon: 'color', label: 'Auto: by colour', sub: [3, 4, 5, 6, 8].map((k) => ({ label: `${k} groups`, action: () => this.autoSort('color', k) })) },
+      this.opt.noAutoShape ? null : { icon: 'shape', label: 'Auto: by shape (number of tabs)', action: () => this.autoSort('shape') },
       '-',
-      { icon: 'flip', label: 'Перевернуть все лицом вверх', action: () => this.client.send({ t: 'options', patch: { flipAllUp: true } }), disabled: !Object.values(this.client.state.groups).some((g) => g.flipped) },
+      { icon: 'flip', label: 'Flip all face up', action: () => this.client.send({ t: 'options', patch: { flipAllUp: true } }), disabled: (this.opt.lockRules && this.opt.flip) || !Object.values(this.client.state.groups).some((g) => g.flipped) },
     ];
+    // Collapse consecutive or leading/trailing separators when helpers are disabled
+    const out = [];
+    for (const item of raw) {
+      if (!item) continue;
+      if (item === '-' && (!out.length || out[out.length - 1] === '-')) continue;
+      out.push(item);
+    }
+    if (out[out.length - 1] === '-') out.pop();
+    return out;
   }
 
   openContextMenu(v, e, opts = {}) {
@@ -1372,30 +2037,30 @@ export class Game {
       const ids = this.targets();
       const n = ids.length;
       contextMenu(e.clientX, e.clientY, [
-        this.opt.rotation ? { icon: 'rotcw', label: 'Повернуть по часовой', key: '→', action: () => this.rotate(ids, 1), disabled: hit.g.locked } : null,
-        this.opt.rotation ? { icon: 'rotccw', label: 'Повернуть против', key: '←', action: () => this.rotate(ids, -1), disabled: hit.g.locked } : null,
-        (this.opt.flip || hit.g.flipped) ? { icon: 'flip', label: hit.g.flipped ? 'Перевернуть лицом вверх' : 'Перевернуть', key: 'F', action: () => this.flip(ids.length ? ids : [hit.g.id]), disabled: hit.g.pieces.length > 1 || hit.g.locked } : null,
-        !this.opt.noLock ? { icon: hit.g.locked ? 'unlock' : 'lock', label: hit.g.locked ? 'Открепить' : 'Закрепить на месте', key: 'Ctrl+клик', action: () => this.toggleLock(hit.g.locked ? [hit.g.id] : ids) } : null,
+        this.opt.rotation ? { icon: 'rotcw', label: 'Rotate clockwise', key: '→', action: () => this.rotate(ids, 1), disabled: hit.g.locked } : null,
+        this.opt.rotation ? { icon: 'rotccw', label: 'Rotate counter-clockwise', key: '←', action: () => this.rotate(ids, -1), disabled: hit.g.locked } : null,
+        (this.opt.flip || hit.g.flipped) ? { icon: 'flip', label: hit.g.flipped ? 'Flip face up' : 'Flip', key: 'F', action: () => this.flip(ids.length ? ids : [hit.g.id]), disabled: hit.g.pieces.length > 1 || hit.g.locked } : null,
+        !this.opt.noLock ? { icon: hit.g.locked ? 'unlock' : 'lock', label: hit.g.locked ? 'Unlock' : 'Lock in place', key: 'Ctrl+click', action: () => this.toggleLock(hit.g.locked ? [hit.g.id] : ids) } : null,
         '-',
-        { icon: 'send', label: `Отправить на стол (${n})`, sub: tablesSub.length ? tablesSub : [{ label: 'Нет других столов', disabled: true }], disabled: !n },
-        { icon: 'add', label: 'Новый мини-стол из выделенного', key: 'N', action: () => this.newTableFromSelection(), disabled: !n },
+        { icon: 'send', label: `Send to table (${n})`, sub: tablesSub.length ? tablesSub : [{ label: 'No other tables', disabled: true }], disabled: !n },
+        { icon: 'add', label: 'New mini-table from the selection', key: 'N', action: () => this.newTableFromSelection(), disabled: !n },
         '-',
-        this.opt.noAlign ? null : { icon: 'layout', label: 'Разложить ровно', key: 'Пробел', action: () => this.spread(ids), disabled: n < 2 },
-        { icon: 'spread', label: 'Раскидать хаотично', key: 'Alt+Пробел', action: () => this.spreadApart(ids), disabled: n < 2 },
-        { icon: 'gather', label: 'Собрать в кучку', key: 'Shift+Пробел', action: () => this.gather(ids), disabled: n < 2 },
+        this.opt.noAlign ? null : { icon: 'layout', label: 'Lay out neatly', key: 'Space', action: () => this.spread(ids), disabled: n < 2 },
+        { icon: 'spread', label: 'Scatter chaotically', key: 'Alt+Space', action: () => this.spreadApart(ids), disabled: n < 2 },
+        { icon: 'gather', label: 'Gather into a pile', key: 'Shift+Space', action: () => this.gather(ids), disabled: n < 2 },
       ]);
     } else {
       const box = C.boxCount();
       const handful = getSettings().handful;
       contextMenu(e.clientX, e.clientY, [
-        box ? { icon: 'box', label: `Высыпать горсть сюда (${Math.min(handful, box)})`, action: () => C.send({ t: 'pour', count: handful, table: v.table, x: w.x, y: w.y }) } : null,
-        box ? { icon: 'box', label: `Высыпать всё сюда (${box})`, action: () => C.send({ t: 'pour', count: box, table: v.table, x: w.x, y: w.y }) } : null,
+        box ? { icon: 'box', label: `Pour a handful here (${Math.min(handful, box)})`, action: () => C.send({ t: 'pour', count: handful, table: v.table, x: w.x, y: w.y }) } : null,
+        box ? { icon: 'box', label: `Pour everything here (${box})`, action: () => C.send({ t: 'pour', count: box, table: v.table, x: w.x, y: w.y }) } : null,
         box ? '-' : null,
-        !this.opt.noMultiSelect ? { icon: 'select', label: 'Выделить всё на столе', key: 'Ctrl+A', action: () => this.selectAll(v) } : null,
-        { icon: 'add', label: 'Новый мини-стол', key: 'N', action: () => this.newTableFromSelection(v.table) },
-        { icon: 'home', label: 'Весь стол', key: 'Home', action: () => v.fitBoard() },
-        { icon: 'focus', label: 'Показать все кусочки', key: 'End', action: () => v.fitAll() },
-        { icon: 'undo', label: 'Отменить', key: 'Ctrl+Z', action: () => this.undo(), disabled: !this.undoStack.length },
+        !this.opt.noMultiSelect ? { icon: 'select', label: 'Select everything on the table', key: 'Ctrl+A', action: () => this.selectAll(v) } : null,
+        { icon: 'add', label: 'New mini-table', key: 'N', action: () => this.newTableFromSelection(v.table) },
+        { icon: 'home', label: 'Whole table', key: 'Home', action: () => v.fitBoard() },
+        { icon: 'focus', label: 'Show all pieces', key: 'End', action: () => v.fitAll() },
+        { icon: 'undo', label: 'Undo', key: 'Ctrl+Z', action: () => this.undo(), disabled: !this.undoStack.length },
         '-',
         ...this.sortItems(),
       ]);
@@ -1405,10 +2070,122 @@ export class Game {
   // ======================= клавиатура =======================
   bindKeys() {
     this.onKeyDown = (e) => this.keyDown(e);
-    this.onKeyUp = (e) => { if (this.magnifier && actionFor({ ...e, ctrlKey: false, altKey: false, shiftKey: false, code: e.code }) === 'magnifier') this.magnifier.hide(); };
+    this.onKeyUp = (e) => {
+      this.heldKeys.delete(e.code);
+      if (!this.heldKeys.size) this.lastPanStepAt = 0;
+      if (this.magnifier && actionFor({ ...e, ctrlKey: false, altKey: false, shiftKey: false, code: e.code }) === 'magnifier') this.magnifier.hide();
+      if (this.keyLmbCode === e.code) {
+        this.keyLmbCode = null;
+        this.onUp(this._synthMouse(0, e));
+      }
+      if (this.keyRmbCode === e.code) {
+        this.keyRmbCode = null;
+        this.onUp(this._synthMouse(2, e));
+      }
+    };
+    this.onWinBlur = () => {
+      this.heldKeys.clear();
+      this.lastPanStepAt = 0;
+      if (this.keyLmbCode) {
+        this.keyLmbCode = null;
+        this.onUp(this._synthMouse(0));
+      }
+      if (this.keyRmbCode) {
+        this.keyRmbCode = null;
+        this.onUp(this._synthMouse(2));
+      }
+    };
     window.addEventListener('keydown', this.onKeyDown, true);
     window.addEventListener('keyup', this.onKeyUp, true);
+    window.addEventListener('blur', this.onWinBlur);
     this.unsub.push(() => window.removeEventListener('keyup', this.onKeyUp, true));
+    this.unsub.push(() => window.removeEventListener('blur', this.onWinBlur));
+  }
+
+  _keyNavMode(S = getSettings()) {
+    if (S.keyNavMode) return S.keyNavMode;
+    return S.boardKeys ? 'zones' : 'wasd';
+  }
+
+  stepKeyPan(now) {
+    if (!this.heldKeys.size) { this.lastPanStepAt = 0; return false; }
+    const S = getSettings();
+    const nav = this._keyNavMode(S);
+    if (nav === 'off') { this.lastPanStepAt = 0; return false; }
+    const has = (code) => this.heldKeys.has(code);
+    const anyBound = (id) => bindingsOf(id).some((c) => !c.includes('+') && has(c));
+    let dx = 0, dy = 0;
+    if (anyBound('panUp')) dy -= 1;
+    if (anyBound('panDown')) dy += 1;
+    if (anyBound('panLeft')) dx -= 1;
+    if (anyBound('panRight')) dx += 1;
+    if (!dx && !dy) { this.lastPanStepAt = 0; return false; }
+
+    const dt = this.lastPanStepAt ? Math.min(0.05, Math.max(0.004, (now - this.lastPanStepAt) / 1000)) : 0.016;
+    this.lastPanStepAt = now;
+    const len = Math.hypot(dx, dy) || 1;
+    const boost = (has('ShiftLeft') || has('ShiftRight')) ? 1.85 : 1;
+    const speed = 720 * (S.panSpeed || 1) * boost;
+    const v = this.activeView || this.mainView;
+    v.cam.x += (dx / len) * (speed * dt) / v.cam.zoom;
+    v.cam.y += (dy / len) * (speed * dt) / v.cam.zoom;
+    v.clampCam();
+    if (this.drag) {
+      this.drag.moved = true;
+      this.sendDrag();
+    }
+    this.dirty();
+    return true;
+  }
+
+  _synthMouse(button, e = null) {
+    return {
+      button,
+      clientX: this.lastPointer.x,
+      clientY: this.lastPointer.y,
+      shiftKey: !!e?.shiftKey,
+      ctrlKey: !!e?.ctrlKey,
+      altKey: !!e?.altKey,
+      metaKey: !!e?.metaKey,
+      preventDefault() {},
+      stopPropagation() {},
+    };
+  }
+
+  onKeyLmbDown(e) {
+    if (e.repeat || this.keyLmbCode) return;
+    const S = getSettings();
+    const v = this.viewAt(this.lastPointer.x, this.lastPointer.y) || this.activeView || this.mainView;
+    if (!v) return;
+    v.updateBounds();
+    if (!v.contains(this.lastPointer.x, this.lastPointer.y)) return;
+    const wasClickDrag = !!(this.drag && this.drag.clickMode);
+    const synth = this._synthMouse(0, e);
+    this.onDown(v, synth);
+    if (wasClickDrag) return;
+    const togglePiece = S.keyGrabMode === 'toggle' && this.drag && !this.rectView && !this.pan;
+    if (togglePiece) {
+      this.drag.keyDrag = true;
+      this.drag.clickMode = true;
+      this.drag.moved = true;
+      this.showHint('Piece in hand: press key or click to drop, Q/E or ← → - rotate, Esc - put back');
+      return;
+    }
+    this.keyLmbCode = e.code;
+    if (this.drag) {
+      this.drag.keyDrag = true;
+      this.drag.fromKeyHold = true;
+    }
+  }
+
+  onKeyRmbDown(e) {
+    if (e.repeat || this.keyRmbCode) return;
+    const v = this.viewAt(this.lastPointer.x, this.lastPointer.y) || this.activeView || this.mainView;
+    if (!v) return;
+    v.updateBounds();
+    if (!v.contains(this.lastPointer.x, this.lastPointer.y)) return;
+    this.keyRmbCode = e.code;
+    this.onDown(v, this._synthMouse(2, e));
   }
 
   keyDown(e) {
@@ -1417,21 +2194,27 @@ export class Game {
     const C = this.client, S = getSettings();
     const v = this.activeView || this.mainView;
     const code = e.code;
+    if (code === 'ShiftLeft' || code === 'ShiftRight') { this.heldKeys.add(code); return; }
     const action = actionFor(e);
+    const nav = this._keyNavMode(S);
     const t = () => (this.drag ? [] : this.targets());
     const run = {
+      grab: () => this.onKeyLmbDown(e),
+      keyRmb: () => this.onKeyRmbDown(e),
       undo: () => this.undo(),
       selectAll: () => this.selectAll(v),
-      deselect: () => { if (this.drag?.clickMode) this.endDrag(true); this.selection.clear(); closeMenu(); this.dirty(); },
+      deselect: () => { if (this.drag) { this.keyLmbCode = null; this.endDrag(true); } this.selection.clear(); closeMenu(); this.dirty(); },
       align: () => !e.repeat && (this.drag ? this.heldLayout('grid') : this.spread(this.targets(), v)),
       gather: () => !e.repeat && (this.drag ? this.heldLayout('back') : this.gather(this.targets())),
       spreadApart: () => !e.repeat && this.spreadApart(this.targets()),
-      rotL: () => this.rotate(t(), -1),
-      rotR: () => this.rotate(t(), 1),
-      panUp: () => { v.cam.y -= 120 / v.cam.zoom; this.dirty(); },
-      panDown: () => { v.cam.y += 120 / v.cam.zoom; this.dirty(); },
-      flip: () => this.flip(this.targets()),
-      lock: () => this.toggleLock(this.targets()),
+      rotL: () => { this.markLocalActivity(); this.rotate(t(), -1); },
+      rotR: () => { this.markLocalActivity(); this.rotate(t(), 1); },
+      panUp: () => { this.heldKeys.add(code); this.dirty(); },
+      panDown: () => { this.heldKeys.add(code); this.dirty(); },
+      panLeft: () => { this.heldKeys.add(code); this.dirty(); },
+      panRight: () => { this.heldKeys.add(code); this.dirty(); },
+      flip: () => { this.markLocalActivity(); this.flip(this.targets()); },
+      lock: () => { this.markLocalActivity(); this.toggleLock(this.targets()); },
       preview: () => this.togglePreview(),
       edges: () => this.toggleEdges(),
       ghost: () => this.toggleGhost(),
@@ -1447,33 +2230,36 @@ export class Game {
       chat: () => this.chat.focus(),
       clearChat: () => this.chat.clear(),
       help: () => openHelp(),
-      fullscreen: () => window.api.toggleFullscreen(),
+      zen: () => this.toggleZen(),
+      fullscreen: () => platform.toggleFullscreen(),
       zoomIn: () => this.zoomBy(1.25),
       zoomOut: () => this.zoomBy(0.8),
     };
     let handled = true;
-    if (action && run[action]) run[action]();
-    else if (S.boardKeys && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && SECTION_KEYS.includes(code)) v.jumpSection(SECTION_KEYS.indexOf(code));
-    else if (/^Digit[0-9]$/.test(code) && !e.ctrlKey) {
-      const n = +code.slice(5);
-      const entry = C.tableOrder()[n];
+    const zoneIdx = nav === 'zones' ? zoneIndexFor(e) : -1;
+    const tblAct = tableActionFor(e);
+    if (zoneIdx >= 0) {
+      v.jumpSection(zoneIdx);
+    } else if (action && run[action]) {
+      run[action]();
+    } else if (tblAct) {
+      const entry = C.tableOrder()[tblAct.idx];
       if (entry) {
-        if (e.altKey) this.sendToTable(this.targets(), entry.t.id);
-        else if (e.shiftKey && n > 0) this.openWindow(entry.t.id);
+        if (tblAct.mode === 'send') this.sendToTable(this.targets(), entry.t.id);
+        else if (tblAct.mode === 'window') this.openWindow(entry.t.id);
         else this.showTable(entry.t.id);
       }
-    }
-    else handled = false;
+    } else handled = false;
     if (handled) { e.preventDefault(); e.stopPropagation(); }
   }
 
   togglePreview() {
-    if (this.opt.noPreview) { toast('Картинка-образец отключена правилами комнаты', 'info', 1500); return; }
+    if (this.opt.noPreview) { toast('The reference picture is off by room rules', 'info', 1500); return; }
     this.preview.toggle();
   }
 
   toggleEdges() {
-    if (!this.edgesOnly && this.cheat('noEdgeHighlight', 'Подсветка краёв')) return;
+    if (!this.edgesOnly && this.cheat('noEdgeHighlight', 'Edge highlight')) return;
     this.edgesOnly = !this.edgesOnly;
     setSettings({ edgeHighlight: this.edgesOnly });
     this.btnEdges.classList.toggle('on', this.edgesOnly);
@@ -1481,10 +2267,10 @@ export class Game {
   }
 
   toggleGhost() {
-    if (!this.ghost && this.cheat('noGhost', 'Подложка')) return;
+    if (!this.ghost && this.cheat('noGhost', 'Ghost image')) return;
     this.ghost = !this.ghost;
     this.btnGhost.classList.toggle('on', this.ghost);
-    if (this.ghost && !this.largestGroup(this.mainView.table)) toast('Подложка появится, когда соберёшь хотя бы 2 кусочка вместе', 'info', 2500);
+    if (this.ghost && !this.largestGroup(this.mainView.table)) toast('The ghost image appears once you join at least 2 pieces', 'info', 2500);
     this.sceneChanged();
   }
 
@@ -1505,7 +2291,7 @@ export class Game {
   }
 
   openWindow(id, opts = {}) {
-    if (id === this.mainView.table && !opts.force) { toast('Этот стол уже открыт на весь экран', 'info', 1500); return; }
+    if (id === this.mainView.table && !opts.force) { toast('This table is already open full screen', 'info', 1500); return; }
     let w = this.windows.get(id);
     if (w) { w.focus(); return w; }
     w = new TableWindow(this, id, opts);
@@ -1542,7 +2328,7 @@ export class Game {
     this.playersEl.style.display = S.showUserList && C.players.length > 1 ? '' : 'none';
     for (const p of C.players) {
       const pts = (C.state.stats.points || {})[p.name] || 0;
-      const tip = p.name + (p.host ? ' · ' + t('хозяин') : '') + (p.id === C.you ? ' · ' + t('ты') : '') + ' · ★ ' + pts;
+      const tip = p.name + (p.host ? ' · ' + t('host') : '') + (p.id === C.you ? ' · ' + t('you') : '') + ' · ★ ' + pts;
       const btn = el('button', {
         class: 'hud-player-btn',
         'data-tip': tip,
@@ -1554,6 +2340,24 @@ export class Game {
     this.chat.root.classList.toggle('solo', C.players.length < 2 || !S.showChat);
   }
 
+  markLocalActivity() {
+    this.lastActivityAt = performance.now();
+  }
+
+  updateClock() {
+    if (!this.timeValEl) return;
+    const C = this.client;
+    const now = performance.now();
+    const dt = Math.max(0, Math.min(2000, now - this.localClockAt));
+    this.localClockAt = now;
+    if (!C.state.stats?.completedAt && this.lastActivityAt > 0 && now - this.lastActivityAt < 60000) {
+      this.localClockMs += dt;
+    }
+    const ms = C.state.stats?.completedAt ? (C.state.stats.activeMs || 0) : this.localClockMs;
+    const txt = fmtTime(ms);
+    if (this.timeValEl.textContent !== txt) this.timeValEl.textContent = txt;
+  }
+
   updateTopbar() {
     const C = this.client, S = getSettings();
     if (!this.progressEl) return;
@@ -1561,16 +2365,18 @@ export class Game {
     const placed = C.geo.count - Object.keys(C.state.groups).length;
     this.progressEl.style.display = S.showProgress ? '' : 'none';
     this.timeEl.style.display = S.showTimer ? '' : 'none';
+    if (this.centerPill) this.centerPill.style.display = (S.showProgress || S.showTimer) ? '' : 'none';
     this.progressEl.innerHTML = '';
     this.progressEl.append(
       el('div', { class: 'pbar' }, el('div', { class: 'pbar-fill', style: { width: (p * 100).toFixed(1) + '%' } })),
       el('span', { class: 'hud-pct' }, `${Math.floor(p * 100)}%`),
-      el('span', { class: 'hud-count' }, `${C.geo.count} шт.`),
+      el('span', { class: 'hud-count' }, `${C.geo.count} pcs`),
     );
     const myPts = (C.state.stats.points || {})[C.me?.name || getSettings().nickname] || 0;
-    if (S.showPoints !== false) this.progressEl.append(el('span', { class: 'hud-points', 'data-tip': 'Очки: 10 за соединение, серия соединений подряд — больше' }, '★ ' + myPts));
-    this.progressEl.dataset.tip = `Соединено ${placed} из ${C.geo.count - 1}`;
-    this.timeEl.innerHTML = iconSvg('clock', 15) + '<span>' + fmtTime(C.state.stats.activeMs || 0) + '</span>';
+    if (S.showPoints !== false) this.progressEl.append(el('span', { class: 'hud-points', 'data-tip': 'Points: 10 per join, a streak of joins gives more' }, '★ ' + myPts));
+    this.progressEl.dataset.tip = `Joined ${placed} of ${C.geo.count - 1}`;
+    this.updateClock();
+    this.hud?.scheduleLayout();
   }
 
   updateBox() {
@@ -1606,13 +2412,13 @@ export class Game {
   }
 
   async renameRoom() {
-    const name = await promptBox('Название комнаты', this.client.state.name);
+    const name = await promptBox('Room name', this.client.state.name);
     if (name && name.trim()) this.client.send({ t: 'rename', name: name.trim() });
   }
 
   async exit(force = false) {
     if (!force && this.client.isHost && this.client.players.length > 1) {
-      if (!(await confirmBox('В комнате есть другие игроки. Если выйти, комната закроется и у них тоже. Выйти?', 'Выйти'))) return;
+      if (!(await confirmBox('There are other players in the room. If you leave, the room closes for them too. Leave?', 'Leave'))) return;
     }
     this.onExit?.();
   }

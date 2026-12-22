@@ -1,253 +1,202 @@
-# 🧩 Puzzle Room
+# Puzzle Room
 
-Приложение для ПК, которое делает пазлы из твоих картинок. Собирать можно одному или вместе с друзьями по локальной сети, в том числе через Radmin VPN, ZeroTier или Tailscale.
+Desktop jigsaw puzzle application for turning your own images into puzzles, solo or cooperatively over LAN, virtual LAN (Tailscale, ZeroTier, Radmin VPN), or Cloudflare Tunnel.
 
-Текущая версия: **0.9.0**. Windows, macOS, Linux.
+Current version: **0.9.0**. Runs on Windows, macOS, and Linux.
 
-**Языки:** English (по умолчанию), Українська, Русский. Язык переключается в списке комнат (справа вверху) или в «Мои настройки → Интерфейс», без перезапуска.
+**Languages:** English (default), Ukrainian, Russian. Switchable live in Settings -> General without restarting.
 
-> *English:* a desktop jigsaw puzzle app that turns your own pictures into puzzles, single-player or with friends over LAN / virtual LAN. The interface is in English by default; the docs below are in Russian.
+## Features
 
-## Что умеет
+### Puzzles & Cut Engine
+- **Custom images and exact piece counts.** Enter the desired piece count and the engine picks a grid and crop aspect ratio automatically, upscaling small images so pieces stay crisp.
+- **Continuous chaos slider:** smooth interpolation from Uniform through Classic, Lively, Chaotic, Wild, up to Absurd. Neighboring tabs never overlap even at maximum chaos because the untangler shrinks and shifts colliding tabs deterministically.
+- **Two-sided puzzles.** Attach a second image for the back side, with independent fit modes (`pad`, `crop`, `stretch`) and 90-degree rotation.
+- **Modes:** random 90-degree rotation, random face-down flipping, and **Fair Light** (isotropic edge shading so players cannot deduce orientation from directional highlights).
+- **Fair snapping.** Pieces snap only to true neighbors, never to a fixed board coordinate. Stacking protection blocks snapping inside piles of 5+ overlapping pieces while allowing 1-2 casual overlaps. Snap strength is configurable.
 
-**Пазл**
-- **Своя картинка и любое число кусочков.** Вводишь, сколько кусочков нужно, и движок сам подбирает сетку и обрезает картинку. Какую часть оставить, выбираешь рамкой. Маленькие картинки увеличиваются, чтобы кусочки оставались чёткими.
-- **Плавный ползунок резьбы**: от «Ровной» через «Безумную» до «Абсурда». Можно поставить любое значение между уровнями. Ключи соседних кусочков даже на максимуме не налезают друг на друга: генератор сам уменьшает и сдвигает те, что сталкиваются.
-- **Двусторонний пазл.** На обратную сторону можно поставить вторую картинку. Тогда рубашка тоже собирается, но в зеркальном виде.
-- **Режимы:** случайный поворот и случайный переворот рубашкой вверх. **«Честный свет»** убирает с кусочков блик, по которому можно угадать поворот.
-- **Честное прилипание.** Кусочек липнет только к соседу, никогда к «месту на столе». В куче (от 5 кусочков друг на друге) он не липнет, а один-два кусочка внахлёст склейке не мешают. Силу прилипания можно настроить.
+### Randomizer & Image Analysis
+- **Custom or Randomize.** Pick an exact piece count, or let the game roll the puzzle within a range using `Chill`, `Balanced`, or `Spicy` intensity.
+- **Roll anything that affects gameplay:** piece count, cut style and chaos, rotation, face-down pieces, table layout or Box Mode, and the helper preset. Each dimension can be toggled separately.
+- **Mystery mode:** the rolled setup stays hidden until the room is created.
+- **Smart image balance:** a local analyzer measures detail and flat/solid-colour areas (for example large white backgrounds) and caps the piece count so a random roll never gives you 1000 pieces of plain white.
+- **Random picture pool:** select several images in the Gallery and one of them is picked at random when the room is created.
 
-**Стол**
-- Стол большой, как на jiggie: примерно в 3,6 раза больше картинки по каждой стороне, так что места для раскладки много. В центре зона сборки. Вокруг неё раскладываются кусочки. Насколько ровно они лежат, задаёт ползунок «Раскладка»: от «Хаоса» до «Идеально».
-- **Коробка (по желанию).** Крышка с картинкой, внутри прозрачный пакет с настоящими кусочками. Кусочки в пакете того же размера, что и на столе при текущем зуме. **Клик по коробке открывает её, клик по пакету высыпает всё.** ПКМ по пакету даёт горсть или «высыпать и разложить», ещё горсть высыпает клавиша H.
-- **Мини-столы и под-столы любой вложенности.** Их можно открывать окнами, растягивать за любой край и разворачивать на весь экран. Слева выезжает панель со всем деревом столов.
-- **Карман (K).** Это личный мини-стол внизу экрана, который виден на любом столе. Чужие карманы трогать нельзя.
-- **Мини-карта (M).** Показывает весь стол. Кликом по ней можно перейти в нужное место.
-- **Лупа.** Пока держишь V, под курсором видно увеличенный участок.
-- **Сортировка:** автоматическая (края и середина, по цвету, по количеству ушек) и ручная (рамкой). Если повторить ту же авто-сортировку, например после переворота оставшихся кусочков, новые кусочки лягут на уже созданные столы, а не на новые.
-- **Два вида раскладки.** Пробел раскладывает выделенное ровной сеткой: кусочки плавно едут на места по очереди. Alt+Пробел и Shift+колесо раскидывают кучу хаотично, и она медленно расползается.
-- **Край стола.** Если тащить кусочки за край стола, они упираются в него всей пачкой и остаются там же после отпускания.
-- **Панели можно двигать.** Любую плашку на экране можно перетащить за «ручку» слева куда угодно, положение запоминается. Двойной клик по ручке возвращает плашку на место.
+### Helpers, Presets & Locked Rules
+- **Helper presets:** `Fair play` (no preview, ghost, highlights, or auto-sorting), `Normal`, `Assisted`, and `All helpers`. The default preset for new rooms is set in Settings -> General (`Fair play` by default).
+- **Lock rules for this room:** enabled automatically with `Fair play`. Once locked, disabled helpers and challenge modes (rotation, face-down pieces, pile protection, Fair Light, snap strength) cannot be relaxed mid-game, enforced by the host.
 
-**Профили, друзья и библиотека** (сделал Adamawdas)
-- **Профили.** У каждого профиля свои комнаты, имя, цвет, аватар, подпись, уровень и опыт, достижения, рамки, баннеры и титулы. Профили можно переключать, а также экспортировать и импортировать файлом `.prprofile` (целиком или выборочно, с комнатами и картинками).
-- **Друзья без сервера.** Обмен визитками по коду `PR1:…` или запрос в друзья прямо в общей комнате. К другу можно сохранить заметку и адрес для быстрого подключения.
-- **Библиотека пазлов в лобби.** Папки, статусы («В планах», «Собираю», «Отложен», «Собран», «Брошен»), закрепление, заметки, теги с поиском (`тег`, `-исключить`, `~или`, `маска*`), рейтинг контента с размытием превью (безопасный режим — Alt+H), сетка, компактный вид и список, сортировка, группировка и действия над несколькими комнатами сразу.
+### Gallery & Image Packs
+- **Personal image gallery** per profile, separate from your puzzle rooms. Import single files, whole folders as named packs, drag and drop, or paste from the clipboard.
+- **No duplicates:** every image is deduplicated by SHA-256.
+- **Automatic tags:** `meta:animated`, `meta:highres`, `meta:wide` and more from the image header, tags from file names and `.txt` / `.json` sidecar files, and optional Booru lookup by MD5.
+- **Gelbooru-style search** (`tag`, `-exclude`, `~or`, `mask*`), pack and rating filters, and a "not puzzled yet" filter that hides images you already used (on by default).
+- The gallery and packs are included in `.prprofile` profile export/import.
 
-**Звуки, музыка и очки**
-- **Звук на каждое действие выбираешь сам.** Взять, положить, соединение, поворот, переворот, сообщение в чате и финал: для каждого есть больше 20 вариантов (дерево, картон, фетр, маримба, ксилофон, калимба, стекло, пузырёк, монетка и другие), у каждого кнопка ▶ «послушать». Есть готовые наборы: «Дерево», «Тихий вечер», «Музыкальный», «Пузыри», «Игровой», «Щелчки».
-- **Фоновая музыка сочиняется на ходу**, поэтому каждый раз звучит немного по-новому и не надоедает. Стили: тихое пианино, эмбиент, музыкальная шкатулка, лоу-фай, дождь за окном, камин. Громкость и выключение в «Настройки → Звук».
-- **Очки за соединения**: 10 за каждое. Серия соединений подряд (меньше 15 секунд между ними) даёт множитель до ×2. Над кусочком всплывает «+10», общий счёт видно на верхней панели, в статистике и в итогах. Всплывающие «+10» и общий счёт выключаются отдельно.
-- **Проигрыватель комнаты — музыка за очки** (кнопка с нотой). На заработанные очки ставишь трек, и его слышат **все в комнате** одновременно, а громкость у каждого своя.
-  - Трек можно взять **файлом с компьютера** (mp3, ogg, wav, flac, m4a…, до 40 МБ): он передаётся остальным через комнату. Или поставить **по ссылке**: прямая ссылка на аудиофайл или интернет-радио. YouTube и Spotify так не работают, они не отдают сам файл.
-  - Есть очередь, пауза и «следующий трек». Управлять треком может хозяин или тот, кто его поставил.
-  - Цену трека хозяин задаёт в правилах комнаты (по умолчанию ★ 50, можно 0 — бесплатно). Право «Ставить музыку» выдаётся каждому игроку отдельно.
-  - Пока играет проигрыватель, фоновая музыка затихает (можно выключить).
-  - Трек по ссылке каждый игрок загружает сам, напрямую с того сайта, поэтому сайт видит его IP. Ставьте ссылки только на сайты, которым доверяете.
+### Table & Workspace
+- **Large workspace:** 3.6x the image size on each side with a central assembly guide and configurable initial layout order (from Chaos to Neat).
+- **Optional Box Mode:** animated box lid and translucent bag containing real pieces scaled to the current zoom. Click the box to open, click the bag to pour all pieces, or right-click / press `H` to pour a handful.
+- **Nested mini-tables:** unlimited hierarchy of sub-tables with floating resizable windows and a collapsible tree sidebar.
+- **Pocket (`K`):** personal mini-table docked at the bottom, visible across all tables and protected from other players.
+- **Minimap (`M`) & Magnifier (`V`):** full-table overview with click/drag navigation and a hold-to-zoom lens under the cursor.
+- **Auto-sorting & optimal arranging:** sort by edges/middle, dominant color (k-means in Lab space), or tab count. Press `Space` to arrange selected pieces/clusters with 2D bin packing and minimum-travel assignment; `Shift+Space` to pack; `Alt+Space` or `Shift+Wheel` to relax and spread piles.
+- **Movable HUD panels:** drag any floating bar by its left grip; double-click to reset. Each panel can be hidden in Settings, and the compact top-right bar keeps less used actions in a **More** menu.
+- **Zen mode (`F2`):** hides the whole interface so only the table remains.
+- **Selection & assembly frame styles:** 6 selection box styles (`Classic`, `Marching`, `Neon`, `Corners`, `Glass`, `Blueprint`), assembly guide sized exactly to the puzzle or slightly larger, several frame styles or none, and an optional "snap locked clusters to centre" helper for perfectionists.
 
-**Финал и видео**
-- Когда пазл собран, по картинке пробегает блик, а потом показывается окно со статистикой.
-- **Видео сборки** (кнопка с плёнкой). Хозяин комнаты записывает ходы, **но только в моменты, когда двигаются кусочки**: пока комната стоит без дела, ничего не пишется и место в видео не тратится. Видео делается прямо в приложении в MP4 или WebM. Можно выбрать длительность, разрешение до 4K, FPS, камеру (весь стол, зона сборки или «следить за сборкой») и подпись с прогрессом. Запись можно выключить в правилах комнаты. При сбросе комнаты она очищается.
+### Look & Feel
+- **Seam styles:** `Classic`, `Clean`, `Seamless`, `Groove`, `Cardboard`. Cut lines disappear automatically when the puzzle is complete (can be turned off).
+- **Highlights:** selection and drag highlight as one outer contour, every piece, or off. Hover highlight is off by default.
+- **No surprises while playing:** held pieces keep their size by default (optional enlarge), locked pieces keep their true colours (optional dimming), and loose pieces stay visible above large assembled sections.
+- **Table texture resolution:** `Auto` adds finer detail as you zoom in so the table never looks pixelated, or pick a fixed 512 / 1024 / 2048.
+- 9 theme presets and full colour, font, and UI scale customization.
 
-**Правила комнаты (читы)**
-Правила принадлежат комнате и действуют для всех игроков, а не для одного тебя. Их задают при создании комнаты (раздел «Правила комнаты») и меняют в игре кнопкой «Правила комнаты». Каждого помощника можно отключить отдельно: картинку-образец, подложку, подсветку краёв, мини-карту, лупу, авто-сортировку (по краям, по цвету, по форме), «Разложить ровно», «Высыпать и разложить». Ещё можно отключить закрепление, мультивыбор и рамку выделения, а сборку в куче разрешить. Кнопка «Честная игра» выключает всех помощников разом, кнопка «Разрешить всё» включает их обратно.
+### Profiles, Friends & Library
+- **Profiles:** isolated rooms and galleries, name, color, avatar, bio, XP and levels, 67 achievements, frames, banners, titles, and `.prprofile` binary archive export/import.
+- **Seasonal events:** 8 holidays (Winter Holidays, International Puzzle Day, Valentine's Days, Spring Bloom / Easter, April Fools' Day, Summer Solstice, Halloween, Friday the 13th) with bonus XP, a dismissible lobby banner, festive victory effects, and exclusive achievements and cosmetics.
+- **Mode achievements:** rewards for Fair play (including locked rules), rotation, flipping, double-sided puzzles, Mystery rolls, Box Mode, Zen mode, high chaos, speed, and co-op.
+- **Serverless friends:** exchange friend cards via `PR1:...` codes or send friend requests directly inside a multiplayer room.
+- **Lobby library:** folders, statuses (`Planned`, `Playing`, `On Hold`, `Completed`, `Dropped`), pinning, notes, Gelbooru-style tag search (`tag`, `-exclude`, `~or`, `mask*`), content ratings (`SFW`/`NSFW`/`NSFL`) with safe mode (`Alt+H`), grid/compact/list views, sorting, grouping, and batch edits. Completed puzzles are hidden from "All puzzles" by default.
 
-**Игроки и права**
-Хозяин отдельно для каждого игрока решает, что ему можно: двигать кусочки, закреплять, переворачивать, создавать столы, высыпать коробку, менять правила и писать в чат. Можно и выгнать игрока из комнаты. Права запоминаются по нику и проверяются на сервере хозяина.
+### Audio, Jukebox & Video Export
+- **Procedural sound effects:** 20+ WebAudio voices per action (pick, drop, snap, rotate, flip, chat, complete) plus presets, reverb, pitch variation, and stereo panning.
+- **Generative background music:** 6 WebAudio styles synthesized on the fly.
+- **Points & Room Jukebox:** earn points with streak combos on snaps and spend them to queue local audio files (up to 40 MB, streamed to peers) or direct audio/radio URLs.
+- **Timelapse video export:** records only active moves and renders MP4 or WebM locally via WebCodecs (`VideoEncoder`) up to 4K 60 FPS with selectable camera modes.
 
-**Настройки** («подкрутить всё на свете»)
-- **Темы и стол.** 9 тем; акцентный цвет, шрифт, масштаб интерфейса, скругления. 10 текстур стола, любой цвет стола и фона, сетка, виньетка, вид зоны сборки.
-- **Кусочки.** Свет, тень, фаска, контур, цвет и узор рубашки, вид выделения и его пульсация, подъём при перетаскивании, вспышка при склейке, затемнение закреплённых.
-- **Управление.** Порог начала перетаскивания, что делает колесо во время перетаскивания, способ брать кусочки. **Все клавиши можно переназначить.**
-- **Звук.** Громкость по каждому событию, эхо, разброс высоты, стерео, звон при большой склейке, звуки других игроков.
-- **Интерфейс.** Прозрачность и размер панелей, подсказки и их задержка, время показа уведомлений, ширина боковой панели и чата, затухание чата, мини-карта и лупа.
-- **Производительность.** Качество отрисовки, ограничение FPS, качество спрайтов, мип-уровни, размытие стекла.
+### Rendering & Performance
+- **WebGL2 GPU piece renderer (default):** renders all pieces directly from the single source image texture (+ optional back texture) with hardware mipmaps and analytic quadratic Bezier evaluation in the fragment shader - dramatically reducing RAM usage compared to baked sprite atlases while providing infinite zoom sharpness, analytic antialiasing, bevels, outlines, and shadows.
+- **Canvas 2D fallback:** selectable in Settings -> Performance for systems with problematic GPU drivers.
+- **O(1) spatial hash picking:** fast grid-accelerated hit-testing and box selection even on multi-thousand-piece boards.
 
-## Управление
+### Multiplayer, Rules & Security
+- **Authoritative host architecture:** the room always runs as a local WebSocket server (`RoomHost`) inside the host process. The host's UI connects via `127.0.0.1` using a per-session secret `localKey`; peers connect over LAN/VPN or Cloudflare Tunnel.
+- **Coalesced 50 Hz networking & backpressure:** high-frequency drags and cursors are coalesced at 50 Hz with per-client socket backpressure and targeted race recovery.
+- **Room rules & player permissions:** helper presets or individual helper toggles ("cheats") for everyone in the room, optional rule locking, and per-player permissions (move, lock, flip, tables, pour, rules, chat, music) or kicking players.
+- **Security:** Chromium `sandbox: true`, `contextIsolation: true`, `nodeIntegration: false`, strict CSP, text-only DOM insertion for user strings, message size and flood limits, and SHA-256 verification for `cloudflared`.
 
-Поворот всегда идёт ровными шагами по 90°: **клик ЛКМ по кусочку — влево, клик ПКМ — вправо** (или ← / →). Кусочек прилипает к соседу, только когда стоит так же, как он. Переворот рубашкой — отдельная вещь: клик по рубашке, F или Alt+клик. И поворот, и переворот анимируются плавно; несколько кусочков в руке поворачиваются каждый вокруг своего центра.
+## Default Controls
 
-
-| Что | Как |
+| Action | Input |
 |---|---|
-| Перенести кусочек / собранную часть | ЛКМ + тянуть |
-| Рамка выделения | ЛКМ по пустому месту (Shift — добавить к выделению) |
-| Двигать стол | ПКМ или колёсико + тянуть |
-| Двигать стол, не выпуская кусочек | держишь кусочек ЛКМ и тянешь с зажатой ПКМ (или колёсиком): стол едет, кусочек летит с курсором |
-| Меню для кусочков в руке | клик ПКМ, пока держишь: кусочки кладутся, открывается меню |
-| Кусочки в руке — ровной сеткой / обратно | Пробел / Shift+Пробел, пока держишь (плавно) |
-| Меню действий | ПКМ (клик) |
-| Добавить в выделение | Shift + клик |
-| Закрепить / открепить | Ctrl + клик или L |
-| Перевернуть | Клик по рубашке, Alt + клик или F |
-| Повернуть на 90° влево / вправо | клик ЛКМ / ПКМ по кусочку, ← / → |
-| Зум | Колесо (и пока держишь кусочек тоже), + / − |
-| Кучка плавно расползается / собирается плотнее | Shift + колесо (чем больше крутишь, тем дальше) |
-| Плавно раздвинуть / сдвинуть выделенные | Ctrl + колесо |
-| Разложить ровно (плавно, ряд за рядом) / в кучку / раскидать хаотично | Пробел / Shift+Пробел / Alt+Пробел |
-| Выделить всё / снять выделение | Ctrl + A / Esc |
-| Отменить | Ctrl + Z |
-| Весь стол / все кусочки | Home / End |
-| 9 частей стола | Q W E / A S D / Z X C |
-| Картинка / края / подложка | R (или P) / B / O |
-| Мини-карта / лупа (держать) / карман | M / V / K |
-| Панель столов, новый мини-стол, к родительскому | Tab, N, Backspace |
-| Перейти на стол / окном / отправить туда | 0…9 / Shift+1…9 / Alt+0…9 |
-| Высыпать горсть из коробки | H |
-| Чат, очистить чат | Enter, Delete |
-| Справка | F1 |
+| Move piece / cluster | LMB + drag |
+| Box selection | LMB on empty table (`Shift` to add) |
+| Pan table | RMB or MMB + drag |
+| Pan while holding pieces | Hold LMB on piece + drag with RMB / MMB |
+| Drop held pieces & open menu | RMB click while holding |
+| Arrange held pieces in grid / back | `Space` / `Shift+Space` while holding |
+| Context menu | RMB click |
+| Add/remove selection | `Shift+Click` |
+| Lock / unlock | `Ctrl+Click` or `L` |
+| Flip | Click face-down piece, `Alt+Click`, or `F` |
+| Rotate 90 deg CCW / CW | LMB / RMB click on piece, or `Left` / `Right` |
+| Zoom | Mouse wheel (also while dragging), `+` / `-` |
+| Relax / tighten pile | `Shift+Wheel` |
+| Spread / tighten selection | `Ctrl+Wheel` |
+| Align / gather / scatter selection | `Space` / `Shift+Space` / `Alt+Space` |
+| Select all / clear selection | `Ctrl+A` / `Esc` |
+| Undo | `Ctrl+Z` |
+| Fit board / fit all pieces | `Home` / `End` |
+| Jump to 9 table zones | `Q W E / A S D / Z X C` |
+| Preview / edges-only / ghost | `R` (or `P`) / `B` / `O` |
+| Minimap / magnifier (hold) / pocket | `M` / `V` / `K` |
+| Tables panel / new table / parent table | `Tab` / `N` / `Backspace` |
+| Switch table / open window / send to table | `0..9` / `Shift+1..9` / `Alt+0..9` |
+| Pour handful from box | `H` |
+| Chat / clear chat | `Enter` / `Delete` |
+| Zen mode (hide UI) | `F2` |
+| Help | `F1` |
 
-Это клавиши по умолчанию. Поменять их можно в **Настройки → Клавиши**, а справка (F1) всегда показывает текущие.
+All bindings can be customized in **Settings -> Keybindings**.
 
-## Игра с другом
+## Multiplayer Setup
 
-1. Открой комнату → кнопка **Игроки** (значок Wi-Fi) → **Открыть для сети**.
-2. Скопируй один из показанных адресов (например `26.12.34.56:47800`) и отправь другу.
-3. Друг в списке комнат жмёт **К другу** и вставляет адрес.
-4. В том же окне хозяин видит карточки игроков: там галочками выдаются права и есть кнопка «Выгнать».
+### LAN / Virtual LAN
+1. Open a room -> click **Players** (Wi-Fi icon) -> **Open to network**.
+2. Copy one of the listed addresses (for example `26.12.34.56:47800`) and send it to a friend.
+3. Your friend clicks **Join friend** in the lobby and pastes the address.
 
-Если вы не в одной домашней сети, поставьте оба Radmin VPN, ZeroTier или Tailscale и зайдите в одну сеть. Тогда используйте адрес с пометкой этой программы. При первом запуске Windows спросит про брандмауэр: нужно нажать «Разрешить». **Версии приложения у вас должны совпадать.**
+For players outside the same local network, use Tailscale, ZeroTier, or Radmin VPN so both machines share a virtual LAN. Both players must run matching protocol versions.
 
-## Игра через интернет без VPN (Cloudflare Tunnel)
+### Internet via Cloudflare Tunnel
+1. Open a room -> **Invite** -> **Open via link** (or **Create link**).
+2. Share the generated `https://....trycloudflare.com` URL with your friend.
+3. Your friend pastes the full URL into **Join friend**.
 
-Подходит, если вы в разных городах и не хотите ставить Radmin / ZeroTier. Роутер настраивать не нужно, порты дома не открываются, и другу ничего дополнительно ставить не нужно.
+The link remains active only while the room and tunnel stay open. Treat the link as private and stop the tunnel after playing.
 
-1. Хозяин открывает комнату → **Пригласить** → **Открыть по ссылке** (или **Создать ссылку**, если сеть уже открыта).
-2. Через несколько секунд появится ссылка вида `https://какие-то-слова.trycloudflare.com` и кнопка **Копировать**.
-3. Хозяин отправляет эту ссылку другу. Друг жмёт **К другу** и вставляет её целиком.
+## Data Storage
 
-Ссылка работает, пока открыта комната (или пока не нажата кнопка **Остановить**); при каждом новом запуске она другая. `cloudflared` встроен в сборку (а если запускать из исходников без него — скачается автоматически один раз).
-
-При желании туннель можно поднять и вручную: открыть порт в комнате и выполнить `cloudflared tunnel --url http://localhost:47800`.
-
-## Безопасность
-
-- Приложение никуда не подключается само: нет центрального сервера, поиска игроков и автоподключения. Комната слушает сеть только после кнопки «Открыть для сети», а после закрытия комнаты порт закрывается.
-- Интерфейс работает в песочнице Chromium (`sandbox`, `contextIsolation`, без доступа к Node.js) и под CSP. Ники, чат и названия вставляются как текст, а не как HTML.
-- Сервер комнаты принимает только игровые команды, проверяет права игрока и все пересылаемые данные. Большие сообщения (больше 8 МБ) и флуд отбрасываются, флудера отключает. Столов в комнате может быть не больше 400.
-- Свой интерфейс хозяина подключается к комнате по секретному ключу. Сайт в браузере или другая программа на том же компьютере не может войти с правами хозяина.
-- Встроенный `cloudflared` для кнопки «Создать ссылку» закреплён на версии 2026.12.2. После скачивания он сверяется с контрольной суммой из официальных release notes Cloudflare, а подменённый файл не запустится.
-- Electron обновлён до актуальной версии 45. Чтобы получать исправления безопасности Chromium, обновляйте приложение.
-- Через туннель или проброс порта в комнату попадёт любой, у кого есть адрес. Давайте ссылку только друзьям и закрывайте туннель после игры.
-
-## Windows: портативный архив
-
-Скачай `PuzzleRoom-0.9.0-portable-win-x64.zip` и распакуй куда угодно. Внутри будет папка `PuzzleRoom`, в ней нужно запустить `Puzzle Room.exe`. Ничего не устанавливается и ничего не распаковывается во временную папку.
-
-Рядом с exe лежит файл `portable.txt`. Пока он там, **все комнаты, картинки, записи ходов и настройки хранятся в папке `data` рядом с программой**, и всю папку можно переносить или копировать на флешку. Обновиться просто: распакуй новую версию и перенеси в неё старую папку `data`.
-
-Сборка не подписана, поэтому Windows может показать «Windows защитил ваш компьютер». Нажми «Подробнее» → «Выполнить в любом случае».
-
-## Где хранятся комнаты
-
-| Как запущено | Где лежат данные |
+| Launch mode | Data directory |
 |---|---|
-| Портативный архив Windows (есть `portable.txt`) | `PuzzleRoom\data\` рядом с exe |
-| Windows без `portable.txt` | `%APPDATA%\Puzzle Room\` |
+| Windows portable (`portable.txt` next to exe) | `PuzzleRoom\data\` |
+| Windows standard | `%APPDATA%\Puzzle Room\` |
 | macOS | `~/Library/Application Support/Puzzle Room/` |
 | Linux | `~/.config/Puzzle Room/` |
-| `npm start` из исходников | то же, что для системы выше (`Puzzle Room` или `puzzle-room`) |
 
-У каждого профиля свои комнаты: `profiles/<id профиля>/rooms/<id комнаты>/`. Комнаты из версий до 0.8 при первом запуске сами переезжают в первый профиль. Аватары лежат в `profiles/avatars/`, список профилей в `profiles/profiles.json`. В папке одной комнаты лежат `state.json` (раскладка), `image.*` (картинка), `thumb.jpg` (обложка), а ещё `back.jpg` (обратная сторона, если пазл двусторонний) и `timeline.jsonl` (записанные ходы для видео). Настройки интерфейса хранятся в данных браузерной части в той же папке. Открыть папку можно ссылкой «папка с данными» внизу списка комнат.
+Each profile has isolated storage under `profiles/<profileId>/`:
 
-## Запуск из исходников (Windows / macOS / Linux)
+- `rooms/<roomId>/` contains `state.json`, `image.*`, `thumb.jpg`, optional `back.jpg`, and `timeline.jsonl`.
+- `gallery/` contains `index.json` (tags, packs, ratings, used history), `files/`, and `thumbs/`.
 
-Нужен [Node.js](https://nodejs.org) 20 или новее.
+Open the data folder with the **data folder** link at the bottom of the lobby.
+
+## Running From Source
+
+Requires Node.js 20+.
 
 ```bash
-git clone https://github.com/Bulkog/puzzle-room.git
-cd puzzle-room
 npm install
 npm start
 ```
 
-Чтобы обновиться: `git pull`, потом `npm install` и `npm start`.
-
 ## Nix / NixOS
 
-Поддерживаются `x86_64-linux`, `aarch64-linux` и `aarch64-darwin` (на Linux автоматически работают Wayland и X11).
-
-Запустить без установки:
+Supports `x86_64-linux`, `aarch64-linux`, and `aarch64-darwin`.
 
 ```bash
-nix run github:Bulkog/puzzle-room
+nix develop
+npm test
+electron .
 ```
 
-Подключить в NixOS flake:
-
-```nix
-{
-  inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    puzzle-room = {
-      url = "github:Bulkog/puzzle-room";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
-  };
-
-  outputs = { nixpkgs, puzzle-room, ... }: {
-    nixosConfigurations.my-host = nixpkgs.lib.nixosSystem {
-      system = "x86_64-linux"; # или aarch64-linux
-      modules = [
-        puzzle-room.nixosModules.default
-        {
-          programs.puzzle-room = {
-            enable = true;
-            openFirewall = true; # опционально: открыть порт 47800/tcp для игры по сети
-          };
-        }
-      ];
-    };
-  };
-}
-```
-
-Также доступны `packages.<system>.default`, `overlays.default` и `devShells.<system>.default` (`nix develop`).
-
-## Сборка под macOS
+To build or run straight from a working tree that contains new files not yet tracked by git, use the `path:` form so Nix sees them:
 
 ```bash
-git clone https://github.com/Bulkog/puzzle-room.git
-cd puzzle-room
-npm install
-npm run dist:mac
+nix run path:.
+nix build path:. --no-link   # also runs the unit tests
 ```
 
-Готовый `.dmg` появится в папке `dist/`. Собирать нужно на самом маке. Приложение не подписано, поэтому мак может написать, что оно «повреждено». Тогда один раз выполни:
+The flake exposes `packages.<system>.default`, `devShells.<system>.default`, `overlays.default`, and `nixosModules.default` (`programs.puzzle-room.enable` / `openFirewall`).
+
+## Building Releases
+
+```bash
+npm run dist:win     # Windows portable .zip (dist/)
+npm run dist:mac     # macOS .dmg
+npm run dist:linux   # Linux .AppImage
+```
+
+On macOS, unsigned local builds may require clearing the quarantine attribute once:
 
 ```bash
 xattr -cr "/Applications/Puzzle Room.app"
 ```
 
-После этого открой приложение через ПКМ → «Открыть».
-
-> AppImage — это формат для **Linux**, на macOS он не запускается.
-
-## Все команды сборки
+## Testing
 
 ```bash
-npm run dist:win     # Windows: портативный .zip (папка dist/)
-npm run dist:win-exe # Windows: один .exe (распаковывается во временную папку при каждом запуске — не рекомендуется)
-npm run dist:mac     # macOS: .dmg
-npm run dist:linux   # Linux: .AppImage
+npm test                                                                     # Unit tests (geometry, room logic and rule locks, profiles, achievements, holidays, library, gallery, image analysis, i18n, curves, spatial grid, sorting, host)
+xvfb-run ./node_modules/.bin/electron --no-sandbox test/e2e.mjs <img> <dir>  # End-to-end Electron test with screenshots
 ```
 
-## Тесты
+## Project Layout
 
-```bash
-npm test                                                     # логика прилипания, кучи, поворотов, захвата
-xvfb-run ./node_modules/.bin/electron --no-sandbox test/e2e.mjs <картинка.jpg> <папка>   # сквозной тест интерфейса (Linux)
+```text
+src/shared/     Pure JS logic shared by host and renderer (RNG, geometry, room rules, library, gallery, profiles, holidays, image analysis)
+src/main/       Electron main process (window, IPC, room/profile/gallery storage, RoomHost WebSocket server, jukebox, tunnel)
+src/renderer/   Browser renderer (lobby, gallery, WebGL2 + Canvas 2D views, spatial grid, sorting, audio, video, UI)
+test/           Unit and E2E test suites
 ```
 
-Сквозной тест проходит по приложению целиком. Он создаёт комнаты, двигает и склеивает кусочки, проверяет рамку, сортировку, окна, темы, перетаскивание панелей, правила, карман, мини-карту, лупу и переназначение клавиш. Ещё он собирает видео, проверяет языки, подключает второго игрока с правами, проверяет защиту от входа без ключа и от флуда и открывает коробку. Скриншоты каждого шага сохраняются в указанную папку.
-
-## Устройство проекта
-
-```
-src/shared/     геометрия нарезки, логика комнаты, прилипания и правил (общая для сервера и клиента)
-src/main/       главный процесс Electron: окна, хранение комнат, сетевой сервер комнаты, запись ходов
-src/renderer/   интерфейс: лобби, стол, мини-столы, карман, мини-карта, сортировка, звуки, видео
-test/           тесты
-```
-
-Комната всегда работает как маленький сервер (WebSocket) внутри приложения хозяина. Свой интерфейс подключается к нему через 127.0.0.1, друзья подключаются по сети. Хозяин хранит главную копию состояния и проверяет права, поэтому у всех всё одинаково.
+See `AGENTS.md` for a detailed file map and architecture invariants.

@@ -1,4 +1,4 @@
-// Проигрыватель комнаты: ставишь трек за очки — слышат все в комнате, громкость у каждого своя.
+// Проигрыватель комнаты: ставишь трек за очки - слышат все в комнате, громкость у каждого своя.
 import { el, toast, fmtTime } from './ui.js';
 import { getSettings, setSettings, onSettings } from './settings.js';
 import { iconSvg } from './icons.js';
@@ -52,7 +52,7 @@ export class Jukebox {
     this.audio.addEventListener('error', () => {
       const cur = this.cur;
       if (!cur || !this.audio.src) return;
-      toast(t('Не удалось включить трек: ') + cur.title, 'warn', 4000);
+      toast(t('Could not play track: ') + cur.title, 'warn', 4000);
       // у хозяина битый трек сам пропускается, чтобы очередь не застряла
       if (this.C.isHost) setTimeout(() => { if (this.cur?.id === cur.id) this.C.send({ t: 'jbEnded', id: cur.id }); }, 1500);
     });
@@ -104,7 +104,7 @@ export class Jukebox {
       let src;
       if (cur.kind === 'file') {
         src = this.blobs.get(cur.mid);
-        if (!src) { this.request(cur.mid); this.render(); return; } // догрузится — вызовем sync ещё раз
+        if (!src) { this.request(cur.mid); this.render(); return; } // догрузится - вызовем sync ещё раз
       } else src = cur.url;
       this.audio.src = src;
       this.audio.load();
@@ -145,7 +145,7 @@ export class Jukebox {
   onMediaData(m) {
     const L = this.loading.get(m.mid);
     if (!L) return;
-    if (m.error) { this.loading.delete(m.mid); toast(t('Не удалось загрузить трек'), 'warn'); return; }
+    if (m.error) { this.loading.delete(m.mid); toast(t('Couldn\'t load the track'), 'warn'); return; }
     L.n = m.n; L.parts[m.i] = fromB64(m.data); L.got++;
     if (L.got % 8 === 0) this.render();
     if (L.got < L.n) return;
@@ -159,17 +159,17 @@ export class Jukebox {
   // ---------- добавить трек ----------
   async addFile(file) {
     if (!file) return;
-    if (!/^audio\//.test(file.type || '') && !/\.(mp3|ogg|oga|wav|flac|m4a|aac|opus|webm)$/i.test(file.name)) { toast(t('Это не аудиофайл'), 'warn'); return; }
-    if (file.size > MAX_BYTES) { toast(t('Файл больше 40 МБ'), 'warn'); return; }
-    if (this.balance() < this.price) { toast(t(`Не хватает очков: нужно ${this.price}, у тебя ${this.balance()}`), 'warn', 3500); return; }
-    if (this.upload) { toast(t('Подожди, предыдущий трек ещё загружается'), 'info'); return; }
+    if (!/^audio\//.test(file.type || '') && !/\.(mp3|ogg|oga|wav|flac|m4a|aac|opus|webm)$/i.test(file.name)) { toast(t('That\'s not an audio file'), 'warn'); return; }
+    if (file.size > MAX_BYTES) { toast(t('The file is bigger than 40 MB'), 'warn'); return; }
+    if (this.balance() < this.price) { toast(t(`Not enough points: ${this.price} needed, you have ${this.balance()}`), 'warn', 3500); return; }
+    if (this.upload) { toast(t('Wait, the previous track is still uploading'), 'info'); return; }
     const title = file.name.replace(/\.[a-z0-9]+$/i, '').slice(0, 120);
     const mime = file.type || 'audio/mpeg';
     const ack = await this.C.request({ t: 'mediaBegin', size: file.size, mime, title }, 'mediaAck');
-    if (!ack) { toast(t('Нет ответа от хозяина комнаты'), 'warn'); return; }
+    if (!ack) { toast(t('No answer from the host'), 'warn'); return; }
     if (ack.error) { toast(t(ack.error), 'warn', 3500); return; }
     const data = new Uint8Array(await file.arrayBuffer());
-    this.blobs.set(ack.mid, URL.createObjectURL(new Blob([data], { type: mime }))); // себе — сразу из памяти
+    this.blobs.set(ack.mid, URL.createObjectURL(new Blob([data], { type: mime }))); // себе - сразу из памяти
     this.upload = { title, done: 0, total: data.length };
     this.render();
     try {
@@ -188,8 +188,8 @@ export class Jukebox {
 
   addUrl(url, title = '') {
     url = String(url || '').trim();
-    if (!/^https?:\/\//i.test(url)) { toast(t('Ссылка должна начинаться с http:// или https://'), 'warn'); return false; }
-    if (this.balance() < this.price) { toast(t(`Не хватает очков: нужно ${this.price}, у тебя ${this.balance()}`), 'warn', 3500); return false; }
+    if (!/^https?:\/\//i.test(url)) { toast(t('The link must start with http:// or https://'), 'warn'); return false; }
+    if (this.balance() < this.price) { toast(t(`Not enough points: ${this.price} needed, you have ${this.balance()}`), 'warn', 3500); return false; }
     this.C.send({ t: 'jbAddUrl', url, title });
     return true;
   }
@@ -201,16 +201,16 @@ export class Jukebox {
     if (this.upload) {
       const p = this.upload.done / this.upload.total;
       this.progFill.style.width = (p * 100).toFixed(1) + '%';
-      this.progText.textContent = t(`Отправляю: ${Math.round(p * 100)}%`);
+      this.progText.textContent = t(`Uploading: ${Math.round(p * 100)}%`);
       return;
     }
     if (!cur) { this.progFill.style.width = '0%'; this.progText.textContent = ''; return; }
     const L = cur.mid && this.loading.get(cur.mid);
-    if (L && L.n) { this.progFill.style.width = (L.got / L.n * 100) + '%'; this.progText.textContent = t(`Загружаю: ${Math.round(L.got / L.n * 100)}%`); return; }
+    if (L && L.n) { this.progFill.style.width = (L.got / L.n * 100) + '%'; this.progText.textContent = t(`Loading: ${Math.round(L.got / L.n * 100)}%`); return; }
     if (Number.isFinite(a.duration) && a.duration > 0) {
       this.progFill.style.width = (a.currentTime / a.duration * 100).toFixed(1) + '%';
       this.progText.textContent = `${fmtTime(a.currentTime * 1000)} / ${fmtTime(a.duration * 1000)}`;
-    } else { this.progFill.style.width = '100%'; this.progText.textContent = cur.kind === 'url' ? t('прямой эфир') : ''; }
+    } else { this.progFill.style.width = '100%'; this.progText.textContent = cur.kind === 'url' ? t('live') : ''; }
   }
 
   render() {
@@ -224,46 +224,46 @@ export class Jukebox {
     const vol = el('input', { type: 'range', min: 0, max: 1, step: 0.02, value: S.jukeboxVolume ?? 0.7, class: 'jb-vol' });
     vol.addEventListener('input', () => setSettings({ jukeboxVolume: +vol.value, jukeboxMute: false }));
     const head = el('div', { class: 'jb-head' },
-      el('span', { class: 'jb-icon', html: iconSvg('music', 16) }), el('b', {}, 'Проигрыватель комнаты'),
+      el('span', { class: 'jb-icon', html: iconSvg('music', 16) }), el('b', {}, 'Room player'),
       el('span', { class: 'tb-spacer' }),
-      btn(S.jukeboxMute ? 'mute' : 'sound', S.jukeboxMute ? 'Включить звук' : 'Выключить звук у себя', () => setSettings({ jukeboxMute: !getSettings().jukeboxMute }) || this.render()),
+      btn(S.jukeboxMute ? 'mute' : 'sound', S.jukeboxMute ? 'Unmute' : 'Mute for me', () => setSettings({ jukeboxMute: !getSettings().jukeboxMute }) || this.render()),
       vol,
-      btn('close', 'Свернуть', () => this.toggle(false)));
+      btn('close', 'Collapse', () => this.toggle(false)));
 
     const now = cur
       ? el('div', { class: 'jb-now' },
         el('div', { class: 'jb-title', 'data-notr': '', title: cur.title }, cur.title),
-        el('div', { class: 'jb-by' }, el('span', {}, 'поставил(а) '), el('span', { 'data-notr': '' }, cur.by), cur.kind === 'url' ? el('span', {}, ' · ссылка') : null),
+        el('div', { class: 'jb-by' }, el('span', {}, 'queued by '), el('span', { 'data-notr': '' }, cur.by), cur.kind === 'url' ? el('span', {}, ' · link') : null),
         el('div', { class: 'jb-row' }, this.progEl, this.progText,
-          this.canControl(cur) ? btn(cur.paused ? 'play' : 'pause', cur.paused ? 'Продолжить' : 'Пауза', () => C.send({ t: 'jbPause', paused: !cur.paused })) : null,
-          this.canControl(cur) ? btn('next', 'Следующий трек', () => C.send({ t: 'jbSkip' })) : null))
-      : el('div', { class: 'jb-now sp-muted' }, 'Сейчас ничего не играет. Поставь трек — его услышат все в комнате.');
+          this.canControl(cur) ? btn(cur.paused ? 'play' : 'pause', cur.paused ? 'Resume' : 'Pause', () => C.send({ t: 'jbPause', paused: !cur.paused })) : null,
+          this.canControl(cur) ? btn('next', 'Next track', () => C.send({ t: 'jbSkip' })) : null))
+      : el('div', { class: 'jb-now sp-muted' }, 'Nothing is playing. Queue a track and everyone in the room will hear it.');
 
     const queue = this.J.queue.length
-      ? el('div', { class: 'jb-queue' }, el('div', { class: 'jb-sub' }, 'Дальше'),
+      ? el('div', { class: 'jb-queue' }, el('div', { class: 'jb-sub' }, 'Up next'),
         ...this.J.queue.map((tr, i) => el('div', { class: 'jb-item' },
           el('span', { class: 'jb-n' }, i + 1 + '.'),
           el('span', { class: 'jb-qt', 'data-notr': '' }, tr.title),
           el('span', { class: 'jb-by', 'data-notr': '' }, tr.by),
-          this.canControl(tr) ? btn('close', 'Убрать из очереди', () => C.send({ t: 'jbRemove', id: tr.id })) : null)))
+          this.canControl(tr) ? btn('close', 'Remove from queue', () => C.send({ t: 'jbRemove', id: tr.id })) : null)))
       : null;
 
     const bal = this.balance(), price = this.price;
     const file = el('input', { type: 'file', accept: 'audio/*,.mp3,.ogg,.wav,.flac,.m4a,.opus', style: { display: 'none' } });
     file.addEventListener('change', () => { this.addFile(file.files[0]); file.value = ''; });
-    const urlIn = el('input', { class: 'input small', placeholder: 'https://… ссылка на mp3 или радио' });
+    const urlIn = el('input', { class: 'input small', placeholder: 'https://… link to an mp3 or radio' });
     const add = el('div', { class: 'jb-add' },
       el('div', { class: 'jb-sub' },
-        el('span', {}, price ? `Поставить трек — ★ ${price}` : 'Поставить трек — бесплатно'),
-        el('span', { class: 'jb-bal' + (bal < price ? ' low' : '') }, `у тебя ★ ${bal}`)),
+        el('span', {}, price ? `Queue a track - ★ ${price}` : 'Queue a track - free'),
+        el('span', { class: 'jb-bal' + (bal < price ? ' low' : '') }, `you have ★ ${bal}`)),
       el('div', { class: 'jb-row' },
-        el('button', { class: 'btn small', disabled: !C.can('music'), onclick: () => file.click(), html: iconSvg('add', 15) + '<span>Файл с компьютера</span>' }),
+        el('button', { class: 'btn small', disabled: !C.can('music'), onclick: () => file.click(), html: iconSvg('add', 15) + '<span>File from computer</span>' }),
         file),
       el('div', { class: 'jb-row' }, urlIn,
-        el('button', { class: 'btn small', disabled: !C.can('music'), onclick: () => { if (this.addUrl(urlIn.value)) urlIn.value = ''; } }, 'Поставить')),
+        el('button', { class: 'btn small', disabled: !C.can('music'), onclick: () => { if (this.addUrl(urlIn.value)) urlIn.value = ''; } }, 'Queue')),
       el('div', { class: 'set-hint' }, C.can('music')
-        ? 'Ссылка должна вести прямо на аудиофайл или интернет-радио (mp3, ogg, m4a…). YouTube и Spotify так не работают.'
-        : 'Хозяин запретил тебе ставить музыку'));
+        ? 'The link must point straight to an audio file or internet radio (mp3, ogg, m4a…). YouTube and Spotify links won\'t work.'
+        : 'The host doesn\'t allow you to queue music'));
     this.body.replaceChildren(head, now, queue || '', add);
     this.renderProgress();
     this.game.hud?.layout(); // высота панели могла измениться

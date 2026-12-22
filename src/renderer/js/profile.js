@@ -9,6 +9,7 @@ import { getSettings, setSettings } from './settings.js';
 import { el } from './ui.js';
 import { iconSvg } from './icons.js';
 import { sfx } from './sound.js';
+import { platform } from './platform.js';
 
 let state = null;
 const listeners = new Set();
@@ -90,7 +91,7 @@ async function prepareCardAvatar(profileId, dataUrl) {
       }
     }
   } catch (e) {
-    console.warn('Не удалось сжать аватар для визитки:', e);
+    console.warn('Failed to compress avatar for profile card:', e);
   }
   cardAvatarCache.delete(profileId);
   return null;
@@ -102,15 +103,15 @@ async function refreshAllCardAvatars() {
 }
 
 export async function initProfiles() {
-  state = await window.api.getProfiles();
+  state = await platform.getProfiles();
   const active = getProfile();
   if (active?._fresh) {
     const S = getSettings();
-    if (S.nickname && S.nickname !== 'Игрок') active.name = S.nickname.slice(0, 24);
+    if (S.nickname && S.nickname !== 'Player') active.name = S.nickname.slice(0, 24);
     if (S.color) active.color = S.color;
     delete active._fresh;
     const { avatarData: _av, ...payload } = active;
-    const saved = await window.api.saveProfile(payload);
+    const saved = await platform.saveProfile(payload);
     replaceProfileInState(saved);
   }
   syncSettingsFromProfile(getProfile());
@@ -135,10 +136,10 @@ export async function flushProfile() {
       const cur = getProfile();
       if (!cur) return;
       const { avatarData: _av, ...payload } = cur;
-      const saved = await window.api.saveProfile(payload);
+      const saved = await platform.saveProfile(payload);
       if (saved && cur.id === saved.id) cur.avatarData = saved.avatarData ?? cur.avatarData;
     } catch (e) {
-      console.error('Ошибка сохранения профиля:', e);
+      console.error('Failed to save profile:', e);
     }
   };
   savingPromise = (savingPromise || Promise.resolve()).then(run);
@@ -148,7 +149,7 @@ export async function flushProfile() {
 
 export async function switchProfile(id) {
   await flushProfile();
-  state = await window.api.switchProfile(id);
+  state = await platform.switchProfile(id);
   syncSettingsFromProfile(getProfile());
   await refreshAllCardAvatars();
   emit('switch');
@@ -157,7 +158,7 @@ export async function switchProfile(id) {
 
 export async function createProfile(opts) {
   await flushProfile();
-  state = await window.api.createProfile(opts);
+  state = await platform.createProfile(opts);
   syncSettingsFromProfile(getProfile());
   await refreshAllCardAvatars();
   emit('switch');
@@ -166,7 +167,7 @@ export async function createProfile(opts) {
 
 export async function deleteProfile(id) {
   await flushProfile();
-  state = await window.api.deleteProfile(id);
+  state = await platform.deleteProfile(id);
   syncSettingsFromProfile(getProfile());
   await refreshAllCardAvatars();
   emit('switch');
@@ -175,21 +176,21 @@ export async function deleteProfile(id) {
 
 export async function getExportInfo(id) {
   await flushProfile();
-  return window.api.getProfileExportInfo(id);
+  return platform.getProfileExportInfo(id);
 }
 
 export async function exportProfileToFile(id, opts) {
   await flushProfile();
-  return window.api.exportProfile(id, opts);
+  return platform.exportProfile(id, opts);
 }
 
 export async function pickImportProfile() {
-  return window.api.pickProfileImport();
+  return platform.pickProfileImport();
 }
 
 export async function importProfileFromToken(token, opts) {
   await flushProfile();
-  const res = await window.api.importProfile(token, opts);
+  const res = await platform.importProfile(token, opts);
   state = res.state;
   syncSettingsFromProfile(getProfile());
   await refreshAllCardAvatars();
@@ -218,7 +219,7 @@ export async function saveAvatar(dataUrl, { client = null } = {}) {
   const p = getProfile();
   if (!p) return null;
   await flushProfile();
-  const saved = await window.api.saveProfileAvatar(p.id, dataUrl);
+  const saved = await platform.saveProfileAvatar(p.id, dataUrl);
   replaceProfileInState(saved);
   await prepareCardAvatar(p.id, saved?.avatarData || null);
   const updated = getProfile();
@@ -354,12 +355,12 @@ export function getMyFriendCode(address = '') {
 
 export async function importFriendCode(code) {
   const p = getProfile();
-  if (!p) return { ok: false, error: 'Профиль не загружен' };
+  if (!p) return { ok: false, error: 'Profile not loaded' };
   const decoded = decodeFriendCode(code);
-  if (!decoded) return { ok: false, error: 'Неверный код визитки' };
-  if (decoded.card.uid === p.id) return { ok: false, error: 'Это твоя собственная визитка' };
+  if (!decoded) return { ok: false, error: 'Invalid card code' };
+  if (decoded.card.uid === p.id) return { ok: false, error: 'That\'s your own card' };
   const res = await addOrUpdateFriend(decoded.card, { address: decoded.address });
-  if (!res) return { ok: false, error: 'Не удалось добавить друга' };
+  if (!res) return { ok: false, error: 'Couldn\'t add friend' };
   return { ok: true, friend: res.friend, added: res.added };
 }
 
@@ -378,9 +379,9 @@ function ensureToastBox() {
 
 function unlockedRewardsForLevel(level) {
   const out = [];
-  for (const f of FRAMES) if (f.unlock?.type === 'level' && f.unlock.value === level) out.push({ kind: 'Рамка', name: f.name });
-  for (const b of BANNERS) if (b.unlock?.type === 'level' && b.unlock.value === level) out.push({ kind: 'Баннер', name: b.name });
-  for (const t of TITLES) if (t.unlock?.type === 'level' && t.unlock.value === level) out.push({ kind: 'Титул', name: t.name });
+  for (const f of FRAMES) if (f.unlock?.type === 'level' && f.unlock.value === level) out.push({ kind: 'Frame', name: f.name });
+  for (const b of BANNERS) if (b.unlock?.type === 'level' && b.unlock.value === level) out.push({ kind: 'Banner', name: b.name });
+  for (const t of TITLES) if (t.unlock?.type === 'level' && t.unlock.value === level) out.push({ kind: 'Title', name: t.name });
   return out;
 }
 
@@ -408,7 +409,7 @@ function showOneToast(item) {
       el('div', { class: 'ach-toast-icon', html: iconSvg(a.icon || 'trophy', 22) }),
       el('div', { class: 'ach-toast-body' },
         el('div', { class: 'ach-toast-kicker' },
-          el('span', {}, a.secret ? 'Секретное достижение' : 'Достижение получено'),
+          el('span', {}, a.secret ? 'Secret achievement' : 'Achievement unlocked'),
           el('span', { class: 'ach-toast-xp' }, `+${a.xp || rar.xp} XP`)),
         el('div', { class: 'ach-toast-title' }, a.name),
         el('div', { class: 'ach-toast-desc' }, a.desc)),
@@ -419,13 +420,13 @@ function showOneToast(item) {
     node = el('div', { class: 'ach-toast level-up' },
       el('div', { class: 'ach-toast-icon', html: iconSvg('crown', 22) }),
       el('div', { class: 'ach-toast-body' },
-        el('div', { class: 'ach-toast-kicker' }, el('span', {}, 'Новый уровень!')),
-        el('div', { class: 'ach-toast-title' }, `Уровень ${item.level}`),
+        el('div', { class: 'ach-toast-kicker' }, el('span', {}, 'Level up!')),
+        el('div', { class: 'ach-toast-title' }, `Level ${item.level}`),
         rewards.length
           ? el('div', { class: 'ach-toast-desc' },
-              el('span', {}, 'Открыто: '),
+              el('span', {}, 'Unlocked: '),
               ...rewards.flatMap((r, i) => [i ? ', ' : null, el('span', {}, r.name)]))
-          : el('div', { class: 'ach-toast-desc' }, 'Продолжай собирать пазлы!')),
+          : el('div', { class: 'ach-toast-desc' }, 'Keep assembling puzzles!')),
     );
   } else if (item.kind === 'remoteAch') {
     const a = ACH_MAP[item.achId];
@@ -436,7 +437,7 @@ function showOneToast(item) {
       el('div', { class: 'ach-toast-body' },
         el('div', { class: 'ach-toast-kicker' },
           el('span', { 'data-notr': '', style: { color: item.color || 'var(--accent2)' } }, item.from),
-          el('span', {}, 'получил достижение')),
+          el('span', {}, 'unlocked an achievement')),
         el('div', { class: 'ach-toast-title' }, a.name)),
     );
   }

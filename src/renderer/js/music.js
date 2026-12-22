@@ -3,13 +3,13 @@ import { getSettings, onSettings } from './settings.js';
 import { audioNodes } from './sound.js';
 
 export const MUSIC_STYLES = {
-  off: 'Выключена',
-  piano: 'Тихое пианино',
-  ambient: 'Эмбиент',
-  musicbox: 'Музыкальная шкатулка',
-  lofi: 'Лоу-фай',
-  rain: 'Дождь за окном',
-  fire: 'Камин',
+  off: 'Off',
+  piano: 'Quiet piano',
+  ambient: 'Ambient',
+  musicbox: 'Music box',
+  lofi: 'Lo-fi',
+  rain: 'Rain outside',
+  fire: 'Fireplace',
 };
 
 const midi = (m) => 440 * Math.pow(2, (m - 69) / 12);
@@ -44,7 +44,7 @@ class Music {
 
   level() { const S = getSettings(); return this.ducked ? 0.0001 : (S.musicVolume ?? 0.35) * 0.5; }
 
-  // пока играет проигрыватель комнаты — фоновая музыка затихает
+  // пока играет проигрыватель комнаты - фоновая музыка затихает
   duck(v) {
     if (!!v === !!this.ducked) return;
     this.ducked = !!v;
