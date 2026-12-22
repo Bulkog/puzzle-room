@@ -466,7 +466,7 @@ export class Lobby {
     const S = getSettings();
     const name = p?.name || S.nickname || 'Player';
     this.profile.innerHTML = '';
-    const nameSpan = el('span', name === 'Player' ? {} : { 'data-notr': '' }, name);
+    const nameSpan = el('span', { class: 'profile-name', ...(name === 'Player' ? {} : { 'data-notr': '' }) }, name);
     if (p) {
       this.profile.append(renderAvatar(p, { size: 30, showLevel: true }), nameSpan);
     } else {

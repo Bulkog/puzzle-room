@@ -30,8 +30,12 @@ import android.window.OnBackInvokedDispatcher;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.InetAddress;
 import java.net.URL;
@@ -41,19 +45,27 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import android.util.Base64;
 
 public class MainActivity extends Activity {
     private static final String TAG = "PuzzleRoom";
     private static final String WEB_TAG = "PuzzleRoomWeb";
-    private static final String APP_VERSION = "0.10.0";
+    private static final String APP_VERSION = "0.10.1";
     private static final String APP_HOST = "app.puzzleroom.local";
     private static final String APP_ORIGIN = "https://" + APP_HOST;
     private static final String START_URL = APP_ORIGIN + "/renderer/index.html";
     private static final int FILE_CHOOSER_REQ = 4781;
+    private static final int SAVE_FILE_REQ = 4782;
     private static final int MAX_PROXY_BYTES = 64 * 1024 * 1024;
 
     private WebView webView;
     private ValueCallback<Uri[]> fileCallback;
+    private final Map<String, File> saveTmpFiles = new ConcurrentHashMap<>();
+    private final Map<String, OutputStream> saveTmpStreams = new ConcurrentHashMap<>();
+    private String pendingSaveToken = null;
+    private File pendingSaveFile = null;
     private boolean immersive = false;
     private OnBackInvokedCallback backCallback;
     private int safeTopDp = 0;
@@ -168,20 +180,28 @@ public class MainActivity extends Activity {
                     intent.setType("*/*");
 
                     List<String> mimes = new ArrayList<>();
+                    boolean allowAny = false;
                     if (params != null && params.getAcceptTypes() != null) {
                         for (String raw : params.getAcceptTypes()) {
                             if (raw == null) continue;
                             for (String part : raw.split(",")) {
                                 String m = part.trim();
-                                if (!m.isEmpty() && !"*/*".equals(m)) mimes.add(m);
+                                if (m.isEmpty()) continue;
+                                if ("*/*".equals(m) || m.startsWith(".") || "application/octet-stream".equals(m)) {
+                                    allowAny = true;
+                                } else if (m.contains("/")) {
+                                    mimes.add(m);
+                                }
                             }
                         }
                     }
-                    if (mimes.isEmpty()) {
-                        mimes.add("image/*");
-                        mimes.add("video/*");
+                    if (!allowAny) {
+                        if (mimes.isEmpty()) {
+                            mimes.add("image/*");
+                            mimes.add("video/*");
+                        }
+                        intent.putExtra(Intent.EXTRA_MIME_TYPES, mimes.toArray(new String[0]));
                     }
-                    intent.putExtra(Intent.EXTRA_MIME_TYPES, mimes.toArray(new String[0]));
                     boolean multi = params != null && params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE;
                     intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multi);
 
@@ -278,6 +298,39 @@ public class MainActivity extends Activity {
                 out.add(data.getData());
             }
             cb.onReceiveValue(out.isEmpty() ? null : out.toArray(new Uri[0]));
+            return;
+        }
+        if (requestCode == SAVE_FILE_REQ) {
+            String tok = pendingSaveToken;
+            File src = pendingSaveFile;
+            pendingSaveToken = null;
+            pendingSaveFile = null;
+            if (tok == null) return;
+            if (resultCode != RESULT_OK || data == null || data.getData() == null || src == null || !src.exists()) {
+                if (src != null) src.delete();
+                notifySaveDone(tok, false, "");
+                return;
+            }
+            Uri dst = data.getData();
+            new Thread(() -> {
+                boolean ok = false;
+                String err = "";
+                try (InputStream in = new FileInputStream(src);
+                     OutputStream out = getContentResolver().openOutputStream(dst, "w")) {
+                    if (out == null) throw new IOException("Cannot open destination");
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) >= 0) out.write(buf, 0, n);
+                    out.flush();
+                    ok = true;
+                } catch (Exception e) {
+                    Log.e(TAG, "Save export failed", e);
+                    err = e.getMessage() != null ? e.getMessage() : "Write failed";
+                } finally {
+                    src.delete();
+                }
+                notifySaveDone(tok, ok, err);
+            }).start();
             return;
         }
         super.onActivityResult(requestCode, resultCode, data);
@@ -494,6 +547,15 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void notifySaveDone(String token, boolean ok, String err) {
+        String safeErr = err == null ? "" : err.replace("\\", "\\\\").replace("'", "\\'").replace("\n", " ");
+        String safeTok = token.replace("\\", "\\\\").replace("'", "\\'");
+        String js = "try{window.__prSaveDone&&window.__prSaveDone('" + safeTok + "'," + (ok ? "true" : "false") + ",'" + safeErr + "');}catch(e){}";
+        runOnUiThread(() -> {
+            if (webView != null) webView.evaluateJavascript(js, null);
+        });
+    }
+
     private final class AndroidBridge {
         @JavascriptInterface
         public String getVersion() {
@@ -513,6 +575,74 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void toggleFullscreen() {
             runOnUiThread(() -> applyImmersive(!immersive));
+        }
+
+        @JavascriptInterface
+        public String beginSaveFile() {
+            String tok = UUID.randomUUID().toString();
+            try {
+                File f = new File(getCacheDir(), "export_" + tok + ".tmp");
+                OutputStream os = new FileOutputStream(f);
+                saveTmpFiles.put(tok, f);
+                saveTmpStreams.put(tok, os);
+                return tok;
+            } catch (Exception e) {
+                Log.e(TAG, "beginSaveFile failed", e);
+                return "";
+            }
+        }
+
+        @JavascriptInterface
+        public boolean appendSaveChunk(String token, String base64) {
+            OutputStream os = saveTmpStreams.get(token);
+            if (os == null) return false;
+            try {
+                byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
+                os.write(bytes);
+                return true;
+            } catch (Exception e) {
+                Log.e(TAG, "appendSaveChunk failed", e);
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public void abortSaveFile(String token) {
+            OutputStream os = saveTmpStreams.remove(token);
+            if (os != null) {
+                try { os.close(); } catch (Exception ignored) {}
+            }
+            File f = saveTmpFiles.remove(token);
+            if (f != null) f.delete();
+        }
+
+        @JavascriptInterface
+        public boolean commitSaveFile(String token, String fileName, String mime) {
+            OutputStream os = saveTmpStreams.remove(token);
+            if (os != null) {
+                try { os.close(); } catch (Exception ignored) {}
+            }
+            File f = saveTmpFiles.remove(token);
+            if (f == null || !f.exists()) return false;
+            runOnUiThread(() -> {
+                try {
+                    if (pendingSaveFile != null) pendingSaveFile.delete();
+                    pendingSaveToken = token;
+                    pendingSaveFile = f;
+                    Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType((mime != null && !mime.isEmpty()) ? mime : "application/octet-stream");
+                    intent.putExtra(Intent.EXTRA_TITLE, (fileName != null && !fileName.isEmpty()) ? fileName : "profile.prprofile");
+                    startActivityForResult(intent, SAVE_FILE_REQ);
+                } catch (Exception e) {
+                    Log.e(TAG, "commitSaveFile failed", e);
+                    f.delete();
+                    pendingSaveToken = null;
+                    pendingSaveFile = null;
+                    notifySaveDone(token, false, e.getMessage() != null ? e.getMessage() : "Save dialog failed");
+                }
+            });
+            return true;
         }
     }
 }

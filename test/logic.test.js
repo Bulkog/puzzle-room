@@ -951,6 +951,19 @@ test('curves: buildCurveData + pointInPiece matches polygon interior across chao
       assert.equal(pointInPiece(cd, p.id, p.center.x, p.center.y), true, `center outside for chaos=${chaos} pid=${p.id}`);
       // Far outside point must be false
       assert.equal(pointInPiece(cd, p.id, p.bbox.x0 - 10, p.bbox.y0 - 10), false);
+      // Conservative safe interior box must be strictly inside the piece at all 4 corners + center
+      const ix0 = cd.innerBoxes[p.id * 4], ix1 = cd.innerBoxes[p.id * 4 + 1];
+      const iy0 = cd.innerBoxes[p.id * 4 + 2], iy1 = cd.innerBoxes[p.id * 4 + 3];
+      if (ix1 > ix0 && iy1 > iy0) {
+        const eps = 1e-3;
+        for (const [qx, qy] of [
+          [ix0 + eps, iy0 + eps], [ix1 - eps, iy0 + eps],
+          [ix0 + eps, iy1 - eps], [ix1 - eps, iy1 - eps],
+          [(ix0 + ix1) * 0.5, (iy0 + iy1) * 0.5],
+        ]) {
+          assert.equal(pointInPiece(cd, p.id, qx, qy), true, `innerBox point outside for chaos=${chaos} pid=${p.id}`);
+        }
+      }
     }
     // Every interior image pixel (away from border seams) must hit exactly 1 piece
     let exactHits = 0, totalSamples = 0;

@@ -70,6 +70,7 @@ export function buildCurveData(geo) {
 
   const curves = new Float32Array(totalCurves * CURVE_STRIDE);
   const ranges = new Float32Array(pieceCount * RANGE_STRIDE);
+  const innerBoxes = new Float32Array(pieceCount * 4); // conservative safe interior box [ix0, ix1, iy0, iy1]
   let cursor = 0;
 
   for (let pid = 0; pid < pieceCount; pid++) {
@@ -136,9 +137,50 @@ export function buildCurveData(geo) {
     ranges[rOff + 5] = maxX;
     ranges[rOff + 6] = minY;
     ranges[rOff + 7] = maxY;
+
+    // Compute conservative axis-aligned safe interior box containing p.center and disjoint from all curve hulls.
+    // Every point inside [ix0+d, ix1-d] x [iy0+d, iy1-d] is guaranteed inside the piece and >= d away from all edges.
+    const ibOff = pid * 4;
+    const cx = p.center ? p.center.x : (minX + maxX) * 0.5;
+    const cy = p.center ? p.center.y : (minY + maxY) * 0.5;
+    let ix0 = minX, ix1 = maxX, iy0 = minY, iy1 = maxY;
+    let validInner = pointInPiece({ curves, ranges }, pid, cx, cy);
+    if (validInner) {
+      for (let ci = startCurve; ci < cursor; ci++) {
+        const off = ci * CURVE_STRIDE;
+        const p0x = curves[off], p1x = curves[off + 2], p2x = curves[off + 4];
+        const bx0 = p0x < p1x ? (p0x < p2x ? p0x : p2x) : (p1x < p2x ? p1x : p2x);
+        const bx1 = p0x > p1x ? (p0x > p2x ? p0x : p2x) : (p1x > p2x ? p1x : p2x);
+        const by0 = curves[off + 6];
+        const by1 = curves[off + 7];
+        if (bx1 <= ix0 || bx0 >= ix1 || by1 <= iy0 || by0 >= iy1) continue;
+        let bestArea = -1, bestSide = -1;
+        const h = iy1 - iy0, w = ix1 - ix0;
+        if (bx1 < cx) { const a = (ix1 - bx1) * h; if (a > bestArea) { bestArea = a; bestSide = 0; } }
+        if (bx0 > cx) { const a = (bx0 - ix0) * h; if (a > bestArea) { bestArea = a; bestSide = 1; } }
+        if (by1 < cy) { const a = w * (iy1 - by1); if (a > bestArea) { bestArea = a; bestSide = 2; } }
+        if (by0 > cy) { const a = w * (by0 - iy0); if (a > bestArea) { bestArea = a; bestSide = 3; } }
+        if (bestSide === 0) ix0 = bx1;
+        else if (bestSide === 1) ix1 = bx0;
+        else if (bestSide === 2) iy0 = by1;
+        else if (bestSide === 3) iy1 = by0;
+        else { validInner = false; break; }
+      }
+    }
+    if (validInner && ix1 > ix0 + 1 && iy1 > iy0 + 1) {
+      innerBoxes[ibOff] = ix0;
+      innerBoxes[ibOff + 1] = ix1;
+      innerBoxes[ibOff + 2] = iy0;
+      innerBoxes[ibOff + 3] = iy1;
+    } else {
+      innerBoxes[ibOff] = 1;
+      innerBoxes[ibOff + 1] = -1;
+      innerBoxes[ibOff + 2] = 1;
+      innerBoxes[ibOff + 3] = -1;
+    }
   }
 
-  return { curves, ranges, curveCount: cursor, pieceCount };
+  return { curves, ranges, innerBoxes, curveCount: cursor, pieceCount };
 }
 
 /**

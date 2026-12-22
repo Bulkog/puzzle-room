@@ -773,7 +773,7 @@ export function openProfileModal({ initialTab = 'overview', onJoin = null, onSwi
         el('div', { class: 'prof-switch-foot' },
           el('div', { class: 'sp-muted' }, `Level ${lv.level} · Puzzles: ${pr.stats?.puzzlesCompleted || 0} · Achievements: ${achCnt}`),
           el('div', { class: 'row' },
-            platform.caps.dataDir ? el('button', {
+            platform.caps.profileArchive ? el('button', {
               class: 'btn small',
               html: iconSvg('upload', 14) + '<span>Export</span>',
               onclick: () => openExportProfileDialog(pr),
@@ -811,7 +811,7 @@ export function openProfileModal({ initialTab = 'overview', onJoin = null, onSwi
             el('div', { class: 'set-section-title' }, 'Profiles on this device'),
             el('div', { class: 'sp-muted' }, 'Each profile has its own rooms, achievements, appearance and friends list.')),
           el('div', { class: 'row' },
-            platform.caps.dataDir ? el('button', {
+            platform.caps.profileArchive ? el('button', {
               class: 'btn',
               disabled: inGame,
               html: iconSvg('download', 16) + '<span>Import</span>',

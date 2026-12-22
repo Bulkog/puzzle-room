@@ -90,14 +90,22 @@ export function promptBox(title, value = '', placeholder = '') {
 
 // Контекстное меню
 let openMenu = null;
-export function contextMenu(x, y, items) {
+let openAnchor = null;
+let lastClosedAnchor = null;
+let lastClosedAt = 0;
+export function contextMenu(x, y, items, anchor = null) {
+  if (anchor && (openAnchor === anchor || (lastClosedAnchor === anchor && performance.now() - lastClosedAt < 350))) {
+    closeMenu();
+    lastClosedAnchor = null;
+    return;
+  }
   closeMenu();
   const m = el('div', { class: 'ctx-menu' });
   const build = (list, into) => {
     for (const it of list) {
       if (!it) continue;
       if (it === '-') { into.append(el('div', { class: 'ctx-sep' })); continue; }
-      const row = el('div', { class: 'ctx-item' + (it.disabled ? ' disabled' : '') + (it.sub ? ' has-sub' : '') },
+      const row = el('div', { class: 'ctx-item' + (it.disabled ? ' disabled' : '') + (it.sub ? ' has-sub' : '') + (it.danger ? ' danger' : '') },
         ICON_NAMES.includes(it.icon) ? el('span', { class: 'ctx-icon', html: iconSvg(it.icon, 16) }) : el('span', { class: 'ctx-icon' }, it.icon || ''),
         el('span', it.notr ? { class: 'ctx-label', 'data-notr': '' } : { class: 'ctx-label' }, it.label),
         it.sub ? el('span', { class: 'ctx-key', html: iconSvg('chevron', 14) }) : el('span', { class: 'ctx-key' }, it.key || ''));
@@ -125,14 +133,23 @@ export function contextMenu(x, y, items) {
   build(items, m);
   document.body.append(m);
   const r = m.getBoundingClientRect();
-  m.style.left = Math.min(x, innerWidth - r.width - 6) + 'px';
-  m.style.top = Math.min(y, innerHeight - r.height - 6) + 'px';
+  m.style.left = Math.max(6, Math.min(x, innerWidth - r.width - 6)) + 'px';
+  m.style.top = Math.max(6, Math.min(y, innerHeight - r.height - 6)) + 'px';
   openMenu = m;
+  openAnchor = anchor || null;
   setTimeout(() => document.addEventListener('pointerdown', outside, true), 0);
 }
-function outside(e) { if (openMenu && !openMenu.contains(e.target)) closeMenu(); }
+function outside(e) {
+  if (openMenu && !openMenu.contains(e.target)) {
+    if (openAnchor && (openAnchor === e.target || openAnchor.contains?.(e.target))) {
+      lastClosedAnchor = openAnchor;
+      lastClosedAt = performance.now();
+    }
+    closeMenu();
+  }
+}
 export function closeMenu() {
-  if (openMenu) { openMenu.remove(); openMenu = null; }
+  if (openMenu) { openMenu.remove(); openMenu = null; openAnchor = null; }
   document.removeEventListener('pointerdown', outside, true);
 }
 

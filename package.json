@@ -1,6 +1,6 @@
 {
   "name": "puzzle-room",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "Desktop jigsaw puzzle app with custom images, mini-tables, and LAN multiplayer",
   "main": "src/main/main.js",
   "scripts": {

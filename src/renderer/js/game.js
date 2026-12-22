@@ -205,10 +205,13 @@ export class Game {
       if (this.rightPill) this.rightPill.style.display = S.showRightPill !== false ? '' : 'none';
       if (this.zoomPill) this.zoomPill.style.display = S.showZoomPill ? '' : 'none';
       if (this.roomNameEl) this.roomNameEl.style.display = S.showPuzzleNames ? '' : 'none';
+      this.updateCrumbs();
       this.hud?.scheduleLayout();
     }
     if ('showUserList' in patch || 'showChat' in patch) this.updatePlayers();
-    if ('showTimer' in patch || 'showProgress' in patch) this.updateTopbar();
+    if ('showTimer' in patch || 'showProgress' in patch || 'showPieceCount' in patch || 'showPoints' in patch) this.updateTopbar();
+    if ('hudAutoHide' in patch || 'mobFabAutoFade' in patch) { this.syncHudAutoHide(); this._syncMobFabFade?.(); }
+    if ('showPerf' in patch && this.perfEl) this.perfEl.classList.toggle('hidden', !getSettings().showPerf);
   }
 
   destroy() {
@@ -216,7 +219,10 @@ export class Game {
     cancelAnimationFrame(this.raf);
     clearInterval(this.timer);
     clearTimeout(this.spriteTimer);
+    clearTimeout(this._hudHideTimer);
+    clearTimeout(this._fabFadeTimer);
     this._clearTouchLong();
+    this._clearTouchPending();
     this.saveLayout();
     for (const u of this.unsub) u();
     window.removeEventListener('keydown', this.onKeyDown, true);
@@ -224,6 +230,7 @@ export class Game {
     window.removeEventListener('pointerup', this.onWinUp, true);
     window.removeEventListener('mousedown', this.onChordDown, true);
     window.removeEventListener('mouseup', this.onChordUp, true);
+    if (this._onHudEdgeMove) window.removeEventListener('pointermove', this._onHudEdgeMove);
     for (const v of this.views) v.destroy();
     if (this.gl) { this.gl.dispose(); this.gl = null; }
     this.hud?.destroy();
@@ -274,32 +281,45 @@ export class Game {
 
     this.hud = new Hud(this.topbar);
     this.roomNameEl = el('div', { class: 'tb-room-name', 'data-notr': '', 'data-tip': 'Rename', onclick: () => this.renameRoom() }, C.state.name);
+    this.hudRoomEl = el('div', { class: 'hud-room' }, this.roomNameEl, this.crumbs);
     this.leftPill = this.hud.add('left', el('div', { class: 'hud-pill hud-left' },
       this.btnPanel,
-      el('div', { class: 'hud-room' },
-        this.roomNameEl,
-        this.crumbs)));
+      this.hudRoomEl));
     this.centerPill = this.hud.add('center', el('div', { class: 'hud-pill hud-center' }, this.progressEl, this.timeEl));
     this.btnLayout = b('layout', 'Layout and sorting', (e) => this.sortMenu(e.currentTarget));
     this.btnMinimap = b('map', 'Mini-map (M)', () => this.minimap.toggle());
     this.btnVideo = C.video ? b('pause', 'Pause / play video', () => this.toggleVideoPlay()) : null;
     this.btnMusic = C.localSession ? null : b('music', 'Room player - music for points', () => this.jukebox.toggle());
+    this.btnAutoHide = b('eyeOff', 'Auto-hide toolbars', () => this.toggleHudAutoHide());
     this.btnMore = b('more', 'More', (e) => this.moreMenu(e.currentTarget));
+    this.btnMobMenu = b('more', 'Menu', (e) => {
+      if (this._hudFaded) {
+        this.revealHud(4500);
+        return;
+      }
+      this.revealHud(0);
+      this.mobileMenu(e.currentTarget);
+    }, 'mob-only');
     this.rightPill = this.hud.add('right', el('div', { class: 'hud-pill hud-right' },
       this.btnVideo,
       this.btnPreview, this.btnEdges, this.btnGhost, this.btnLayout,
-      b('pocket', 'Pocket (K)', () => this.pocket.toggle()),
+      b('pocket', 'Pocket (K)', () => this.pocket.toggle(), 'desk-only'),
       this.btnMinimap,
       this.btnMusic,
-      el('span', { class: 'hud-sep' }),
+      el('span', { class: 'hud-sep desk-only' }),
       this.playersEl,
-      b('wifi', C.isHost ? 'Invite a friend and player rights' : 'Network', () => openInvite(this)),
-      b('chart', 'Stats', () => openStats(this)),
-      b('sliders', 'Room rules - cheats and limits for all players', () => this.openRules()),
-      b('palette', 'Look and settings', () => openSettings(this)),
+      b('wifi', C.isHost ? 'Invite a friend and player rights' : 'Network', () => openInvite(this), 'desk-only'),
+      b('chart', 'Stats', () => openStats(this), 'desk-only'),
+      b('sliders', 'Room rules - cheats and limits for all players', () => this.openRules(), 'desk-only'),
+      b('palette', 'Look and settings', () => openSettings(this), 'desk-only'),
+      this.btnAutoHide,
       this.btnMore,
-      el('span', { class: 'hud-sep' }),
-      b('exit', 'Exit to the room list', () => this.exit(), 'exit')));
+      el('span', { class: 'hud-sep desk-only' }),
+      b('exit', 'Exit to the room list', () => this.exit(), 'exit desk-only'),
+      this.btnMobMenu));
+    for (const elBtn of [this.btnPreview, this.btnEdges, this.btnGhost, this.btnLayout, this.btnMinimap, this.btnMusic, this.btnAutoHide, this.btnMore]) {
+      elBtn?.classList.add('desk-only');
+    }
     const S0 = getSettings();
     if (S0.showLeftPill === false) this.leftPill.style.display = 'none';
     if (S0.showRightPill === false) this.rightPill.style.display = 'none';
@@ -312,6 +332,21 @@ export class Game {
       html: iconSvg('eye', 15) + '<span>Zen · F2</span>',
     });
     this.workspace.append(this.zenExitBtn);
+
+    // Live FPS & per-stage profiler overlay (toggle with F3 or Settings -> Performance)
+    this._perf = { frames: 0, lastFlush: 0, lastRenderAt: 0, rafSum: 0, rafMax: 0, jsSum: 0, bgSum: 0, glSum: 0, blitSum: 0, ovlSum: 0, vidSum: 0, pcs: 0, blits: 0, mode: '-', buf: '-', lastLine: '' };
+    this.perfTextEl = el('pre', { class: 'perf-text', 'data-notr': '' }, 'F3 profiler active…');
+    this.perfEl = el('div', { class: 'perf-hud' + (S0.showPerf ? '' : ' hidden') },
+      this.perfTextEl,
+      el('button', {
+        type: 'button',
+        class: 'btn small',
+        onclick: () => {
+          platform.copy(this._perf.lastLine || this.perfTextEl.textContent);
+          toast('Copied profiler stats', 'info', 1400);
+        },
+      }, 'Copy'));
+    this.workspace.append(this.perfEl);
 
     // зум
     this.zoomEl = el('span', { class: 'zoom-val', 'data-tip': 'Whole table (Home)', onclick: () => this.mainView.fitBoard() }, '100%');
@@ -337,6 +372,7 @@ export class Game {
     this.updatePlayers();
     this.btnEdges.classList.toggle('on', this.edgesOnly);
     this.buildMobileFab();
+    this._initHudAutoHide();
   }
 
   zoomBy(f) {
@@ -621,15 +657,20 @@ export class Game {
       }
     }
 
+    const perfOn = !!S.showPerf;
     let videoTicked = false;
+    let vidMs = 0;
     if (this.client.video && !this.client.video.paused && this.gl && !this.gl.lost) {
       if (now - (this.lastVideoFrame || 0) >= 33) {
-        if (this.client.updateVideoFrame()) {
-          this.gl.updateImageTexture(this.client.image);
+        const vt0 = perfOn ? performance.now() : 0;
+        const frame = this.client.updateVideoFrame(true);
+        if (frame) {
+          this.gl.updateImageTexture(frame, { video: true });
           this.lastVideoFrame = now;
-          this.sceneVersion = (this.sceneVersion || 0) + 1;
+          this.videoVersion = (this.videoVersion || 0) + 1;
           videoTicked = true;
         }
+        if (perfOn) vidMs = performance.now() - vt0;
       }
     }
     const panning = this.stepKeyPan(now);
@@ -637,16 +678,66 @@ export class Game {
     const heldAnim = this.stepHeldLayout(now);
     for (const [id, f] of this.flipAnims) if (now - f.t0 > f.dur) { this.flipAnims.delete(id); this.sceneChanged(); }
     const animating = videoTicked || panning || spreading || heldAnim || this.flipAnims.size > 0 || this.floats.length > 0 || this.anims.size > 0 || this.client.remoteDrags.size > 0 || (S.selectPulse && this.selection.size > 0) || (S.rectStyle === 'marching' && !!this.rectView) || this.flashes.length > 0 || !!this.celebrate;
+    if (this.settleAt && now >= this.settleAt) { this.settleAt = 0; this.isDirty = true; }
     if (!this.isDirty && !animating) return;
     // Update lastFrame ONLY when we actually rendered a frame (never throttle after idle ticks!)
+    const fStart = perfOn ? performance.now() : 0;
+    const prevRenderAt = this._perf?.lastRenderAt || 0;
     this.lastFrame = now;
     this.isDirty = false;
     for (const [gid, a] of this.anims) if (now > a.t0 + a.dur) { this.anims.delete(gid); this.sceneVersion++; }
+    if (perfOn && this._perf) {
+      this._perf._cur = { bg: 0, gl: 0, blit: 0, ovl: 0, pcs: 0, blits: 0, mode: '-', buf: '-' };
+    }
     for (const v of this.views) v.render(now);
     if (this.magnifier?.on) this.magnifier.place();
     this.minimap?.tick(now);
     this.box?.tick();
     this.updateZoomLabel();
+    if (perfOn && this._perf) {
+      const P = this._perf;
+      const cur = P._cur;
+      const jsMs = performance.now() - fStart;
+      const dt = prevRenderAt ? (now - prevRenderAt) : 0;
+      P.lastRenderAt = now;
+      if (dt > 0 && dt < 2000) { P.rafSum += dt; if (dt > P.rafMax) P.rafMax = dt; }
+      P.frames++;
+      P.jsSum += jsMs;
+      P.bgSum += cur.bg;
+      P.glSum += cur.gl;
+      P.blitSum += cur.blit;
+      P.ovlSum += cur.ovl;
+      P.vidSum += vidMs;
+      P.pcs = cur.pcs;
+      P.blits = cur.blits;
+      P.mode = cur.mode;
+      P.buf = cur.buf;
+      if (!P.lastFlush) P.lastFlush = now;
+      if (now - P.lastFlush >= 450) {
+        const n = Math.max(1, P.frames);
+        const avgDt = P.rafSum > 0 ? (P.rafSum / n) : (now - P.lastFlush) / n;
+        const fps = avgDt > 0 ? (1000 / avgDt) : 0;
+        const glInfo = this.gl && !this.gl.lost ? 'webgl2' : 'canvas2d';
+        const gpuName = this._gpuName || (() => {
+          try {
+            const g = this.gl?.gl;
+            if (!g) return 'none';
+            const ext = g.getExtension('WEBGL_debug_renderer_info');
+            this._gpuName = ext ? g.getParameter(ext.UNMASKED_RENDERER_WEBGL) : g.getParameter(g.RENDERER);
+          } catch { this._gpuName = 'unknown'; }
+          return this._gpuName;
+        })();
+        const line1 = `FPS ${fps.toFixed(1)} | raf ${avgDt.toFixed(1)}ms (max ${P.rafMax.toFixed(0)}ms) | JS ${(P.jsSum / n).toFixed(1)}ms`;
+        const line2 = `bg ${(P.bgSum / n).toFixed(1)} | gl ${(P.glSum / n).toFixed(1)} | blit ${(P.blitSum / n).toFixed(1)} | ovl ${(P.ovlSum / n).toFixed(1)} | vid ${(P.vidSum / n).toFixed(1)}`;
+        const line3 = `${glInfo} ${P.mode} ${P.buf} | pcs ${P.pcs}/${this.client.geo.count} | blits ${P.blits} | seam:${S.seamStyle} sh:${S.pieceShadow}${S.hqShadows ? '+HQ' : ''}${this.client.video ? ' VID' : ''}`;
+        const line4 = `GPU: ${gpuName}`;
+        P.lastLine = `${line1}\n${line2}\n${line3}\n${line4}`;
+        if (this.perfTextEl) this.perfTextEl.textContent = P.lastLine;
+        P.frames = 0; P.rafSum = 0; P.rafMax = 0; P.jsSum = 0;
+        P.bgSum = 0; P.glSum = 0; P.blitSum = 0; P.ovlSum = 0; P.vidSum = 0;
+        P.lastFlush = now;
+      }
+    }
   }
 
   poseOf(g, now = performance.now()) {
@@ -758,6 +849,46 @@ export class Game {
     }
   }
 
+  _clearTouchPending() {
+    if (this._touchDragTimer) {
+      clearTimeout(this._touchDragTimer);
+      this._touchDragTimer = null;
+    }
+  }
+
+  _commitPendingTouchDrag(curX, curY) {
+    this._clearTouchPending();
+    const T = this.touch;
+    if (!T || T.mode !== 'pending_drag') return false;
+    const { view: v, g, group, inSel, sx, sy, w, id1, t0 } = T;
+    if (!this.client.group(g.id)) { this.touch = null; return false; }
+    if (!inSel && this.selection.size) this.selection.clear();
+    this.startDrag(v, { clientX: sx, clientY: sy }, group, w, g);
+    if (!this.drag) { this.touch = null; return false; }
+    if (curX !== undefined && curY !== undefined) {
+      this.drag.cx = curX;
+      this.drag.cy = curY;
+      if (Math.hypot(curX - sx, curY - sy) > Math.max(9, getSettings().dragThreshold || 4)) {
+        this.drag.moved = true;
+      }
+    }
+    this.touch = { view: v, mode: 'drag', id1, sx, sy, t0, longOpened: false };
+    this._clearTouchLong();
+    if (!this.drag.moved) {
+      this._touchLongTimer = setTimeout(() => {
+        if (!this.touch || this.touch.mode !== 'drag' || this.drag?.moved) return;
+        this.touch.longOpened = true;
+        const gid = g.id;
+        this.endDrag(true);
+        this.selection.clear();
+        if (this.client.group(gid)) this.selection.add(gid);
+        this.dirty();
+        this.openContextMenu(v, { clientX: sx, clientY: sy }, { forSelection: true });
+      }, 420);
+    }
+    return true;
+  }
+
   _findTouch(touchList, id) {
     for (let i = 0; i < touchList.length; i++) {
       if (touchList[i].identifier === id) return touchList[i];
@@ -767,20 +898,21 @@ export class Game {
 
   _startPinch(v, t1, t2) {
     this._clearTouchLong();
+    this._clearTouchPending();
     v.updateBounds();
     const mx = (t1.clientX + t2.clientX) / 2;
     const my = (t1.clientY + t2.clientY) / 2;
     const dist = Math.max(12, Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY));
-    const w = v.toWorld(mx, my);
     this.touch = {
       view: v,
       mode: 'pinch',
       id1: t1.identifier,
       id2: t2.identifier,
+      prevMx: mx,
+      prevMy: my,
       dist0: dist,
-      zoom0: v.cam.zoom,
-      wx: w.x,
-      wy: w.y,
+      prevDist: dist,
+      pinchActive: false,
     };
   }
 
@@ -788,29 +920,29 @@ export class Game {
     e.preventDefault();
     closeMenu();
     if (this.mobFabOpen) this._setMobFabOpen(false);
+    if (getSettings().hudAutoHide && !this._hudFaded) this._setHudFaded(true);
     v.updateBounds();
     this.activeView = v;
     const C = this.client;
     const touches = e.touches;
 
-    // 2nd finger while dragging a piece -> simultaneous pan while carrying the piece
-    if (this.touch?.mode === 'drag' && this.drag && touches.length >= 2) {
-      this._clearTouchLong();
-      const t2 = [...touches].find((x) => x.identifier !== this.touch.id1);
-      if (t2) {
-        this.touch.mode = 'drag_pan';
-        this.touch.id2 = t2.identifier;
-        this.touch.panSx = t2.clientX;
-        this.touch.panSy = t2.clientY;
-        this.touch.panCam = { ...v.cam };
-      }
-      return;
-    }
-
-    // 2 fingers on empty space / panning -> smooth pinch-zoom + 2-finger pan
+    // 2 fingers -> smooth 2-finger pan + pinch-zoom everywhere (zero pick sound/flash on piles!)
     if (touches.length >= 2) {
+      this._clearTouchPending();
+      if (this.touch?.mode === 'drag' && this.drag?.moved && (performance.now() - this.touch.t0) >= 240) {
+        this._clearTouchLong();
+        const t2 = [...touches].find((x) => x.identifier !== this.touch.id1);
+        if (t2) {
+          this.touch.mode = 'drag_pan';
+          this.touch.id2 = t2.identifier;
+          this.touch.panSx = t2.clientX;
+          this.touch.panSy = t2.clientY;
+          this.touch.panCam = { ...v.cam };
+        }
+        return;
+      }
       if (this.rectView) { this.rectView.rect = null; this.rectView = null; this.dirty(); }
-      if (this.drag) this.finishDrag(this.drag);
+      if (this.drag) this.endDrag(true);
       this._startPinch(v, touches[0], touches[1]);
       return;
     }
@@ -836,27 +968,15 @@ export class Game {
       const g = hit.g;
       const inSel = this.selection.has(g.id);
       const group = inSel ? [...this.selection].filter((id) => C.group(id)?.table === v.table) : [g.id];
-      if (!inSel && this.selection.size) this.selection.clear();
-      this.startDrag(v, { clientX: t0.clientX, clientY: t0.clientY }, group, w, g);
-      if (this.drag) {
-        const sx = t0.clientX, sy = t0.clientY;
-        this.touch = {
-          view: v, mode: 'drag', id1: t0.identifier,
-          sx, sy, t0: performance.now(), longOpened: false,
-        };
-        this._clearTouchLong();
-        this._touchLongTimer = setTimeout(() => {
-          if (!this.touch || this.touch.mode !== 'drag' || this.drag?.moved) return;
-          this.touch.longOpened = true;
-          const gid = g.id;
-          this.endDrag(true);
-          this.selection.clear();
-          if (C.group(gid)) this.selection.add(gid);
-          this.dirty();
-          this.openContextMenu(v, { clientX: sx, clientY: sy }, { forSelection: true });
-        }, 480);
-        return;
-      }
+      const sx = t0.clientX, sy = t0.clientY;
+      // Wait briefly (70ms or 8px drag) before firing grab+sound so 2-finger pinch on a pile stays silent & clean!
+      this.touch = {
+        view: v, mode: 'pending_drag', id1: t0.identifier,
+        sx, sy, w, g, group, inSel, t0: performance.now(),
+      };
+      this._clearTouchPending();
+      this._touchDragTimer = setTimeout(() => this._commitPendingTouchDrag(), 70);
+      return;
     }
 
     // Empty board or locked piece -> 1-finger pan + long-press context menu
@@ -880,6 +1000,17 @@ export class Game {
     if (!T) return;
     const touches = e.touches;
 
+    if (T.mode === 'pending_drag') {
+      const t1 = this._findTouch(touches, T.id1);
+      if (!t1) return;
+      if (Math.hypot(t1.clientX - T.sx, t1.clientY - T.sy) > 8) {
+        this._commitPendingTouchDrag(t1.clientX, t1.clientY);
+        this.dirty();
+        this.sendDrag();
+      }
+      return;
+    }
+
     if (T.mode === 'pinch') {
       const t1 = this._findTouch(touches, T.id1);
       const t2 = this._findTouch(touches, T.id2);
@@ -887,11 +1018,25 @@ export class Game {
       const mx = (t1.clientX + t2.clientX) / 2;
       const my = (t1.clientY + t2.clientY) / 2;
       const dist = Math.max(12, Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY));
-      const lim = v.zoomLimits();
-      const newZoom = Math.max(lim.min, Math.min(lim.max, T.zoom0 * (dist / T.dist0)));
-      v.cam.zoom = newZoom;
-      v.cam.x = T.wx - (mx - v.bounds.left - v.w / 2) / newZoom;
-      v.cam.y = T.wy - (my - v.bounds.top - v.h / 2) / newZoom;
+      // Smooth incremental pan (zero wobble when sliding 2 fingers together)
+      v.cam.x -= (mx - T.prevMx) / v.cam.zoom;
+      v.cam.y -= (my - T.prevMy) / v.cam.zoom;
+      // Unlock zoom only after intentional pinch distance change (>14px)
+      if (!T.pinchActive && Math.abs(dist - T.dist0) >= 14) {
+        T.pinchActive = true;
+        T.prevDist = dist;
+      }
+      if (T.pinchActive) {
+        const before = v.toWorld(mx, my);
+        const lim = v.zoomLimits();
+        v.cam.zoom = Math.max(lim.min, Math.min(lim.max, v.cam.zoom * (dist / Math.max(12, T.prevDist))));
+        const after = v.toWorld(mx, my);
+        v.cam.x += before.x - after.x;
+        v.cam.y += before.y - after.y;
+        T.prevDist = dist;
+      }
+      T.prevMx = mx;
+      T.prevMy = my;
       v.clampCam();
       this.dirty();
       return;
@@ -1024,6 +1169,28 @@ export class Game {
       return;
     }
 
+    if (T.mode === 'pending_drag') {
+      if (this._findTouch(touches, T.id1)) return;
+      this._clearTouchPending();
+      const { g, group } = T;
+      this.touch = null;
+      if (canceled) return;
+      const cur = this.client.group(g.id);
+      if (!cur) return;
+      if (cur.flipped && cur.pieces.length === 1) {
+        this.flip([cur.id]);
+        return;
+      }
+      if (this.opt.rotation && getSettings().clickRotate !== false) {
+        this.rotate(group, 1);
+      } else {
+        this.selection.clear();
+        for (const id of group) if (this.client.group(id)) this.selection.add(id);
+        this.dirty();
+      }
+      return;
+    }
+
     if (T.mode === 'drag') {
       if (this._findTouch(touches, T.id1)) return;
       this._clearTouchLong();
@@ -1077,6 +1244,8 @@ export class Game {
     let dragSt = null;
     this.mobFabBtn.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
+      const wasFaded = !!this.mobFabWrap?.classList.contains('fab-faded');
+      this._wakeMobFab();
       const br = this.mobFabBtn.getBoundingClientRect();
       dragSt = {
         id: e.pointerId,
@@ -1084,6 +1253,7 @@ export class Game {
         rx: window.innerWidth - br.right,
         by: window.innerHeight - br.bottom,
         moved: false,
+        wasFaded,
       };
       try { this.mobFabBtn.setPointerCapture(e.pointerId); } catch {}
     });
@@ -1104,8 +1274,10 @@ export class Game {
     const endFabDrag = (e) => {
       if (!dragSt || e.pointerId !== dragSt.id) return;
       const wasMoved = dragSt.moved;
+      const wasFaded = dragSt.wasFaded;
       dragSt = null;
-      if (!wasMoved) this._setMobFabOpen(!this.mobFabOpen);
+      // First tap on completely hidden FAB reveals it cleanly; second tap opens its menu
+      if (!wasMoved && !wasFaded) this._setMobFabOpen(!this.mobFabOpen);
     };
     this.mobFabBtn.addEventListener('pointerup', endFabDrag);
     this.mobFabBtn.addEventListener('pointercancel', endFabDrag);
@@ -1113,6 +1285,28 @@ export class Game {
     this.mobFabWrap.append(this.mobFabMenu, this.mobFabBtn);
     this.workspace.append(this.mobFabWrap);
     this._updateMobileFab();
+    this._syncMobFabFade();
+  }
+
+  _wakeMobFab() {
+    clearTimeout(this._fabFadeTimer);
+    this.mobFabWrap?.classList.remove('fab-faded');
+    if (getSettings().mobFabAutoFade !== false && !this.mobFabOpen && !this.touchSelectMode) {
+      this._fabFadeTimer = setTimeout(() => {
+        if (!this.mobFabOpen && !this.touchSelectMode && getSettings().mobFabAutoFade !== false) {
+          this.mobFabWrap?.classList.add('fab-faded');
+        }
+      }, 2800);
+    }
+  }
+
+  _syncMobFabFade() {
+    clearTimeout(this._fabFadeTimer);
+    if (getSettings().mobFabAutoFade === false || this.mobFabOpen || this.touchSelectMode) {
+      this.mobFabWrap?.classList.remove('fab-faded');
+    } else {
+      this._wakeMobFab();
+    }
   }
 
   _orientMobFabMenu() {
@@ -1133,6 +1327,7 @@ export class Game {
       this._orientMobFabMenu();
       this._updateMobileFab();
     }
+    this._syncMobFabFade();
   }
 
   _updateMobileFab() {
@@ -1170,6 +1365,7 @@ export class Game {
       item('pocket', 'Pocket', () => { this.pocket.toggle(); this._setMobFabOpen(false); }),
       item('map', 'Mini-map', () => { this.minimap.toggle(); this._setMobFabOpen(false); }, { show: !o.noMinimap }),
       item('focus', 'Fit all', () => { this.mainView.fitAll(); this._setMobFabOpen(false); }),
+      item('eyeOff', 'Auto-hide', () => { this.toggleHudAutoHide(); this._setMobFabOpen(false); }, { active: !!getSettings().hudAutoHide }),
       item('eye', 'Zen mode', () => { this.toggleZen(); this._setMobFabOpen(false); }, { active: this.zen }),
     ].filter(Boolean);
 
@@ -1699,7 +1895,76 @@ export class Game {
     this.zen = typeof force === 'boolean' ? force : !this.zen;
     this.workspace?.classList.toggle('zen-mode', this.zen);
     this.zenExitBtn?.classList.toggle('hidden', !this.zen);
+    this.syncHudAutoHide();
     toast(this.zen ? 'Zen mode (F2 to exit)' : 'Interface restored', 'info', 1500);
+  }
+
+  toggleHudAutoHide(force) {
+    const next = typeof force === 'boolean' ? force : !getSettings().hudAutoHide;
+    setSettings({ hudAutoHide: next });
+    toast(next ? 'Auto-hide toolbars enabled' : 'Auto-hide toolbars disabled', 'info', 1600);
+  }
+
+  _initHudAutoHide() {
+    this._hudHover = false;
+    this._hudFaded = false;
+    this._hudHideTimer = null;
+    this.topbar.addEventListener('pointerenter', () => { this._hudHover = true; this.revealHud(0); });
+    this.topbar.addEventListener('pointerleave', () => { this._hudHover = false; this.hideHudSoon(1500); });
+    this._onHudEdgeMove = (e) => {
+      if (!getSettings().hudAutoHide || this.zen) return;
+      if (e.pointerType === 'touch') return;
+      if (this.drag || this.pan || this.rectView) {
+        if (!this._hudFaded) this._setHudFaded(true);
+        return;
+      }
+      const nearEdge = e.clientY <= 56 || e.clientY >= window.innerHeight - 56;
+      if (nearEdge) {
+        this.revealHud(0);
+      } else if (!this._hudHover && !this._hudFaded) {
+        this.hideHudSoon(1800);
+      }
+    };
+    window.addEventListener('pointermove', this._onHudEdgeMove, { passive: true });
+    this.syncHudAutoHide();
+  }
+
+  _setHudFaded(faded) {
+    const on = !!faded && !!getSettings().hudAutoHide && !this.zen;
+    this._hudFaded = on;
+    this.topbar?.classList.toggle('autohide-faded', on);
+  }
+
+  revealHud(autoHideMs = 0) {
+    clearTimeout(this._hudHideTimer);
+    this._hudHideTimer = null;
+    this._setHudFaded(false);
+    if (autoHideMs > 0 && getSettings().hudAutoHide && !this.zen) {
+      this._hudHideTimer = setTimeout(() => {
+        if (!this._hudHover) this._setHudFaded(true);
+      }, autoHideMs);
+    }
+  }
+
+  hideHudSoon(delayMs = 1800) {
+    clearTimeout(this._hudHideTimer);
+    if (!getSettings().hudAutoHide || this.zen || this._hudHover) return;
+    this._hudHideTimer = setTimeout(() => {
+      if (!this._hudHover) this._setHudFaded(true);
+    }, delayMs);
+  }
+
+  syncHudAutoHide() {
+    const on = !!getSettings().hudAutoHide;
+    this.btnAutoHide?.classList.toggle('on', on);
+    if (this.btnAutoHide) this.btnAutoHide.innerHTML = iconSvg(on ? 'eyeOff' : 'eye', 19);
+    this._updateMobileFab?.();
+    if (!on || this.zen) {
+      clearTimeout(this._hudHideTimer);
+      this._setHudFaded(false);
+    } else {
+      this.hideHudSoon(1400);
+    }
   }
 
   pushUndo(entry) {
@@ -1984,7 +2249,7 @@ export class Game {
 
   sortMenu(anchor) {
     const r = anchor.getBoundingClientRect();
-    contextMenu(r.left, r.bottom + 4, this.sortItems());
+    contextMenu(r.left, r.bottom + 4, this.sortItems(), anchor);
   }
 
   moreMenu(anchor) {
@@ -1998,7 +2263,35 @@ export class Game {
       '-',
       { icon: 'help', label: 'Controls', key: 'F1', action: () => openHelp() },
       { icon: 'expand', label: 'Full screen', key: 'F11', action: () => platform.toggleFullscreen() },
-    ]);
+    ], anchor);
+  }
+
+  mobileMenu(anchor) {
+    const r = anchor.getBoundingClientRect();
+    const o = this.opt;
+    const allSortOff = !!(o.noSpreadAll && o.noAlign && o.noAutoEdges && o.noAutoColor && o.noAutoShape);
+    const items = [
+      { icon: 'table', label: 'Tables', action: () => this.panel.toggle() },
+      { icon: 'pocket', label: 'Pocket', action: () => this.pocket.toggle() },
+      o.noPreview ? null : { icon: 'image', label: 'Reference picture', action: () => this.togglePreview() },
+      o.noEdgeHighlight ? null : { icon: 'edges', label: 'Edges only', action: () => this.toggleEdges() },
+      o.noGhost ? null : { icon: 'ghost', label: 'Ghost image', action: () => this.toggleGhost() },
+      allSortOff ? null : { icon: 'layout', label: 'Layout and sorting', action: () => this.sortMenu(anchor) },
+      o.noMinimap ? null : { icon: 'map', label: 'Mini-map', action: () => this.minimap.toggle() },
+      '-',
+      { icon: 'palette', label: 'Look and settings', action: () => openSettings(this) },
+      { icon: 'sliders', label: 'Room rules', action: () => this.openRules() },
+      { icon: 'chart', label: 'Stats', action: () => openStats(this) },
+      this.client.localSession ? null : { icon: 'wifi', label: 'Network', action: () => openInvite(this) },
+      { icon: 'user', label: 'Profile', action: () => openProfileModal({ game: this }) },
+      '-',
+      { icon: 'eyeOff', label: getSettings().hudAutoHide ? 'Disable auto-hide' : 'Auto-hide toolbars', action: () => this.toggleHudAutoHide() },
+      { icon: 'eye', label: this.zen ? 'Exit Zen mode' : 'Zen mode (hide UI)', action: () => this.toggleZen() },
+      { icon: 'expand', label: 'Full screen', action: () => platform.toggleFullscreen() },
+      '-',
+      { icon: 'exit', label: 'Exit to the room list', danger: true, action: () => this.exit() },
+    ].filter(Boolean);
+    contextMenu(r.right, r.bottom + 6, items, anchor);
   }
 
   sortItems() {
@@ -2157,27 +2450,47 @@ export class Game {
 
   onKeyLmbDown(e) {
     if (e.repeat || this.keyLmbCode) return;
-    const S = getSettings();
     const v = this.viewAt(this.lastPointer.x, this.lastPointer.y) || this.activeView || this.mainView;
     if (!v) return;
     v.updateBounds();
     if (!v.contains(this.lastPointer.x, this.lastPointer.y)) return;
     const wasClickDrag = !!(this.drag && this.drag.clickMode);
-    const synth = this._synthMouse(0, e);
-    this.onDown(v, synth);
+    this.onDown(v, this._synthMouse(0, e));
     if (wasClickDrag) return;
-    const togglePiece = S.keyGrabMode === 'toggle' && this.drag && !this.rectView && !this.pan;
-    if (togglePiece) {
-      this.drag.keyDrag = true;
-      this.drag.clickMode = true;
-      this.drag.moved = true;
-      this.showHint('Piece in hand: press key or click to drop, Q/E or ← → - rotate, Esc - put back');
-      return;
-    }
     this.keyLmbCode = e.code;
     if (this.drag) {
       this.drag.keyDrag = true;
       this.drag.fromKeyHold = true;
+    }
+  }
+
+  onKeyGrabToggle(e) {
+    if (e.repeat) return;
+    const v = this.viewAt(this.lastPointer.x, this.lastPointer.y) || this.activeView || this.mainView;
+    if (!v) return;
+    v.updateBounds();
+    if (this.drag) {
+      this.drag.overView = this.viewAt(this.lastPointer.x, this.lastPointer.y) || v;
+      this.finishDrag(this.drag);
+      return;
+    }
+    if (!v.contains(this.lastPointer.x, this.lastPointer.y)) return;
+    const w = v.toWorld(this.lastPointer.x, this.lastPointer.y);
+    const C = this.client;
+    const hit = v.hitTest(w.x, w.y);
+    if (!hit || hit.g.locked) return;
+    const g = hit.g;
+    if (e.ctrlKey || e.metaKey) { this.toggleLock(this.selection.has(g.id) ? [...this.selection] : [g.id]); return; }
+    if (e.altKey) { this.flip(this.selection.has(g.id) ? [...this.selection] : [g.id]); return; }
+    const inSel = this.selection.has(g.id);
+    const group = inSel ? [...this.selection].filter((id) => C.group(id)?.table === v.table) : [g.id];
+    if (!inSel && this.selection.size) this.selection.clear();
+    this.startDrag(v, this._synthMouse(0, e), group, w, g);
+    if (this.drag) {
+      this.drag.keyDrag = true;
+      this.drag.clickMode = true;
+      this.drag.moved = true;
+      this.showHint('Piece in hand: press key or click to drop, Q/E or ← → - rotate, Esc - put back');
     }
   }
 
@@ -2203,6 +2516,7 @@ export class Game {
     const t = () => (this.drag ? [] : this.targets());
     const run = {
       grab: () => this.onKeyLmbDown(e),
+      grabToggle: () => this.onKeyGrabToggle(e),
       keyRmb: () => this.onKeyRmbDown(e),
       undo: () => this.undo(),
       selectAll: () => this.selectAll(v),
@@ -2234,6 +2548,7 @@ export class Game {
       clearChat: () => this.chat.clear(),
       help: () => openHelp(),
       zen: () => this.toggleZen(),
+      perf: () => { setSettings({ showPerf: !getSettings().showPerf }); this.dirty(); },
       fullscreen: () => platform.toggleFullscreen(),
       zoomIn: () => this.zoomBy(1.25),
       zoomOut: () => this.zoomBy(0.8),
@@ -2316,13 +2631,26 @@ export class Game {
 
   updateCrumbs() {
     const C = this.client;
+    const S = getSettings();
     this.crumbs.innerHTML = '';
     const path = C.tablePath(this.mainView.table);
-    path.forEach((t, i) => {
-      if (i) this.crumbs.append(el('span', { class: 'crumb-sep' }, '›'));
-      this.crumbs.append(el('span', { class: 'crumb' + (i === path.length - 1 ? ' cur' : ''), onclick: () => this.showTable(t.id) },
-        el('span', { class: 'dot', style: { background: t.color } }), t.name));
-    });
+    const showCrumbs = path.length > 1;
+    const showName = !!S.showPuzzleNames;
+    if (this.btnPanel) {
+      const curName = path[path.length - 1]?.name || 'Main table';
+      this.btnPanel.dataset.tip = `Tables (Tab) · ${curName}`;
+    }
+    if (showCrumbs) {
+      path.forEach((t, i) => {
+        if (i) this.crumbs.append(el('span', { class: 'crumb-sep' }, '›'));
+        this.crumbs.append(el('span', { class: 'crumb' + (i === path.length - 1 ? ' cur' : ''), onclick: () => this.showTable(t.id) },
+          el('span', { class: 'dot', style: { background: t.color } }), t.name));
+      });
+    }
+    this.crumbs.style.display = showCrumbs ? '' : 'none';
+    if (this.hudRoomEl) this.hudRoomEl.style.display = (showName || showCrumbs) ? '' : 'none';
+    this.leftPill?.classList.toggle('compact', !showName && !showCrumbs);
+    this.hud?.scheduleLayout();
   }
 
   updatePlayers() {
@@ -2366,17 +2694,28 @@ export class Game {
     if (!this.progressEl) return;
     const p = C.progress();
     const placed = C.geo.count - Object.keys(C.state.groups).length;
-    this.progressEl.style.display = S.showProgress ? '' : 'none';
-    this.timeEl.style.display = S.showTimer ? '' : 'none';
-    if (this.centerPill) this.centerPill.style.display = (S.showProgress || S.showTimer) ? '' : 'none';
+    const showProg = S.showProgress !== false;
+    const showCnt = S.showPieceCount !== false;
+    const showPts = S.showPoints !== false;
+    const showTm = S.showTimer !== false;
+    const showProgWrap = showProg || showCnt || showPts;
+    this.progressEl.style.display = showProgWrap ? '' : 'none';
+    this.timeEl.style.display = showTm ? '' : 'none';
+    if (this.centerPill) this.centerPill.style.display = (showProgWrap || showTm) ? '' : 'none';
     this.progressEl.innerHTML = '';
-    this.progressEl.append(
-      el('div', { class: 'pbar' }, el('div', { class: 'pbar-fill', style: { width: (p * 100).toFixed(1) + '%' } })),
-      el('span', { class: 'hud-pct' }, `${Math.floor(p * 100)}%`),
-      el('span', { class: 'hud-count' }, `${C.geo.count} pcs`),
-    );
+    if (showProg) {
+      this.progressEl.append(
+        el('div', { class: 'pbar' }, el('div', { class: 'pbar-fill', style: { width: (p * 100).toFixed(1) + '%' } })),
+        el('span', { class: 'hud-pct' }, `${Math.floor(p * 100)}%`),
+      );
+    }
+    if (showCnt) {
+      this.progressEl.append(el('span', { class: 'hud-count' }, `${C.geo.count} pcs`));
+    }
     const myPts = (C.state.stats.points || {})[C.me?.name || getSettings().nickname] || 0;
-    if (S.showPoints !== false) this.progressEl.append(el('span', { class: 'hud-points', 'data-tip': 'Points: 10 per join, a streak of joins gives more' }, '★ ' + myPts));
+    if (showPts) {
+      this.progressEl.append(el('span', { class: 'hud-points', 'data-tip': 'Points: 10 per join, a streak of joins gives more' }, '★ ' + myPts));
+    }
     this.progressEl.dataset.tip = `Joined ${placed} of ${C.geo.count - 1}`;
     this.updateClock();
     this.hud?.scheduleLayout();

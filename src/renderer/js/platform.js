@@ -11,6 +11,7 @@ const electronPlatform = api ? {
     hostLan: !!api.lanStart,
     tunnel: !!api.tunnelStart,
     profiles: !!api.getProfiles,
+    profileArchive: !!api.exportProfile,
     fileExport: !!api.saveFile,
     nativeFullscreen: !!api.toggleFullscreen,
     dataDir: !!api.openDataDir,

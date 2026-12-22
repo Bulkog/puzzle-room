@@ -77,6 +77,7 @@ export const DEFAULTS = {
   showCursors: true,
   showTimer: true,
   showProgress: true,
+  showPieceCount: true,
   showLockBadges: false,
   showPoints: true,        // общий счёт на панели
   showPointPopups: true,   // всплывающие «+10» над кусочками
@@ -138,10 +139,15 @@ export const DEFAULTS = {
   mipmaps: true,
   renderScale: 1,        // table render scale
   fpsCap: 0,             // 0 - uncapped
+  showPerf: false,       // live FPS & frame-time breakdown overlay (F3)
   // ещё интерфейс
   hudPos: {},
   hudOpacity: 1,
   hudSize: 'normal',     // compact | normal | large
+  hudAutoHide: false,    // fade HUD bars out automatically while puzzling
+  showMobileFab: true,   // floating quick-actions button on touch devices
+  mobFabAutoFade: true,  // dim floating quick-actions button while puzzling
+  mobilePortraitCols: '1', // '1' (wide edge-to-edge) | '2' (2-column grid) on portrait phones
   showLeftPill: true,
   showRightPill: true,
   showZoomPill: true,
@@ -231,6 +237,20 @@ export function getSettings() {
       // лишнее из прошлых версий
       for (const k of ['boardKeys', 'wasdRotateQE', 'booruCreds']) delete cache[k];
       cache.settingsRev = 6;
+    }
+    const isMobileEnv = typeof window !== 'undefined' && !window.api && (!!window.AndroidBridge || /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent || ''));
+    if (isMobileEnv && (cache.mobileUiRev || 0) < 2) {
+      if ((cache.mobileUiRev || 0) < 1) {
+        cache.showProgress = false;
+        cache.showPieceCount = false;
+        cache.showPoints = false;
+        cache.showTimer = false;
+        cache.showZoomPill = false;
+      }
+      cache.hudAutoHide = true;
+      cache.mobFabAutoFade = true;
+      cache.mobileUiRev = 2;
+      try { localStorage.setItem(KEY, JSON.stringify(cache)); } catch {}
     }
   }
   return cache;

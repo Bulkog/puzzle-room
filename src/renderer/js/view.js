@@ -37,6 +37,8 @@ function roundRect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
+const TOUCH_MOVE_DPR = 1.25; // чёткость кусочков, пока стол двигают пальцами
+
 export class View {
   constructor(game, host, tableId, opts = {}) {
     this.game = game;
@@ -246,14 +248,6 @@ export class View {
     for (const id of remotePose.keys()) live.add(id);
     const sig = live.size > 300 ? 'n' + live.size + ':' + now : [...live].join(',');
 
-    const key = `${this.cam.x}|${this.cam.y}|${z}|${this.canvas.width}|${this.canvas.height}|${this.table}|${G.sceneVersion}|${art.scale}|${G.gl && !G.gl.lost ? 1 : 0}|${sig}`;
-    if (key !== this.layerKey) {
-      this.layerKey = key;
-      this.renderLayer(live, now);
-    }
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.drawImage(this.layer, 0, 0);
-
     const useGL = !!(G.gl && !G.gl.lost);
     const fairLight = !!C.state.options.rotation && C.state.options.fairLight !== false;
     const isSolved = Object.keys(C.state.groups).length === 1;
@@ -267,16 +261,93 @@ export class View {
     const hover = S.hoverHighlight && G.hover && G.hover.view === this ? G.hover.g : null;
     const D = G.drag;
 
+    const camKey = `${this.cam.x}|${this.cam.y}|${z}|${this.canvas.width}|${this.canvas.height}|${this.table}`;
+    const camMoved = this._lastCamKey !== camKey;
+    this._lastCamKey = camKey;
+    const pc = S.showPerf ? G._perf?._cur : null;
+    if (pc && this.isMain) pc.buf = `${this.canvas.width}x${this.canvas.height}@${dpr.toFixed(1)}`;
+
+    // Fast direct-to-screen path when panning/zooming or playing live video in WebGL2:
+    // avoids copying a full HiDPI WebGL buffer into offscreen `this.layer` and then again into `this.canvas`!
+    const directMode = useGL && (camMoved || !!C.video);
+    if (directMode) {
+      if (pc && this.isMain) pc.mode = 'direct';
+      // Cache static 2D board background separately so live video frames never redraw the 2D table!
+      const bgKey = `${camKey}|${G.sceneVersion}|${S.tableColor}|${S.tableTexture}|${S.textureStrength}|${S.textureScale}|${S.tableTexRes}|${S.outsideColor}|${S.boardShadow}|${S.tableGrid}|${S.vignette}|${S.showAssembly}|${S.assemblyStyle}|${S.assemblyFit}|${S.assemblyOpacity}|${G.ghost ? 1 : 0}`;
+      const bt0 = pc ? performance.now() : 0;
+      if (C.video && !camMoved) {
+        if (!this.bgLayer || this.bgLayer.width !== this.canvas.width || this.bgLayer.height !== this.canvas.height) {
+          this.bgLayer = document.createElement('canvas');
+          this.bgLayer.width = this.canvas.width; this.bgLayer.height = this.canvas.height;
+          this.bgCtx = this.bgLayer.getContext('2d', { alpha: false });
+          this.bgKey = '';
+        }
+        if (this.bgKey !== bgKey) {
+          this.bgKey = bgKey;
+          this.drawBoardBg(this.bgCtx, this.bgLayer.width, this.bgLayer.height, vis);
+        }
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.drawImage(this.bgLayer, 0, 0);
+      } else {
+        this.drawBoardBg(ctx, this.canvas.width, this.canvas.height, vis);
+      }
+      if (pc) pc.bg += performance.now() - bt0;
+      this.layerKey = '';
+      // Draw resting pieces directly from WebGL2 onto screen canvas (single blit!)
+      const staticBatch = [];
+      for (const g of list) {
+        if (live.has(g.id)) continue;
+        this._pushGroupGL(staticBatch, g, g, vis, S, { forceCluster: isSolved && S.hideCompletedSeams !== false });
+      }
+      if (staticBatch.length) {
+        const gt0 = pc ? performance.now() : 0;
+        // Пальцы двигают стол: на экране ×3 каждый кадр в полном разрешении телефону не под силу.
+        // Пока картинка едет, разницы не видно, а как только остановится - перерисуем чётко (settleAt).
+        const q = G.touch && camMoved ? Math.min(1, TOUCH_MOVE_DPR / dpr) : 1;
+        if (q < 1) G.settleAt = now + 120;
+        const res = G.gl.renderBatch(staticBatch, {
+          camX: this.cam.x, camY: this.cam.y, zoom: z, cssW: this.w, cssH: this.h,
+          pw: Math.max(1, Math.round(this.canvas.width * q)), ph: Math.max(1, Math.round(this.canvas.height * q)),
+          settings: q < 1 && effS.hqShadows ? { ...effS, hqShadows: false } : effS, fairLight, mode: 'full',
+        });
+        const gt1 = pc ? performance.now() : 0;
+        if (pc) { pc.gl += gt1 - gt0; pc.pcs += staticBatch.length; }
+        if (res) {
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.drawImage(res.canvas, 0, 0, res.w, res.h, 0, 0, this.canvas.width, this.canvas.height);
+          if (pc) { pc.blit += performance.now() - gt1; pc.blits++; }
+        }
+      }
+      if (S.showLockBadges) this.drawLockBadges(ctx, list, live);
+    } else {
+      if (pc && this.isMain) pc.mode = 'cache';
+      const key = `${camKey}|${G.sceneVersion}|${G.videoVersion || 0}|${art.scale}|${useGL ? 1 : 0}|${sig}`;
+      if (key !== this.layerKey) {
+        this.layerKey = key;
+        const lt0 = pc ? performance.now() : 0;
+        this.renderLayer(live, now);
+        if (pc) pc.bg += performance.now() - lt0;
+      }
+      const dt0 = pc ? performance.now() : 0;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.drawImage(this.layer, 0, 0);
+      if (pc) pc.blit += performance.now() - dt0;
+    }
+
     if (useGL) {
       const blitGL = (batch, mode, settingsObj = effS) => {
         if (!batch.length) return;
+        const ot0 = pc ? performance.now() : 0;
         const res = G.gl.renderBatch(batch, {
           camX: this.cam.x, camY: this.cam.y, zoom: z, cssW: this.w, cssH: this.h,
           pw: this.canvas.width, ph: this.canvas.height, settings: settingsObj, fairLight, mode,
         });
+        const ot1 = pc ? performance.now() : 0;
+        if (pc) { pc.ovl += ot1 - ot0; pc.pcs += batch.length; }
         if (res) {
           ctx.setTransform(1, 0, 0, 1, 0, 0);
           ctx.drawImage(res.canvas, 0, 0, res.w, res.h, 0, 0, this.canvas.width, this.canvas.height);
+          if (pc) { pc.blit += performance.now() - ot1; pc.blits++; }
         }
       };
 
@@ -656,8 +727,31 @@ export class View {
     const shadowLift = extra?.shadowLift ?? (lift > 1 ? 1.3 : 1);
 
     const single = !extra?.forceCluster && g.pieces.length === 1;
+    // Per-piece frustum culling for multi-piece clusters so zooming into a huge assembled cluster
+    // only submits the few on-screen pieces instead of hundreds of off-screen pieces!
+    let doPieceCull = false;
+    let lMinX = -Infinity, lMaxX = Infinity, lMinY = -Infinity, lMaxY = Infinity;
+    if (pcs.length > 1 && !extra?.skipCull && lift === 1 && flipS === 1) {
+      doPieceCull = true;
+      const pad = Math.max(C.geo.pw, C.geo.ph) * 0.25;
+      const wx0 = vis.x0 - pad - pose.x, wx1 = vis.x1 + pad - pose.x;
+      const wy0 = vis.y0 - pad - pose.y, wy1 = vis.y1 + pad - pose.y;
+      // Inverse rotate the 4 corners of the visible world rect into piece-local image space
+      const xA = c * wx0 + s * wy0, yA = -s * wx0 + c * wy0;
+      const xB = c * wx1 + s * wy0, yB = -s * wx1 + c * wy0;
+      const xC = c * wx0 + s * wy1, yC = -s * wx0 + c * wy1;
+      const xD = c * wx1 + s * wy1, yD = -s * wx1 + c * wy1;
+      lMinX = Math.min(xA, xB, xC, xD);
+      lMaxX = Math.max(xA, xB, xC, xD);
+      lMinY = Math.min(yA, yB, yC, yD);
+      lMaxY = Math.max(yA, yB, yC, yD);
+    }
     for (let i = 0; i < pcs.length; i++) {
       const pid = pcs[i];
+      if (doPieceCull) {
+        const pb = C.geo.pieces[pid].bbox;
+        if (pb.x1 < lMinX || pb.x0 > lMaxX || pb.y1 < lMinY || pb.y0 > lMaxY) continue;
+      }
       const alpha = dim && !C.geo.pieces[pid].border ? (S.edgeDim ?? 0.16) : lockA;
       batch.push({ pid, x: pose.x, y: pose.y, c, s, lift, cx, cy, flipS, fcx, alpha, flipped, single, hlColor, hlAlpha, hlWidth, shadowLift });
     }
@@ -720,29 +814,27 @@ export class View {
     return true;
   }
 
-  renderLayer(live, now) {
+  drawBoardBg(ctx, targetW, targetH, vis) {
     const G = this.game, C = G.client;
-    if (!this.layer || this.layer.width !== this.canvas.width || this.layer.height !== this.canvas.height) {
-      this.layer = document.createElement('canvas');
-      this.layer.width = this.canvas.width; this.layer.height = this.canvas.height;
-      this.lctx = this.layer.getContext('2d', { alpha: false });
-    }
-    const ctx = this.lctx, dpr = this.dpr, z = this.cam.zoom;
+    const dpr = this.dpr, z = this.cam.zoom;
     const offx = this.w / 2 - this.cam.x * z, offy = this.h / 2 - this.cam.y * z;
     const k = dpr * z;
     const S = getSettings();
     const B = C.board;
     const size = Math.max(C.geo.pw, C.geo.ph);
     const tbl = C.table(this.table);
+    const br = size * (S.boardRadius ?? 0.6);
+    const fullyInsideBoard = vis.x0 > B.x0 + br && vis.x1 < B.x1 - br && vis.y0 > B.y0 + br && vis.y1 < B.y1 - br;
 
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.fillStyle = S.outsideColor;
-    ctx.fillRect(0, 0, this.layer.width, this.layer.height);
+    if (!fullyInsideBoard) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.fillStyle = S.outsideColor;
+      ctx.fillRect(0, 0, targetW, targetH);
+    }
 
     // стол и мягкая тень (без shadowBlur - он очень медленный)
     ctx.setTransform(k, 0, 0, k, offx * dpr, offy * dpr);
-    const br = size * (S.boardRadius ?? 0.6);
-    if (S.boardShadow) {
+    if (S.boardShadow && !fullyInsideBoard) {
       const step = Math.max(2 / z, size * 0.06);
       for (let i = 6; i >= 1; i--) {
         roundRect(ctx, B.x0 - i * step * 0.6, B.y0 - i * step * 0.4, B.x1 - B.x0 + i * step * 1.2, B.y1 - B.y0 + i * step * 1.4, br + i * step);
@@ -764,16 +856,23 @@ export class View {
         : null;
     }
     ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
+    ctx.imageSmoothingQuality = 'low';
     const worldTileSize = size * 2.6 * S.textureScale;
     const tw = worldTileSize / (this.patTileW || 512);
     this.pat.setTransform(new DOMMatrix([tw, 0, 0, tw, 0, 0]));
-    roundRect(ctx, B.x0, B.y0, B.x1 - B.x0, B.y1 - B.y0, br);
+    const vx0 = Math.max(B.x0, vis.x0), vy0 = Math.max(B.y0, vis.y0);
+    const vx1 = Math.min(B.x1, vis.x1), vy1 = Math.min(B.y1, vis.y1);
+    const vw = Math.max(0, vx1 - vx0), vh = Math.max(0, vy1 - vy0);
     ctx.fillStyle = this.pat;
-    ctx.fill();
+    if (fullyInsideBoard) {
+      ctx.fillRect(vx0, vy0, vw, vh);
+    } else {
+      roundRect(ctx, B.x0, B.y0, B.x1 - B.x0, B.y1 - B.y0, br);
+      ctx.fill();
+    }
 
-    // Zoom-adaptive fine micro-grain octave: keeps table surface sharp at arbitrary zoom
-    if (this.detailPat) {
+    // Zoom-adaptive fine micro-grain octave: uses fast hardware source-over clamped to visible rect
+    if (this.detailPat && vw > 0 && vh > 0) {
       const screenTilePx = worldTileSize * z * dpr;
       const ratio = screenTilePx / (this.patTileW || 512);
       if (ratio > 1.05) {
@@ -781,37 +880,31 @@ export class View {
         const oct = Math.floor(log2R);
         const frac = log2R - oct;
         ctx.save();
-        ctx.clip();
-        ctx.globalCompositeOperation = 'overlay';
+        if (!fullyInsideBoard) ctx.clip();
         const scaleA = tw / Math.pow(2, oct + 1);
-        ctx.globalAlpha = Math.min(0.45, (oct === 0 ? frac : 1) * 0.42);
+        ctx.globalAlpha = Math.min(0.24, (oct === 0 ? frac : 1) * 0.22);
         this.detailPat.setTransform(new DOMMatrix([scaleA, 0, 0, scaleA, 0, 0]));
         ctx.fillStyle = this.detailPat;
-        ctx.fillRect(B.x0, B.y0, B.x1 - B.x0, B.y1 - B.y0);
-        if (frac > 0.05) {
-          const scaleB = scaleA * 0.5;
-          ctx.globalAlpha = Math.min(0.4, frac * 0.38);
-          this.detailPat.setTransform(new DOMMatrix([scaleB, 0, 0, scaleB, 0, 0]));
-          ctx.fillStyle = this.detailPat;
-          ctx.fillRect(B.x0, B.y0, B.x1 - B.x0, B.y1 - B.y0);
-        }
+        ctx.fillRect(vx0, vy0, vw, vh);
         ctx.restore();
       }
     }
 
-    roundRect(ctx, B.x0, B.y0, B.x1 - B.x0, B.y1 - B.y0, br);
-    ctx.lineWidth = Math.max(1 / z, size * 0.04);
-    ctx.strokeStyle = 'rgba(0,0,0,0.22)';
-    ctx.stroke();
+    if (!fullyInsideBoard) {
+      roundRect(ctx, B.x0, B.y0, B.x1 - B.x0, B.y1 - B.y0, br);
+      ctx.lineWidth = Math.max(1 / z, size * 0.04);
+      ctx.strokeStyle = 'rgba(0,0,0,0.22)';
+      ctx.stroke();
+    }
 
     if (S.tableGrid) {
       ctx.save();
-      roundRect(ctx, B.x0, B.y0, B.x1 - B.x0, B.y1 - B.y0, br); ctx.clip();
+      if (!fullyInsideBoard) { roundRect(ctx, B.x0, B.y0, B.x1 - B.x0, B.y1 - B.y0, br); ctx.clip(); }
       ctx.strokeStyle = 'rgba(255,255,255,0.05)';
       ctx.lineWidth = Math.max(1 / z, size * 0.015);
       ctx.beginPath();
-      for (let x = Math.ceil(B.x0 / size) * size; x < B.x1; x += size) { ctx.moveTo(x, B.y0); ctx.lineTo(x, B.y1); }
-      for (let y = Math.ceil(B.y0 / size) * size; y < B.y1; y += size) { ctx.moveTo(B.x0, y); ctx.lineTo(B.x1, y); }
+      for (let x = Math.ceil(vx0 / size) * size; x < vx1; x += size) { ctx.moveTo(x, vy0); ctx.lineTo(x, vy1); }
+      for (let y = Math.ceil(vy0 / size) * size; y < vy1; y += size) { ctx.moveTo(vx0, y); ctx.lineTo(vx1, y); }
       ctx.stroke();
       ctx.restore();
     }
@@ -819,8 +912,9 @@ export class View {
       const cx = (B.x0 + B.x1) / 2, cy = (B.y0 + B.y1) / 2, rr = Math.hypot(B.x1 - B.x0, B.y1 - B.y0) / 2;
       const vg = ctx.createRadialGradient(cx, cy, rr * 0.35, cx, cy, rr);
       vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, `rgba(0,0,0,${0.5 * S.vignette})`);
-      roundRect(ctx, B.x0, B.y0, B.x1 - B.x0, B.y1 - B.y0, br);
-      ctx.fillStyle = vg; ctx.fill();
+      ctx.fillStyle = vg;
+      if (fullyInsideBoard) ctx.fillRect(vx0, vy0, vw, vh);
+      else { roundRect(ctx, B.x0, B.y0, B.x1 - B.x0, B.y1 - B.y0, br); ctx.fill(); }
     }
     if (this.table === 'main' && S.showAssembly && S.assemblyStyle !== 'none' && C.assembly) {
       const A = C.assembly;
@@ -878,8 +972,43 @@ export class View {
         ctx.globalAlpha = 1;
       }
     }
+  }
 
+  drawLockBadges(ctx, list, live) {
+    const C = this.game.client, dpr = this.dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    for (const g of list) {
+      if (!g.locked || live.has(g.id)) continue;
+      const c = C.groupCenter(g);
+      const s = this.toScreen(c.x, c.y);
+      if (s.x < -20 || s.y < -20 || s.x > this.w + 20 || s.y > this.h + 20) continue;
+      ctx.fillStyle = 'rgba(0,0,0,0.52)';
+      ctx.beginPath(); ctx.arc(s.x, s.y, 10, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.92)';
+      ctx.fillStyle = 'rgba(255,255,255,0.92)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y - 2, 3, Math.PI, 0);
+      ctx.stroke();
+      roundRect(ctx, s.x - 4.5, s.y - 1.5, 9, 7, 1.5);
+      ctx.fill();
+    }
+  }
+
+  renderLayer(live, now) {
+    const G = this.game, C = G.client;
+    if (!this.layer || this.layer.width !== this.canvas.width || this.layer.height !== this.canvas.height) {
+      this.layer = document.createElement('canvas');
+      this.layer.width = this.canvas.width; this.layer.height = this.canvas.height;
+      this.lctx = this.layer.getContext('2d', { alpha: false });
+    }
+    const ctx = this.lctx, dpr = this.dpr, z = this.cam.zoom;
+    const offx = this.w / 2 - this.cam.x * z, offy = this.h / 2 - this.cam.y * z;
+    const k = dpr * z;
+    const S = getSettings();
     const vis = this.visibleRect();
+    this.drawBoardBg(ctx, this.layer.width, this.layer.height, vis);
+
     const list = G.sortedGroups(this.table);
     const isSolved = Object.keys(C.state.groups).length === 1;
     const effS = (isSolved && S.hideCompletedSeams !== false) ? { ...S, seamStyle: 'seamless' } : S;
@@ -907,24 +1036,6 @@ export class View {
       }
     }
 
-    if (S.showLockBadges) {
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      for (const g of list) {
-        if (!g.locked || live.has(g.id)) continue;
-        const c = C.groupCenter(g);
-        const s = this.toScreen(c.x, c.y);
-        if (s.x < -20 || s.y < -20 || s.x > this.w + 20 || s.y > this.h + 20) continue;
-        ctx.fillStyle = 'rgba(0,0,0,0.52)';
-        ctx.beginPath(); ctx.arc(s.x, s.y, 10, 0, Math.PI * 2); ctx.fill();
-        ctx.strokeStyle = 'rgba(255,255,255,0.92)';
-        ctx.fillStyle = 'rgba(255,255,255,0.92)';
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.arc(s.x, s.y - 2, 3, Math.PI, 0);
-        ctx.stroke();
-        roundRect(ctx, s.x - 4.5, s.y - 1.5, 9, 7, 1.5);
-        ctx.fill();
-      }
-    }
+    if (S.showLockBadges) this.drawLockBadges(ctx, list, live);
   }
 }

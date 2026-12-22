@@ -6,7 +6,7 @@ ANDROID_DIR="$ROOT_DIR/android"
 MAIN_DIR="$ANDROID_DIR/app/src/main"
 BUILD_DIR="$ANDROID_DIR/build"
 DIST_DIR="$ROOT_DIR/dist"
-OUT_APK="$DIST_DIR/PuzzleRoom-android.apk"
+OUT_APK="${OUT_APK:-$DIST_DIR/PuzzleRoom-android.apk}"
 
 SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 if [[ -z "$SDK_ROOT" || ! -d "$SDK_ROOT" ]]; then
@@ -78,17 +78,20 @@ echo "==> Packaging classes.dex into APK..."
 echo "==> Running zipalign..."
 run_host_tool "$ZIPALIGN" -f 4 "$BUILD_DIR/unaligned.apk" "$BUILD_DIR/aligned.apk"
 
-# 7. Sign APK (persistent debug keystore so upgrades keep app data)
+# 7. Sign APK (supports CI release keystore via env vars, or persistent local debug keystore)
 KEYSTORE_DIR="${HOME}/.android"
-KEYSTORE="$KEYSTORE_DIR/puzzleroom-debug.keystore"
-mkdir -p "$KEYSTORE_DIR"
+KEYSTORE="${ANDROID_KEYSTORE_PATH:-$KEYSTORE_DIR/puzzleroom-debug.keystore}"
+KS_PASS="${ANDROID_KEYSTORE_PASS:-puzzleroom}"
+KEY_ALIAS="${ANDROID_KEY_ALIAS:-puzzleroom}"
+KEY_PASS="${ANDROID_KEY_PASS:-$KS_PASS}"
+mkdir -p "$(dirname "$KEYSTORE")"
 if [[ ! -f "$KEYSTORE" ]]; then
   echo "==> Generating persistent signing keystore at $KEYSTORE..."
   keytool -genkeypair -v \
     -keystore "$KEYSTORE" \
-    -storepass puzzleroom \
-    -keypass puzzleroom \
-    -alias puzzleroom \
+    -storepass "$KS_PASS" \
+    -keypass "$KEY_PASS" \
+    -alias "$KEY_ALIAS" \
     -keyalg RSA \
     -keysize 2048 \
     -validity 10000 \
@@ -98,9 +101,9 @@ fi
 echo "==> Signing APK with apksigner..."
 "$APKSIGNER" sign \
   --ks "$KEYSTORE" \
-  --ks-key-alias puzzleroom \
-  --ks-pass pass:puzzleroom \
-  --key-pass pass:puzzleroom \
+  --ks-key-alias "$KEY_ALIAS" \
+  --ks-pass "pass:$KS_PASS" \
+  --key-pass "pass:$KEY_PASS" \
   --out "$OUT_APK" \
   "$BUILD_DIR/aligned.apk"
 

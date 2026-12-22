@@ -263,8 +263,12 @@ export function backgroundDetailTile(kind, strength = 1) {
     const x = i % S, y = (i / S) | 0;
     const hx = h[y * S + ((x + 1) % S)] - h[i], hy = h[((y + 1) % S) * S + x] - h[i];
     const v = Math.max(-127, Math.min(127, Math.round(h[i] * amp + (-hx - hy) * amp * 0.85)));
-    const p = 128 + v;
-    img.data[i * 4] = p; img.data[i * 4 + 1] = p; img.data[i * 4 + 2] = p; img.data[i * 4 + 3] = 255;
+    // Alpha-blended micro-relief (uses fast hardware source-over instead of costly overlay blend)
+    const cVal = v >= 0 ? 255 : 0;
+    img.data[i * 4] = cVal;
+    img.data[i * 4 + 1] = cVal;
+    img.data[i * 4 + 2] = cVal;
+    img.data[i * 4 + 3] = Math.min(255, Math.abs(v) * 2);
   }
   g.putImageData(img, 0, 0);
   detailTileCache.set(key, c);

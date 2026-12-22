@@ -3,8 +3,9 @@ import { getSettings, setSettings } from './settings.js';
 
 export const ACTIONS = [
   ['Pieces', [
-    ['grab', 'Left mouse button (keyboard: drag / box-select)', ['KeyG']],
-    ['keyRmb', 'Right mouse button (keyboard: pan table / menu)', ['KeyC']],
+    ['grab', 'Left mouse button (hold: drag / box-select)', ['KeyG']],
+    ['grabToggle', 'Pick up / drop piece (toggle)', ['KeyX']],
+    ['keyRmb', 'Right mouse button (hold: pan table / menu)', ['KeyC']],
     ['rotL', 'Rotate counter-clockwise', ['KeyQ', 'ArrowLeft']],
     ['rotR', 'Rotate clockwise', ['KeyE', 'ArrowRight']],
     ['flip', 'Flip', ['KeyF']],
@@ -32,6 +33,7 @@ export const ACTIONS = [
     ['minimap', 'Mini-map', ['KeyM']],
     ['magnifier', 'Magnifier (hold)', ['KeyV']],
     ['zen', 'Zen mode (hide UI)', ['F2']],
+    ['perf', 'Performance overlay', ['F3']],
     ['fullscreen', 'Full screen', ['F11']],
   ]],
   ['Tables', [
@@ -101,7 +103,7 @@ export function actionFor(e) {
     if (base === 'panUp' || base === 'panDown' || base === 'panLeft' || base === 'panRight') return base;
   }
   // Allow modifiers (Ctrl/Shift/Alt) with virtual mouse keys just like real LMB/RMB
-  if (base === 'grab' || base === 'keyRmb') return base;
+  if (base === 'grab' || base === 'grabToggle' || base === 'keyRmb') return base;
   return null;
 }
 
@@ -187,7 +189,6 @@ export const CONTROL_PRESETS = [
       pickMode: 'hold',
       emptyDrag: 'select',
       keyNavMode: 'zones',
-      keyGrabMode: 'hold',
       keymap: {
         panUp: ['ArrowUp'],
         panDown: ['ArrowDown'],
@@ -201,25 +202,23 @@ export const CONTROL_PRESETS = [
   {
     id: 'wasd',
     name: 'WASD + Keyboard mouse',
-    desc: 'Smooth W/A/S/D table pan, Q/E rotate, hold G as LMB (drag / select) and C as RMB (pan)',
+    desc: 'Smooth W/A/S/D table pan, Q/E rotate, G = hold LMB, X = toggle pick/drop, C = hold RMB',
     patch: {
       pickMode: 'hold',
       emptyDrag: 'select',
       keyNavMode: 'wasd',
-      keyGrabMode: 'hold',
       keymap: {},
     },
   },
   {
     id: 'trackpad',
     name: 'Laptop / Trackpad',
-    desc: 'Hold Space/G as Left Mouse (drag pieces or box-select) & C as Right Mouse (pan table with trackpad), W/A/S/D pan, Q/E rotate',
+    desc: 'Space/G = hold LMB (drag / box-select), X = toggle pick/drop, C = hold RMB (pan table), W/A/S/D pan, Q/E rotate',
     patch: {
       pickMode: 'hold',
       emptyDrag: 'select',
       keyNavMode: 'wasd',
-      keyGrabMode: 'hold',
-      keymap: { grab: ['Space', 'KeyG'], keyRmb: ['KeyC'], align: ['KeyT'] },
+      keymap: { grab: ['Space', 'KeyG'], grabToggle: ['KeyX'], keyRmb: ['KeyC'], align: ['KeyT'] },
     },
   },
 ];

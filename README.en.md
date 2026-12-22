@@ -4,7 +4,7 @@
 
 Desktop jigsaw puzzle application for turning your own images into puzzles, solo or cooperatively over LAN, virtual LAN (Tailscale, ZeroTier, Radmin VPN), or Cloudflare Tunnel.
 
-Current version: **0.10.0**. Runs on Windows, macOS, and Linux; an Android build can be made from source.
+Current version: **0.10.1**. Ready-made builds for Windows, Linux and Android are in [Releases](https://github.com/Bulkog/puzzle-room/releases); on macOS run it from source.
 
 **Languages:** English (default), Ukrainian, Russian. Switchable live in Settings -> General without restarting.
 

@@ -15,6 +15,14 @@ import { CloudflareTunnel } from './tunnel.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
+// Linux Wayland (e.g. Asahi/Mesa): avoid NV12 Y_UV 420 CpuRead GBM errors on video frames
+if (process.platform === 'linux') {
+  app.commandLine.appendSwitch('disable-gpu-memory-buffer-video-frames');
+  const prev = app.commandLine.getSwitchValue('disable-features');
+  const feats = ['AcceleratedVideoDecodeLinuxGL', 'AcceleratedVideoDecodeLinuxZeroCopyGL', 'VaapiVideoDecoder'];
+  app.commandLine.appendSwitch('disable-features', prev ? `${prev},${feats.join(',')}` : feats.join(','));
+}
+
 // Портативный режим: если рядом с программой лежит portable.txt,
 // комнаты и настройки хранятся в папке data рядом с ней (а не в AppData / Temp)
 if (app.isPackaged) {

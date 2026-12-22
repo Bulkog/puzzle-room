@@ -59,6 +59,9 @@ export function applyTheme() {
   document.documentElement.classList.toggle('light', luminance(ui.bg) > 0.5);
   document.documentElement.classList.toggle('no-anim', !S.animations);
   document.documentElement.classList.toggle('hide-toasts', !S.showToasts);
+  document.documentElement.classList.toggle('is-mobile', !!platform.caps.mobile);
+  document.documentElement.classList.toggle('mob-cols-2', String(S.mobilePortraitCols) === '2');
+  document.documentElement.classList.toggle('hide-mob-fab', S.showMobileFab === false);
   if (lastZoom !== S.uiScale) {
     lastZoom = S.uiScale;
     platform.setZoom(S.uiScale);

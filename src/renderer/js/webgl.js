@@ -70,16 +70,17 @@ function parseColorRGBA(str, alpha = 1) {
 // ============================================================
 
 const COMMON_CURVE_HELPERS = /* glsl */ `
-vec4 fetchTexel(sampler2D tex, int idx, int width) {
-  return texelFetch(tex, ivec2(idx % width, idx / width), 0);
+// Power-of-two bitmask fetch (avoids costly integer div/mod per curve on GPU)
+vec4 fetchCurve(int idx) {
+  return texelFetch(uCurvesTex, ivec2(idx & 2047, idx >> 11), 0);
 }
 
 // Exact Slug/Lengyel horizontal ray-crossing test
 bool testInside(vec2 p, int startCurve, int endCurve) {
   int winding = 0;
   for (int i = startCurve; i < endCurve; i++) {
-    vec4 t0 = fetchTexel(uCurvesTex, i * 2, ${CURVES_TEX_W});
-    vec4 t1 = fetchTexel(uCurvesTex, i * 2 + 1, ${CURVES_TEX_W});
+    vec4 t0 = fetchCurve(i * 2);
+    vec4 t1 = fetchCurve(i * 2 + 1);
     if (t1.z > p.y) break;
     if (t1.w < p.y) continue;
 
@@ -172,26 +173,203 @@ vec3 distToQuadBezier(vec2 pos, vec2 A, vec2 B, vec2 C) {
   }
 }
 
-// Finds minimum distance and delta vector within maxDist, skipping curves outside expanded AABB
+// Fast 2-segment quadratic polyline distance^2 (zero Cardano / trig / pow - ideal for soft shadows)
+float distSqQuadFast(vec2 p, vec2 p0, vec2 p1, vec2 p2) {
+  vec2 m = 0.25 * p0 + 0.5 * p1 + 0.25 * p2;
+  vec2 e1 = m - p0;
+  float t1 = clamp(dot(p - p0, e1) / max(dot(e1, e1), 1e-8), 0.0, 1.0);
+  vec2 v1 = p - (p0 + e1 * t1);
+  vec2 e2 = p2 - m;
+  float t2 = clamp(dot(p - m, e2) / max(dot(e2, e2), 1e-8), 0.0, 1.0);
+  vec2 v2 = p - (m + e2 * t2);
+  return min(dot(v1, v1), dot(v2, v2));
+}
+
+// Finds minimum distance and delta vector within maxDist using exact sagitta capsule pre-reject
 vec3 nearestCurve(vec2 p, int startCurve, int endCurve, float maxDist) {
+  float minDist = maxDist;
   float minDistSq = maxDist * maxDist;
   vec2 bestDelta = vec2(0.0, 1.0);
   for (int i = startCurve; i < endCurve; i++) {
-    vec4 t0 = fetchTexel(uCurvesTex, i * 2, ${CURVES_TEX_W});
-    vec4 t1 = fetchTexel(uCurvesTex, i * 2 + 1, ${CURVES_TEX_W});
-    if (t1.z > p.y + maxDist) break;
-    if (t1.w < p.y - maxDist) continue;
+    vec4 t0 = fetchCurve(i * 2);
+    vec4 t1 = fetchCurve(i * 2 + 1);
+    if (t1.z > p.y + minDist) break;
+    if (t1.w < p.y - minDist) continue;
     vec2 p0 = t0.xy, p1 = t0.zw, p2 = t1.xy;
     float minX = min(p0.x, min(p1.x, p2.x));
     float maxX = max(p0.x, max(p1.x, p2.x));
-    if (p.x < minX - maxDist || p.x > maxX + maxDist) continue;
+    if (p.x < minX - minDist || p.x > maxX + minDist) continue;
+    vec2 e = p2 - p0;
+    float tSeg = clamp(dot(p - p0, e) / max(dot(e, e), 1e-8), 0.0, 1.0);
+    vec2 dSeg = p - (p0 + e * tSeg);
+    float dSegSq = dot(dSeg, dSeg);
+    vec2 sagV = p1 - 0.5 * (p0 + p2);
+    float sagSq = dot(sagV, sagV) * 0.25;
+    if (sagSq < 1e-4) {
+      if (dSegSq < minDistSq) { minDistSq = dSegSq; minDist = sqrt(minDistSq); bestDelta = dSeg; }
+      continue;
+    }
+    float bound = minDist + sqrt(sagSq);
+    if (dSegSq >= bound * bound) continue;
     vec3 res = distToQuadBezier(p, p0, p1, p2);
     if (res.x < minDistSq) {
       minDistSq = res.x;
+      minDist = sqrt(minDistSq);
       bestDelta = res.yz;
     }
   }
-  return vec3(sqrt(minDistSq), bestDelta);
+  return vec3(minDist, bestDelta);
+}
+
+// Fast single-pass inside + soft-shadow distance (no Cardano, half-res shadow pass)
+float evalShadowFast(vec2 p, int startCurve, int endCurve, float maxDist, out bool inside) {
+  int winding = 0;
+  float minDistSq = maxDist * maxDist;
+  for (int i = startCurve; i < endCurve; i++) {
+    vec4 t0 = fetchCurve(i * 2);
+    vec4 t1 = fetchCurve(i * 2 + 1);
+    if (t1.z > p.y + maxDist) break;
+    if (t1.w < p.y - maxDist) continue;
+
+    vec2 p0 = t0.xy, p1 = t0.zw, p2 = t1.xy;
+    float minX = min(p0.x, min(p1.x, p2.x));
+    float maxX = max(p0.x, max(p1.x, p2.x));
+
+    if (t1.z <= p.y && t1.w >= p.y && maxX > p.x) {
+      if (minX > p.x) {
+        winding += int(p2.y > p.y) - int(p0.y > p.y);
+      } else {
+        vec2 a = p0 - p, b = p1 - p, c = p2 - p;
+        uint code = uint(a.y > 0.0) | (uint(b.y > 0.0) << 1u) | (uint(c.y > 0.0) << 2u);
+        if (code != 0u && code != 7u) {
+          float A = a.y - 2.0 * b.y + c.y;
+          float B = a.y - b.y;
+          float C = a.y;
+          float tA, tB;
+          bool valid = true;
+          if (abs(A) < 1e-5) {
+            if (abs(B) < 1e-7) valid = false;
+            else { tA = C / (2.0 * B); tB = tA; }
+          } else {
+            float discSq = B * B - A * C;
+            if (discSq < 0.0) valid = false;
+            else {
+              float disc = sqrt(discSq);
+              tA = (B - disc) / A;
+              tB = (B + disc) / A;
+            }
+          }
+          if (valid) {
+            float Ax = a.x - 2.0 * b.x + c.x;
+            float Bx2 = 2.0 * (a.x - b.x);
+            if (((0x2Eu >> code) & 1u) != 0u) {
+              float x1 = (Ax * tA - Bx2) * tA + a.x;
+              if (x1 > 0.0) winding -= 1;
+            }
+            if (((0x74u >> code) & 1u) != 0u) {
+              float x2 = (Ax * tB - Bx2) * tB + a.x;
+              if (x2 > 0.0) winding += 1;
+            }
+          }
+        }
+      }
+    }
+
+    if (p.x >= minX - maxDist && p.x <= maxX + maxDist) {
+      float d2 = distSqQuadFast(p, p0, p1, p2);
+      if (d2 < minDistSq) minDistSq = d2;
+    }
+  }
+  inside = (winding != 0);
+  return sqrt(minDistSq);
+}
+
+// Single-pass combined inside test + exact nearest edge distance with sagitta capsule pre-reject
+vec3 evalPiece(vec2 p, int startCurve, int endCurve, float maxDist, out bool inside) {
+  int winding = 0;
+  float minDist = maxDist;
+  float minDistSq = maxDist * maxDist;
+  vec2 bestDelta = vec2(0.0, 1.0);
+  for (int i = startCurve; i < endCurve; i++) {
+    vec4 t0 = fetchCurve(i * 2);
+    vec4 t1 = fetchCurve(i * 2 + 1);
+    if (t1.z > p.y + minDist) break;
+    if (t1.w < p.y - minDist) continue;
+
+    vec2 p0 = t0.xy, p1 = t0.zw, p2 = t1.xy;
+    float minX = min(p0.x, min(p1.x, p2.x));
+    float maxX = max(p0.x, max(p1.x, p2.x));
+
+    // Winding ray-crossing (only when curve Y-span contains p.y)
+    if (t1.z <= p.y && t1.w >= p.y && maxX > p.x) {
+      if (minX > p.x) {
+        winding += int(p2.y > p.y) - int(p0.y > p.y);
+      } else {
+        vec2 a = p0 - p, b = p1 - p, c = p2 - p;
+        uint code = uint(a.y > 0.0) | (uint(b.y > 0.0) << 1u) | (uint(c.y > 0.0) << 2u);
+        if (code != 0u && code != 7u) {
+          float A = a.y - 2.0 * b.y + c.y;
+          float B = a.y - b.y;
+          float C = a.y;
+          float tA, tB;
+          bool valid = true;
+          if (abs(A) < 1e-5) {
+            if (abs(B) < 1e-7) valid = false;
+            else { tA = C / (2.0 * B); tB = tA; }
+          } else {
+            float discSq = B * B - A * C;
+            if (discSq < 0.0) valid = false;
+            else {
+              float disc = sqrt(discSq);
+              tA = (B - disc) / A;
+              tB = (B + disc) / A;
+            }
+          }
+          if (valid) {
+            float Ax = a.x - 2.0 * b.x + c.x;
+            float Bx2 = 2.0 * (a.x - b.x);
+            if (((0x2Eu >> code) & 1u) != 0u) {
+              float x1 = (Ax * tA - Bx2) * tA + a.x;
+              if (x1 > 0.0) winding -= 1;
+            }
+            if (((0x74u >> code) & 1u) != 0u) {
+              float x2 = (Ax * tB - Bx2) * tB + a.x;
+              if (x2 > 0.0) winding += 1;
+            }
+          }
+        }
+      }
+    }
+
+    // Distance to quadratic Bezier with exact sagitta capsule reject (skips ~85% of Cardano calls!)
+    if (p.x >= minX - minDist && p.x <= maxX + minDist) {
+      vec2 e = p2 - p0;
+      float tSeg = clamp(dot(p - p0, e) / max(dot(e, e), 1e-8), 0.0, 1.0);
+      vec2 dSeg = p - (p0 + e * tSeg);
+      float dSegSq = dot(dSeg, dSeg);
+      vec2 sagV = p1 - 0.5 * (p0 + p2);
+      float sagSq = dot(sagV, sagV) * 0.25;
+      if (sagSq < 1e-4) {
+        if (dSegSq < minDistSq) {
+          minDistSq = dSegSq;
+          minDist = sqrt(minDistSq);
+          bestDelta = dSeg;
+        }
+      } else {
+        float bound = minDist + sqrt(sagSq);
+        if (dSegSq < bound * bound) {
+          vec3 res = distToQuadBezier(p, p0, p1, p2);
+          if (res.x < minDistSq) {
+            minDistSq = res.x;
+            minDist = sqrt(minDistSq);
+            bestDelta = res.yz;
+          }
+        }
+      }
+    }
+  }
+  inside = (winding != 0);
+  return vec3(minDist, bestDelta);
 }
 `;
 
@@ -225,15 +403,17 @@ flat out vec2 vRotCS;
 flat out vec4 vHighlight;
 flat out float vHighlightImgW;
 flat out float vHeightVal;
+flat out vec4 vInnerBox;
 
-vec4 fetchTexel(sampler2D tex, int idx, int width) {
-  return texelFetch(tex, ivec2(idx % width, idx / width), 0);
+vec4 fetchRange(int idx) {
+  return texelFetch(uPieceRangesTex, ivec2(idx & 1023, idx >> 10), 0);
 }
 
 void main() {
   int pid = int(aPose2.z + 0.5);
-  vec4 r0 = fetchTexel(uPieceRangesTex, pid * 2, ${RANGES_TEX_W});
-  vec4 r1 = fetchTexel(uPieceRangesTex, pid * 2 + 1, ${RANGES_TEX_W});
+  vec4 r0 = fetchRange(pid * 3);
+  vec4 r1 = fetchRange(pid * 3 + 1);
+  vInnerBox = fetchRange(pid * 3 + 2);
 
   vStartCurve = int(r0.x + 0.5);
   vEndCurve = vStartCurve + int(r0.y + 0.5);
@@ -267,7 +447,7 @@ void main() {
 
   vec2 screen = (worldPos - uCamPos) * uCamZoom;
   vec2 ndc = vec2(screen.x / (uViewport.x * 0.5), -screen.y / (uViewport.y * 0.5));
-  gl_Position = vec4(ndc, 0.0, 1.0);
+  gl_Position = vec4(ndc, 1.0 - 2.0 * aExtra.z, 1.0);
 }
 `;
 
@@ -303,10 +483,29 @@ flat in vec2 vRotCS;
 flat in vec4 vHighlight;
 flat in float vHighlightImgW;
 flat in float vHeightVal;
+flat in vec4 vInnerBox;
 
 out vec4 fragColor;
 
 ${COMMON_CURVE_HELPERS}
+
+vec3 sampleFaceColor(bool flipped, vec2 uvDx, vec2 uvDy, vec2 tileDx, vec2 tileDy) {
+  if (!flipped) {
+    return textureGrad(uImage, clamp(vUv, 0.0, 1.0), uvDx, uvDy).rgb;
+  } else if (uHasBackImg > 0.5) {
+    vec2 buv = vec2(
+      uBackXf0.x * vUv.x + uBackXf0.y * vUv.y + uBackXf0.z,
+      uBackXf0.w * vUv.x + uBackXf1.x * vUv.y + uBackXf1.y
+    );
+    vec2 buvDx = vec2(uBackXf0.x * uvDx.x + uBackXf0.y * uvDx.y, uBackXf0.w * uvDx.x + uBackXf1.x * uvDx.y);
+    vec2 buvDy = vec2(uBackXf0.x * uvDy.x + uBackXf0.y * uvDy.y, uBackXf0.w * uvDy.x + uBackXf1.x * uvDy.y);
+    if (uBackXf1.z > 0.5 && (buv.x < 0.0 || buv.x > 1.0 || buv.y < 0.0 || buv.y > 1.0)) {
+      return uBackColor;
+    }
+    return textureGrad(uBackImage, clamp(buv, 0.0, 1.0), buvDx, buvDy).rgb;
+  }
+  return textureGrad(uBackTile, vImgPos / 144.0, tileDx, tileDy).rgb;
+}
 
 void main() {
   // Always compute derivatives before any control-flow / discard!
@@ -316,11 +515,12 @@ void main() {
   vec2 tileDy = dFdy(vImgPos) / 144.0;
   float aa = max(max(length(vec2(dFdx(vImgPos.x), dFdy(vImgPos.x))), length(vec2(dFdx(vImgPos.y), dFdy(vImgPos.y)))), 1e-4);
 
-  bool inside = testInside(vImgPos, vStartCurve, vEndCurve);
+  bool inSafe = vImgPos.x > vInnerBox.x && vImgPos.x < vInnerBox.y
+             && vImgPos.y > vInnerBox.z && vImgPos.y < vInnerBox.w;
 
-  // Mode 3: Height FBO pass for HQ screen-space shadows (winding-only, super fast!)
+  // Mode 3: Height FBO pass for HQ screen-space shadows (0 curve loops inside safe interior!)
   if (uMode == 3) {
-    if (!inside) discard;
+    if (!inSafe && !testInside(vImgPos, vStartCurve, vEndCurve)) discard;
     float h = clamp(vHeightVal, 0.0, 1.0);
     float hi = floor(h * 255.0) / 255.0;
     float lo = fract(h * 255.0);
@@ -330,47 +530,54 @@ void main() {
 
   float lw = max(0.8, uPieceSize * 0.014);
 
-  // Mode 1: Fast analytical shadow pass
+  // Mode 1: Fast half-res analytical shadow pass (zero Cardano loops!)
   if (uMode == 1) {
-    float blur = max(1.5, uPieceSize * 0.045);
-    if (!inside) {
-      vec3 nr = nearestCurve(vImgPos, vStartCurve, vEndCurve, blur + aa);
-      if (nr.x >= blur + aa) discard;
-      float sCov = 1.0 - smoothstep(-blur * 0.2, blur, nr.x);
-      float a = sCov * uBevel * vAlpha; // uBevel carries shadow opacity in mode 1
-      fragColor = vec4(0.0, 0.0, 0.0, a);
-      return;
-    } else {
-      vec3 nr = nearestCurve(vImgPos, vStartCurve, vEndCurve, blur * 0.35 + aa);
-      float sCov = 1.0 - smoothstep(-blur * 0.2, blur, -nr.x);
-      float a = sCov * uBevel * vAlpha;
+    if (inSafe) {
+      float a = uBevel * vAlpha;
       fragColor = vec4(0.0, 0.0, 0.0, a);
       return;
     }
+    float blur = max(1.5, uPieceSize * 0.045);
+    bool inside;
+    float d = evalShadowFast(vImgPos, vStartCurve, vEndCurve, blur + aa, inside);
+    if (inside) {
+      float a = uBevel * vAlpha;
+      fragColor = vec4(0.0, 0.0, 0.0, a);
+      return;
+    }
+    if (d >= blur + aa) discard;
+    float sCov = 1.0 - smoothstep(-blur * 0.2, blur, d);
+    float a = sCov * uBevel * vAlpha;
+    fragColor = vec4(0.0, 0.0, 0.0, a);
+    return;
   }
 
   // Mode 4: Crisp outer border pass (drawn behind faces for Clean / Seamless styles)
   if (uMode == 4) {
+    if (inSafe) discard;
     float rimW = max(lw * (0.9 + uOutline * 1.1), aa * 1.15);
-    if (!inside) {
-      vec3 nr = nearestCurve(vImgPos, vStartCurve, vEndCurve, rimW + aa);
-      if (nr.x >= rimW + aa) discard;
-      float rCov = 1.0 - smoothstep(rimW - aa * 0.6, rimW + aa * 0.6, nr.x);
-      float a = rCov * (0.45 + 0.55 * clamp(uOutline, 0.0, 1.0)) * vAlpha;
-      vec3 col = (uSeamStyle == 1) ? vec3(0.24) : vec3(0.14);
-      fragColor = vec4(col * a, a);
-      return;
-    }
-    discard;
+    bool inside;
+    vec3 nr = evalPiece(vImgPos, vStartCurve, vEndCurve, rimW + aa, inside);
+    if (inside || nr.x >= rimW + aa) discard;
+    float rCov = 1.0 - smoothstep(rimW - aa * 0.6, rimW + aa * 0.6, nr.x);
+    float a = rCov * (0.45 + 0.55 * clamp(uOutline, 0.0, 1.0)) * vAlpha;
+    vec3 col = (uSeamStyle == 1) ? vec3(0.24) : vec3(0.14);
+    fragColor = vec4(col * a, a);
+    return;
   }
 
   // Mode 5: Dilated outer halo fill (union via gl.MAX for uniform outer-contour highlight)
   if (uMode == 5) {
     if (vHighlight.a <= 0.001) discard;
+    if (inSafe) {
+      fragColor = vec4(vHighlight.rgb * vHighlight.a, vHighlight.a);
+      return;
+    }
     float hw = max(vHighlightImgW, aa * 1.25);
+    bool inside;
+    vec3 nr = evalPiece(vImgPos, vStartCurve, vEndCurve, hw + aa, inside);
     float cov = 1.0;
     if (!inside) {
-      vec3 nr = nearestCurve(vImgPos, vStartCurve, vEndCurve, hw + aa);
       if (nr.x >= hw + aa) discard;
       cov = 1.0 - smoothstep(hw - aa * 0.75, hw + aa * 0.75, nr.x);
     }
@@ -382,11 +589,14 @@ void main() {
 
   // Mode 6: Exact interior punch-out mask (destination-out erase for outer-contour-only highlight)
   if (uMode == 6) {
-    float cov = 0.0;
-    if (inside) {
-      cov = 1.0;
-    } else {
-      vec3 nr = nearestCurve(vImgPos, vStartCurve, vEndCurve, aa * 1.25);
+    if (inSafe) {
+      fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+      return;
+    }
+    bool inside;
+    vec3 nr = evalPiece(vImgPos, vStartCurve, vEndCurve, aa * 1.25, inside);
+    float cov = 1.0;
+    if (!inside) {
       if (nr.x >= aa * 1.25) discard;
       cov = 1.0 - smoothstep(0.0, aa * 0.85, nr.x);
     }
@@ -398,8 +608,11 @@ void main() {
   if (uMode == 2) {
     if (vHighlight.a <= 0.001) discard;
     float hw = max(vHighlightImgW * 0.65, aa);
-    vec3 nr = nearestCurve(vImgPos, vStartCurve, vEndCurve, hw + aa);
-    if (nr.x >= hw + aa) discard;
+    float padM = hw + aa;
+    if (vImgPos.x > vInnerBox.x + padM && vImgPos.x < vInnerBox.y - padM
+        && vImgPos.y > vInnerBox.z + padM && vImgPos.y < vInnerBox.w - padM) discard;
+    vec3 nr = nearestCurve(vImgPos, vStartCurve, vEndCurve, padM);
+    if (nr.x >= padM) discard;
     float band = 1.0 - smoothstep(hw - aa * 0.75, hw + aa * 0.75, nr.x);
     float a = band * vHighlight.a;
     if (a <= 0.001) discard;
@@ -418,14 +631,23 @@ void main() {
     outlineW = (isSingle || (flipped && uHasBackImg < 0.5)) ? max(lw * 0.55, aa * 0.7) : 0.0;
   } else if (uSeamStyle == 1) {
     // Clean (ReAggie): crisp border on loose single pieces, ultra-subtle hairline on assembled seams
-    outlineW = (uOutline > 0.0 || flipped || isSingle) ? max(lw * (isSingle ? 0.65 : 0.35), aa * 0.65) : 0.0;
+    outlineW = (uOutline > 0.0 || flipped || isSingle) ? max(lw * (isSingle ? 0.8 : 0.4), aa * 0.7) : 0.0;
   } else {
     outlineW = (uOutline > 0.0 || flipped) ? max(lw * (uSeamStyle == 3 ? 0.7 : 0.55), aa * 0.6) : 0.0;
   }
   float hlW = vHighlight.a > 0.001 ? max(vHighlightImgW * 0.65, aa) : 0.0;
   float maxDist = max(max(bevelW, outlineW), hlW) + aa * 1.5;
 
-  vec3 nr = nearestCurve(vImgPos, vStartCurve, vEndCurve, maxDist);
+  // Fast interior path: strictly inside safeBox by maxDist -> 0 curve fetches, 0 Cardano math!
+  if (vImgPos.x > vInnerBox.x + maxDist && vImgPos.x < vInnerBox.y - maxDist
+      && vImgPos.y > vInnerBox.z + maxDist && vImgPos.y < vInnerBox.w - maxDist) {
+    vec3 rgb = sampleFaceColor(flipped, uvDx, uvDy, tileDx, tileDy);
+    fragColor = vec4(rgb * vAlpha, vAlpha);
+    return;
+  }
+
+  bool inside;
+  vec3 nr = evalPiece(vImgPos, vStartCurve, vEndCurve, maxDist, inside);
   float dist = nr.x;
   float sd = inside ? -dist : dist;
 
@@ -435,24 +657,7 @@ void main() {
   float aaShift = (uSeamStyle == 2) ? 0.25 * aa : 0.0;
   float cov = 1.0 - smoothstep(-0.5 * aa + aaShift, 0.5 * aa + aaShift, sd);
 
-  vec3 rgb;
-  if (!flipped) {
-    rgb = textureGrad(uImage, clamp(vUv, 0.0, 1.0), uvDx, uvDy).rgb;
-  } else if (uHasBackImg > 0.5) {
-    vec2 buv = vec2(
-      uBackXf0.x * vUv.x + uBackXf0.y * vUv.y + uBackXf0.z,
-      uBackXf0.w * vUv.x + uBackXf1.x * vUv.y + uBackXf1.y
-    );
-    vec2 buvDx = vec2(uBackXf0.x * uvDx.x + uBackXf0.y * uvDx.y, uBackXf0.w * uvDx.x + uBackXf1.x * uvDx.y);
-    vec2 buvDy = vec2(uBackXf0.x * uvDy.x + uBackXf0.y * uvDy.y, uBackXf0.w * uvDy.x + uBackXf1.x * uvDy.y);
-    if (uBackXf1.z > 0.5 && (buv.x < 0.0 || buv.x > 1.0 || buv.y < 0.0 || buv.y > 1.0)) {
-      rgb = uBackColor;
-    } else {
-      rgb = textureGrad(uBackImage, clamp(buv, 0.0, 1.0), buvDx, buvDy).rgb;
-    }
-  } else {
-    rgb = textureGrad(uBackTile, vImgPos / 144.0, tileDx, tileDy).rgb;
-  }
+  vec3 rgb = sampleFaceColor(flipped, uvDx, uvDy, tileDx, tileDy);
 
   // Edge / bevel shading inside the piece
   if (inside && wantBevel && dist < bevelW) {
@@ -492,7 +697,7 @@ void main() {
     vec3 oCol = (flipped && uHasBackImg < 0.5) ? vec3(0.235, 0.176, 0.098)
       : (uSeamStyle == 1 ? vec3(0.22) : vec3(0.0));
     float oAlpha = (flipped && uHasBackImg < 0.5) ? 0.55
-      : (uSeamStyle == 1 ? (isSingle ? 0.65 : 0.34) * max(uOutline, isSingle ? 0.35 : 0.0)
+      : (uSeamStyle == 1 ? (isSingle ? 0.75 : 0.4) * max(uOutline, isSingle ? 0.4 : 0.0)
       : (uSeamStyle == 2 ? (isSingle ? 0.65 * max(uOutline, 0.35) : 0.0)
       : 0.78 * uOutline));
     rgb = mix(rgb, oCol, oBand * oAlpha);
@@ -522,6 +727,63 @@ void main() {
   vUv = pos * 0.5 + 0.5;
   gl_Position = vec4(pos, 0.0, 1.0);
 }
+`;
+
+const BLIT_TEX_FRAG = /* glsl */ `#version 300 es
+precision mediump float;
+uniform sampler2D uTex;
+in vec2 vUv;
+out vec4 fragColor;
+void main() {
+  vec4 c = texture(uTex, vUv);
+  if (c.a <= 0.002) discard;
+  fragColor = c;
+}
+`;
+
+// Opaque inner-box Early-Z depth pre-pass (zero curves, zero discards -> hardware HSR/Hi-Z on piles!)
+const DEPTH_PREPASS_VERT = /* glsl */ `#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+
+layout(location = 0) in vec2 aCorner;
+layout(location = 1) in vec4 aPose0;
+layout(location = 2) in vec4 aPose1;
+layout(location = 3) in vec4 aPose2;
+layout(location = 5) in vec4 aExtra;
+
+uniform sampler2D uPieceRangesTex;
+uniform vec2 uCamPos;
+uniform float uCamZoom;
+uniform vec2 uViewport;
+
+void main() {
+  if (aPose2.y < 0.999) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
+  int pid = int(aPose2.z + 0.5);
+  int idx = pid * 3 + 2;
+  vec4 ib = texelFetch(uPieceRangesTex, ivec2(idx & 1023, idx >> 10), 0);
+  if (ib.x >= ib.y || ib.z >= ib.w) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
+  vec2 q = mix(vec2(ib.x, ib.z), vec2(ib.y, ib.w), aCorner);
+  float c = aPose0.z, s = aPose0.w;
+  vec2 worldPos = vec2(c * q.x - s * q.y, s * q.x + c * q.y) + aPose0.xy;
+  if (aPose1.x != 1.0) worldPos = aPose1.yz + (worldPos - aPose1.yz) * aPose1.x;
+  if (aPose1.w != 1.0) worldPos.x = aPose2.x + (worldPos.x - aPose2.x) * aPose1.w;
+  vec2 screen = (worldPos - uCamPos) * uCamZoom;
+  vec2 ndc = vec2(screen.x / (uViewport.x * 0.5), -screen.y / (uViewport.y * 0.5));
+  gl_Position = vec4(ndc, 1.0 - 2.0 * aExtra.z, 1.0);
+}
+`;
+
+const DEPTH_PREPASS_FRAG = /* glsl */ `#version 300 es
+precision lowp float;
+void main() {}
 `;
 
 const VOGEL_SHADOW_FRAG = /* glsl */ `#version 300 es
@@ -655,7 +917,7 @@ export class WebGLPuzzleRenderer {
     const gl = this.canvas.getContext('webgl2', {
       alpha: true,
       antialias: false,
-      depth: false,
+      depth: true,
       stencil: false,
       premultipliedAlpha: true,
       desynchronized: false,
@@ -709,6 +971,15 @@ export class WebGLPuzzleRenderer {
       uRadiusPx: gl.getUniformLocation(this.vogelProg, 'uRadiusPx'),
       uStrength: gl.getUniformLocation(this.vogelProg, 'uStrength'),
     };
+    this.blitProg = linkProgram(gl, FULLSCREEN_VERT, BLIT_TEX_FRAG);
+    this.buTex = gl.getUniformLocation(this.blitProg, 'uTex');
+    this.depthProg = linkProgram(gl, DEPTH_PREPASS_VERT, DEPTH_PREPASS_FRAG);
+    this.du = {
+      uPieceRangesTex: gl.getUniformLocation(this.depthProg, 'uPieceRangesTex'),
+      uCamPos: gl.getUniformLocation(this.depthProg, 'uCamPos'),
+      uCamZoom: gl.getUniformLocation(this.depthProg, 'uCamZoom'),
+      uViewport: gl.getUniformLocation(this.depthProg, 'uViewport'),
+    };
 
     // Static quad + dynamic instanced VBO inside VAO
     this.vao = gl.createVertexArray();
@@ -734,12 +1005,30 @@ export class WebGLPuzzleRenderer {
 
     this.emptyVao = gl.createVertexArray();
 
-    // Upload static curve and range float textures
+    // Upload static curve and range+innerBox float textures (3 RGBA32F texels per piece)
     this.curvesTex = this._uploadFloatDataTex(this.curveData.curves, this.curveData.curveCount * 2, CURVES_TEX_W);
-    this.rangesTex = this._uploadFloatDataTex(this.curveData.ranges, this.curveData.pieceCount * 2, RANGES_TEX_W);
+    const pc = this.curveData.pieceCount;
+    const packedRanges = new Float32Array(pc * 12);
+    const srcR = this.curveData.ranges;
+    const srcIB = this.curveData.innerBoxes;
+    for (let i = 0; i < pc; i++) {
+      packedRanges.set(srcR.subarray(i * 8, i * 8 + 8), i * 12);
+      if (srcIB) {
+        packedRanges.set(srcIB.subarray(i * 4, i * 4 + 4), i * 12 + 8);
+      } else {
+        packedRanges[i * 12 + 8] = 1;
+        packedRanges[i * 12 + 9] = -1;
+        packedRanges[i * 12 + 10] = 1;
+        packedRanges[i * 12 + 11] = -1;
+      }
+    }
+    this.rangesTex = this._uploadFloatDataTex(packedRanges, pc * 3, RANGES_TEX_W);
 
     // Upload source image (+ optional back image)
     this.imageTex = this._uploadImageTex(this.image, true);
+    this._imgTexW = this.image ? Math.min(this.image.width || 0, this.maxTexSize) : 0;
+    this._imgTexH = this.image ? Math.min(this.image.height || 0, this.maxTexSize) : 0;
+    this._imgTexMipmaps = true;
     this.backImageTex = this.backImage ? this._uploadImageTex(this.backImage, true) : this._createDummyTex();
     this.backTileTex = this._createDummyTex();
     this.backTileKey = '';
@@ -748,14 +1037,32 @@ export class WebGLPuzzleRenderer {
     this.updateBackTransform(this.backTransform);
   }
 
-  updateImageTexture(source) {
+  updateImageTexture(source, { video = false } = {}) {
     if (this.disposed || this.lost || !this.imageTex || !source) return;
     const gl = this.gl;
-    const src = safeImageSource(source, this.maxTexSize);
+    const sw = source.videoWidth || source.width || 0;
+    const sh = source.videoHeight || source.height || 0;
+    if (!sw || !sh) return;
+    const src = (sw <= this.maxTexSize && sh <= this.maxTexSize) ? source : safeImageSource(source, this.maxTexSize);
+    const nw = src.videoWidth || src.width || sw;
+    const nh = src.videoHeight || src.height || sh;
     gl.bindTexture(gl.TEXTURE_2D, this.imageTex);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
-    gl.generateMipmap(gl.TEXTURE_2D);
+    if (video && this._imgTexMipmaps) {
+      // Avoid regenerating mipmap pyramids 30x/sec for live video frames
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      this._imgTexMipmaps = false;
+    }
+    if (this._imgTexW === nw && this._imgTexH === nh) {
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, src);
+    } else {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
+      this._imgTexW = nw;
+      this._imgTexH = nh;
+    }
+    if (!video && this._imgTexMipmaps) {
+      gl.generateMipmap(gl.TEXTURE_2D);
+    }
   }
 
   updateBackTransform(bt) {
@@ -973,30 +1280,49 @@ export class WebGLPuzzleRenderer {
     };
 
     const useHqShadows = mode === 'full' && shadow > 0 && !!settings.hqShadows;
+    const useFastHalfResShadow = mode === 'full' && shadow > 0 && !useHqShadows;
 
-    // Optional HQ height-aware screen-space shadow FBO pass
-    if (useHqShadows) {
+    // Optional half-res FBO pass: either HQ height buffer OR fast half-res soft shadows (4x fewer pixels!)
+    if (useHqShadows || useFastHalfResShadow) {
       this._ensureHqFbo(pw, ph);
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.hqFbo);
       gl.viewport(0, 0, this.hqW, this.hqH);
-      gl.disable(gl.BLEND);
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
       bindCommon();
-      gl.uniform1f(this.u.uPadImg, Math.max(2, pieceSize * 0.02));
-      gl.uniform2f(this.u.uShadowShift, 0, 0);
-      gl.uniform1i(this.u.uMode, 3);
+      if (useHqShadows) {
+        gl.disable(gl.BLEND);
+        gl.uniform1f(this.u.uPadImg, Math.max(2, pieceSize * 0.02));
+        gl.uniform2f(this.u.uShadowShift, 0, 0);
+        gl.uniform1i(this.u.uMode, 3);
+      } else {
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        const shOfs = pieceSize * 0.024;
+        gl.uniform1f(this.u.uPadImg, Math.max(4, pieceSize * 0.075));
+        gl.uniform2f(this.u.uShadowShift, fairLight ? 0 : -lx * shOfs, fairLight ? 0 : -ly * shOfs);
+        gl.uniform1f(this.u.uBevel, 0.48 * shadow);
+        gl.uniform1i(this.u.uMode, 1);
+      }
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     }
 
     // Clear target region on default framebuffer
+    const useEarlyZ = mode === 'full' && count >= 8;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.enable(gl.SCISSOR_TEST);
     gl.scissor(0, vpY, pw, ph);
     gl.viewport(0, vpY, pw, ph);
     gl.clearColor(0, 0, 0, 0);
-    gl.clear(gl.COLOR_BUFFER_BIT);
+    if (useEarlyZ) {
+      gl.depthMask(true);
+      gl.clearDepth(1.0);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    } else {
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    }
+    gl.disable(gl.DEPTH_TEST);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
@@ -1024,53 +1350,77 @@ export class WebGLPuzzleRenderer {
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     } else {
-      // Pass 1: Shadows
-      if (shadow > 0) {
-        if (useHqShadows) {
-          gl.useProgram(this.vogelProg);
-          gl.bindVertexArray(this.emptyVao);
-          gl.activeTexture(gl.TEXTURE0);
-          gl.bindTexture(gl.TEXTURE_2D, this.hqTex);
-          gl.uniform1i(this.vu.uHeightTex, 0);
-          gl.uniform2f(this.vu.uTexelSize, 1 / this.hqW, 1 / this.hqH);
-          const ofsPx = pieceSize * 0.028 * zoom;
-          const ox = fairLight ? 0 : (-lx * ofsPx) / cssW;
-          const oy = fairLight ? 0 : (ly * ofsPx) / cssH; // Y-up UV
-          gl.uniform2f(this.vu.uLightOffsetUv, ox, oy);
-          gl.uniform1f(this.vu.uRadiusPx, Math.max(2, Math.min(18, pieceSize * 0.045 * zoom * 0.5)));
-          gl.uniform1f(this.vu.uStrength, 0.52 * shadow);
-          gl.drawArrays(gl.TRIANGLES, 0, 3);
-          gl.bindFramebuffer(gl.FRAMEBUFFER, this.hqFbo);
-          gl.invalidateFramebuffer(gl.FRAMEBUFFER, [gl.COLOR_ATTACHMENT0]);
-          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        } else {
-          bindCommon();
-          const shOfs = pieceSize * 0.024;
-          gl.uniform1f(this.u.uPadImg, Math.max(4, pieceSize * 0.075));
-          gl.uniform2f(this.u.uShadowShift, fairLight ? 0 : -lx * shOfs, fairLight ? 0 : -ly * shOfs);
-          gl.uniform1f(this.u.uBevel, 0.48 * shadow); // shadow strength channel
-          gl.uniform1i(this.u.uMode, 1);
-          gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
-        }
+      // Pass 1: Composite half-res shadows onto full-res framebuffer with linear filtering
+      if (useHqShadows) {
+        gl.useProgram(this.vogelProg);
+        gl.bindVertexArray(this.emptyVao);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, this.hqTex);
+        gl.uniform1i(this.vu.uHeightTex, 0);
+        gl.uniform2f(this.vu.uTexelSize, 1 / this.hqW, 1 / this.hqH);
+        const ofsPx = pieceSize * 0.028 * zoom;
+        const ox = fairLight ? 0 : (-lx * ofsPx) / cssW;
+        const oy = fairLight ? 0 : (ly * ofsPx) / cssH; // Y-up UV
+        gl.uniform2f(this.vu.uLightOffsetUv, ox, oy);
+        gl.uniform1f(this.vu.uRadiusPx, Math.max(2, Math.min(18, pieceSize * 0.045 * zoom * 0.5)));
+        gl.uniform1f(this.vu.uStrength, 0.52 * shadow);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.hqFbo);
+        gl.invalidateFramebuffer(gl.FRAMEBUFFER, [gl.COLOR_ATTACHMENT0]);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      } else if (useFastHalfResShadow) {
+        gl.useProgram(this.blitProg);
+        gl.bindVertexArray(this.emptyVao);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, this.hqTex);
+        gl.uniform1i(this.buTex, 0);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.hqFbo);
+        gl.invalidateFramebuffer(gl.FRAMEBUFFER, [gl.COLOR_ATTACHMENT0]);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       }
 
-      // Pass 1b: Crisp outer border behind faces for Clean (ReAggie) and Seamless modes
-      if (seamStyle === 1 || seamStyle === 2) {
+      // Pass 1b: Outer border behind faces ONLY for Seamless mode with outline (ReAggie draws crisp border in Pass 2 directly!)
+      if (seamStyle === 2 && outline > 0) {
         bindCommon();
-        gl.uniform1f(this.u.uPadImg, Math.max(4, pieceSize * 0.05));
+        gl.uniform1f(this.u.uPadImg, Math.max(3, pieceSize * 0.035));
         gl.uniform2f(this.u.uShadowShift, 0, 0);
         gl.uniform1f(this.u.uBevel, bevel);
         gl.uniform1i(this.u.uMode, 4);
         gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
       }
 
-      // Pass 2: Pieces
+      // Early-Z opaque inner-box depth pre-pass: hardware rejects occluded fragments of stacked lower pieces!
+      if (useEarlyZ) {
+        gl.useProgram(this.depthProg);
+        gl.bindVertexArray(this.vao);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, this.rangesTex);
+        gl.uniform1i(this.du.uPieceRangesTex, 0);
+        gl.uniform2f(this.du.uCamPos, camX, camY);
+        gl.uniform1f(this.du.uCamZoom, zoom);
+        gl.uniform2f(this.du.uViewport, cssW, cssH);
+        gl.enable(gl.DEPTH_TEST);
+        gl.depthFunc(gl.LESS);
+        gl.depthMask(true);
+        gl.colorMask(false, false, false, false);
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
+        gl.colorMask(true, true, true, true);
+        gl.depthMask(false);
+        gl.depthFunc(gl.LEQUAL);
+      }
+
+      // Pass 2: Pieces (tighter padding + hardware Early-Z skip of hidden stacked layers)
       bindCommon();
-      gl.uniform1f(this.u.uPadImg, Math.max(3, pieceSize * 0.04));
+      gl.uniform1f(this.u.uPadImg, Math.max(2, pieceSize * 0.02));
       gl.uniform2f(this.u.uShadowShift, 0, 0);
       gl.uniform1f(this.u.uBevel, bevel);
       gl.uniform1i(this.u.uMode, 0);
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
+      if (useEarlyZ) {
+        gl.disable(gl.DEPTH_TEST);
+        gl.depthMask(true);
+      }
     }
 
     gl.disable(gl.SCISSOR_TEST);
@@ -1098,6 +1448,8 @@ export class WebGLPuzzleRenderer {
       if (this.emptyVao) gl.deleteVertexArray(this.emptyVao);
       if (this.prog) gl.deleteProgram(this.prog);
       if (this.vogelProg) gl.deleteProgram(this.vogelProg);
+      if (this.blitProg) gl.deleteProgram(this.blitProg);
+      if (this.depthProg) gl.deleteProgram(this.depthProg);
       try { gl.getExtension('WEBGL_lose_context')?.loseContext(); } catch {}
     }
     this.gl = null;

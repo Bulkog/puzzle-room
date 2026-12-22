@@ -128,7 +128,11 @@ export class SidePanel {
       list.append(row);
     });
     c.append(el('div', { class: 'sp-section grow' },
-      el('div', { class: 'sp-title' }, el('span', {}, el('span', { class: 'sp-title-ic', html: iconSvg('table', 16) }), 'Tables'), el('button', { class: 'btn small', onclick: () => this.createChild(G.mainView.table), html: iconSvg('plus', 14) + '<span>Mini-table</span>' })),
+      el('div', { class: 'sp-title' },
+        el('span', {}, el('span', { class: 'sp-title-ic', html: iconSvg('table', 16) }), 'Tables'),
+        el('div', { class: 'row', style: { gap: '6px' } },
+          el('button', { class: 'btn small', onclick: () => this.createChild(G.mainView.table), html: iconSvg('plus', 14) + '<span>Mini-table</span>' }),
+          el('button', { class: 'mini mob-only', 'data-tip': 'Close', onclick: () => this.open(false), html: iconSvg('close', 16) }))),
       list,
       el('div', { class: 'sp-hint' }, 'Drag pieces onto a table\'s row to move them there. You can make sub-tables inside a mini-table - sort however you like.'),
     ));

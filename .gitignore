@@ -8,3 +8,5 @@ result
 result-*
 build/bin/
 android/build/
+AGENTS.md
+ARCHITECTURE_ROADMAP.md

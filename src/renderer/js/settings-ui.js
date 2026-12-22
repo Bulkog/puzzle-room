@@ -16,6 +16,7 @@ import {
   CONTROL_PRESETS, applyControlPreset,
 } from './keys.js';
 import { RULE_PRESETS } from './rules.js';
+import { platform } from './platform.js';
 
 const TABLE_COLORS = ['#5a4535', '#6b4a33', '#8a6a4a', '#2f5a3c', '#517151', '#8fbc8f', '#2c4a66', '#4682b4', '#7592ac', '#4d4170', '#896262', '#593e3e', '#a68836', '#222222', '#3b3f45', '#666666', '#bbbbbb', '#e8c9cf', '#d8cdb8'];
 const OUTSIDE_COLORS = ['#15110d', '#0a0d17', '#101712', '#131019', '#101113', '#000000', '#2a2520', '#cdaab1', '#cfc3b0', '#ffffff'];
@@ -182,6 +183,9 @@ const BUILD = {
       section('Floating toolbars',
         row('Button size', segmented('hudSize', [['compact', 'Compact'], ['normal', 'Normal'], ['large', 'Large']])),
         row('Idle toolbar opacity', slider('hudOpacity', 0.25, 1, 0.05, pct), 'Always opaque on hover'),
+        row('Auto-hide toolbars', toggle('hudAutoHide'), 'Fades HUD out while puzzling; move cursor to edge or tap the top bar to reveal'),
+        platform.caps.mobile ? row('Floating quick button', toggle('showMobileFab'), 'Draggable quick-actions button for touch play') : null,
+        platform.caps.mobile ? row('Fade floating button when idle', toggle('mobFabAutoFade'), 'Dims the floating button automatically while puzzling') : null,
         row('Top-left room bar', toggle('showLeftPill')),
         row('Top-right tools bar', toggle('showRightPill')),
         row('Bottom zoom bar', toggle('showZoomPill')),
@@ -320,7 +324,6 @@ const BUILD = {
       const pGrab = p.patch.keymap?.grab || ['KeyG'];
       const active = curNav === p.patch.keyNavMode
         && S.pickMode === p.patch.pickMode
-        && S.keyGrabMode === p.patch.keyGrabMode
         && curGrab.includes('Space') === pGrab.includes('Space');
       return el('button', {
         type: 'button',
@@ -349,7 +352,7 @@ const BUILD = {
       section('Keyboard',
         row('Table navigation keys', segmented('keyNavMode', [['wasd', 'Smooth pan (rebindable)'], ['zones', '9-zone jump'], ['off', 'Off']]), 'Pan keys (W/A/S/D) and rotate keys (Q/E) can all be remapped in Keybindings · Shift pans faster'),
         row('Keyboard pan speed', slider('panSpeed', 0.2, 5, 0.1, (v) => '×' + v.toFixed(1)), 'Camera movement speed when holding pan keys (Shift gives ×1.85 boost)'),
-        row('Keyboard LMB mode', segmented('keyGrabMode', [['hold', 'Hold like mouse'], ['toggle', 'Tap to pick / drop']]), 'Use Left Mouse key (G / Space) to drag pieces or draw a selection box on empty space, and Right Mouse key (C) to pan the table with a trackpad'),
+        el('div', { class: 'set-hint', style: { padding: '6px 0 2px' } }, 'Keyboard mouse keys (all rebindable in Keybindings): G / Space = hold LMB (drag or box-select), X = toggle pick / drop, C = hold RMB (pan table / menu).'),
         row('Handful size (H)', (() => {
           const i = el('input', { class: 'input small', type: 'number', min: 1, max: 2000, value: S.handful });
           i.addEventListener('change', () => setSettings({ handful: Math.max(1, +i.value | 0) }));
@@ -484,6 +487,7 @@ const BUILD = {
       section('Library & Gallery',
         row('Show names on puzzle cards', toggle('showPuzzleNames'), 'When off, the name shows on hover'),
         row('Show names on gallery cards', toggle('showGalleryNames'), 'When off, the name shows on hover'),
+        platform.caps.mobile ? row('Portrait phone grid', segmented('mobilePortraitCols', [['1', '1 column (wide)'], ['2', '2 columns']]), 'Card layout in vertical phone orientation') : null,
       ),
       section('HUD and overlays',
         row('Player list', toggle('showUserList')),
@@ -493,7 +497,9 @@ const BUILD = {
         row('Names on cursors', toggle('showNames')),
         row('Timer', toggle('showTimer')),
         row('Progress bar', toggle('showProgress')),
+        row('Piece count', toggle('showPieceCount')),
         row('Score counter', toggle('showPoints')),
+        row('Auto-hide toolbars', toggle('hudAutoHide'), 'Fades HUD out while puzzling'),
         row('Join "+10" pop-ups', toggle('showPointPopups'), 'Total score remains visible on the top bar'),
         row('Toast notifications', toggle('showToasts')),
       ),
@@ -513,7 +519,8 @@ const BUILD = {
         row('Renderer', segmented('renderer', [['webgl2', 'WebGL2 (GPU, low RAM)'], ['canvas2d', 'Canvas 2D (Fallback)']]), 'Uses a single GPU texture instead of baked sprite atlases'),
         row('High-quality screen-space shadows', toggle('hqShadows'), 'Soft height-aware shadows between overlapping pieces (WebGL2)'),
         row('Render scale', slider('renderScale', 0.5, 1, 0.05, pct), 'Lower improves FPS on slower GPUs'),
-        row('Frame rate limit', segmented('fpsCap', [[0, 'Unlimited'], [30, '30'], [60, '60'], [120, '120']])),
+        row('Frame rate limit', segmented('fpsCap', [[0, 'VSync (auto)'], [30, '30'], [60, '60'], [120, '120']])),
+        row('Performance overlay (F3)', toggle('showPerf'), 'Shows live FPS and per-stage frame timings (bg / WebGL / blit / video)'),
         row('Backdrop blur behind panels', toggle('glassBlur'), 'Increases GPU load on some systems'),
       ),
       section('Canvas 2D fallback options',

@@ -177,8 +177,9 @@ export class Client extends Emitter {
       this._videoCanvas = cv;
       this._videoCtx = cv.getContext('2d');
       this._videoCrop = crop || { x: 0, y: 0, w: vid.videoWidth || cv.width, h: vid.videoHeight || cv.height };
+      this.videoDirect = !crop && (!W || W === vid.videoWidth) && (!H || H === vid.videoHeight);
       this.image = cv;
-      this.updateVideoFrame();
+      this.updateVideoFrame(false);
       this.imageUrl = cv.toDataURL('image/jpeg', 0.85);
       vid.play().catch(() => {});
     } else {
@@ -206,11 +207,16 @@ export class Client extends Emitter {
     }
   }
 
-  updateVideoFrame() {
-    if (!this.video || !this._videoCtx || this.video.readyState < 2) return false;
+  updateVideoFrame(preferDirect = false) {
+    if (!this.video || this.video.readyState < 2) return null;
+    // Direct GPU video upload avoids 2D canvas CpuRead / Wayland GBM errors and saves a full copy!
+    if (preferDirect && this.videoDirect && this.video.videoWidth > 0 && this.video.videoHeight > 0) {
+      return this.video;
+    }
+    if (!this._videoCtx) return null;
     const c = this._videoCrop;
     this._videoCtx.drawImage(this.video, c.x, c.y, c.w, c.h, 0, 0, this._videoCanvas.width, this._videoCanvas.height);
-    return true;
+    return this._videoCanvas;
   }
 
   setState(state) {
